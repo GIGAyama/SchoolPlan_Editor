@@ -33,11 +33,11 @@
     "build:app-links": "node tools/build-app-links.mjs"
   },
   "devDependencies": {
-    "@material-symbols/font-400": "^0.47.0",
-    "bootstrap": "^5.3.8",
+    "@material-symbols/font-400": "^0.49.0",
+    "bootstrap": "^5.3.9",
     "bootstrap-icons": "^1.13.2",
     "playwright": "^1.65.1",
     "qrcode-generator": "^2.0.4",
-    "sweetalert2": "^11.14.5"
+    "sweetalert2": "^11.26.25"
   }
 }
