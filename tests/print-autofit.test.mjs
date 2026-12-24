@@ -237,6 +237,14 @@ test('印刷直前にもう一度合わせ直す', () => {
 
 // ===== 測るときと刷るときでレイアウトを揃える =====
 
+test('表の右端の枠線が切り落とされないよう、切り落とす箱の内側に逃げを取る', () => {
+  // 表を overflow:hidden の箱の幅いっぱいに置くと、倍率（＝その週の分量）しだいで
+  // 右端の枠線だけが箱の外へ出て、紙から消える。2px は倍率の上限 2 のときのズレを覆う値。
+  const css = extractFn(print, 'buildPrintStyles_');
+  assert.match(css, /'\.page \{[^}]*padding: 0 2px;[^}]*box-sizing: border-box;[^}]*overflow: hidden;/);
+  assert.match(css, /'\.page2-right \{[^}]*box-sizing: border-box; padding-right: 2px;[^}]*overflow: hidden;/);
+});
+
 test('印刷文書は文字の自動拡大を切る', () => {
   // スマホの Chrome は viewport 指定の無い文書の文字を自動拡大する。拡大率は
   // レンダリング面の幅で決まるので、画面外 iframe で測ったときと実際に刷るときで
