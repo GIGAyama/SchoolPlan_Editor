@@ -1,4 +1,5 @@
-// 印刷ページの最下端が用紙の描画領域に必ず収まることを、実ブラウザのレイアウトで確認する。
+// 印刷ページの最下端が用紙の描画領域に必ず収まることと、表の右端の枠線に
+// 切り落とされないだけの逃げがあることを、実ブラウザのレイアウトで確認する。
 //
 // 高さの測定はブラウザのレイアウトが要るので node --test では再現できない。
 // このスクリプトは npm run quality には含めず、印刷まわりを触ったときに手で走らせる。
@@ -90,7 +91,16 @@ async function run(body, mode){
     var top=page.getBoundingClientRect().top, bot=top, who='';
     fit.querySelectorAll('*').forEach(function(el){var r=el.getBoundingClientRect();
       if(r.width===0&&r.height===0)return; if(r.bottom>bot){bot=r.bottom;who=el.className||el.tagName;}});
-    return {sc:sc, real:bot-top, avail:page.clientHeight, who:who};
+    // 表の右端から、それを切り落とす箱（overflow:hidden）の右端までの逃げ。
+    // 枠線は表の外へ最大 1px×倍率 ほど出るので、逃げがそれより狭いと右端の線だけが消える
+    var room=Infinity;
+    fit.querySelectorAll('table').forEach(function(el){
+      var right=el.getBoundingClientRect().right;
+      for(var p=el.parentElement;p;p=p.parentElement){
+        if(getComputedStyle(p).overflowX!=='hidden')continue;
+        room=Math.min(room,(p.getBoundingClientRect().right-right)/sc);
+      }});
+    return {sc:sc, real:bot-top, avail:page.clientHeight, who:who, room:room};
   },[fn('pickFitScale_'), mode==='new'?vf('fitPagesToPrintArea'):OLD_FIT, consts, fn('contentBottomPx_')]);
 }
 
@@ -103,13 +113,15 @@ const cases=[
 ];
 console.log('ケース                        | 変更前: 倍率  下端/紙        | 変更後: 倍率  下端/紙');
 console.log('-'.repeat(100));
-let bad=0;
+let bad=0, tight=0;
 for(const [name,body] of cases){
   const o=await run(body,'old'), n=await run(body,'new');
   const ov=(r)=>{const d=r.real-r.avail; return (d>1? '★+'+d.toFixed(0)+'px はみ出し':'OK          ');};
   if(n.real-n.avail>1) bad++;
+  if(n.room<0.95){ tight++; console.log('★右端の枠線の逃げが足りない: '+name+' '+n.room.toFixed(2)+'px（枠線の太さ1pxあたり）'); }
   console.log(name.padEnd(28)+'| '+o.sc.toFixed(3)+'  '+o.real.toFixed(0).padStart(4)+'/'+o.avail+'px '+ov(o)+' | '+n.sc.toFixed(3)+'  '+n.real.toFixed(0).padStart(4)+'/'+n.avail+'px '+ov(n));
 }
 await b.close();
 console.log('\n変更後にはみ出したケース: '+bad);
-process.exit(bad?1:0);
+console.log('右端の枠線が切れるおそれのあるケース: '+tight);
+process.exit(bad||tight?1:0);
