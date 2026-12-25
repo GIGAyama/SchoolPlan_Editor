@@ -41,8 +41,9 @@ function makeCacheService() {
 /**
  * 18_SheetsApi.gs を偽の GAS 環境で読み込む。
  * cacheService を共有すれば「別の実行」を作れる（実行中のキャッシュだけが消える）。
+ * firstCode を渡すと、シート操作の命令（batchUpdate）の1回目だけ、その番号で断る。
  */
-function loadFacade({ cacheService, sheets } = {}) {
+function loadFacade({ cacheService, sheets, firstCode = 200 } = {}) {
   const requests = [];
   const sheetList = sheets || [
     { sheetId: 100, title: 'データベース', index: 0, hidden: false, gridProperties: { rowCount: 100, columnCount: 26 } },
@@ -54,8 +55,9 @@ function loadFacade({ cacheService, sheets } = {}) {
       fetch: (url) => {
         requests.push(url);
         if (url.includes(':batchUpdate')) {
+          const code = requests.filter(u => u.includes(':batchUpdate')).length === 1 ? firstCode : 200;
           return {
-            getResponseCode: () => 200,
+            getResponseCode: () => code,
             getContentText: () => JSON.stringify({
               replies: [{ addSheet: { properties: { sheetId: 999, title: '3年2組', index: 9, gridProperties: {} } } }]
             }),
@@ -211,6 +213,34 @@ test('429 は「待てば直る」と日本語で伝える', () => {
   assert.match(message, /待って/, '何をすればよいかが書かれていません');
   assert.match(message, /データは失われていません/, '不安を残す文面です');
   assert.match(message, /Quota exceeded/, '原因を追うための原文が消えています');
+});
+
+test('5xx は Google の側の不調だと、日本語で伝える', () => {
+  const { api } = loadFacade();
+  const message = api.describeApiDisabledError_('Google Sheets API', 503, 'The service is currently unavailable.');
+  assert.match(message, /一時的な不調/);
+  assert.match(message, /少し待って/, '何をすればよいかが書かれていません');
+  assert.match(message, /currently unavailable/, '原因を追うための原文が消えています');
+});
+
+test('行を足す・消す・動かす命令は、503 では送り直さない（実は済んでいると、二重に消える・足される）', () => {
+  const sent = (firstCode, change) => {
+    const { api, requests } = loadFacade({ firstCode });
+    const sheet = api.sheetsOpenById_('ss-1').getSheetByName('単元マスタ');
+    let failed = false;
+    try { change(sheet); } catch (e) { failed = true; }
+    return [requests.filter(u => u.includes(':batchUpdate')).length, failed];
+  };
+  const changes = {
+    足す: sheet => sheet.insertRowsAfter(3, 2),
+    消す: sheet => sheet.deleteRow(3),
+    動かす: sheet => sheet.changeRows_([{ move: 5, to: 2 }])
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    assert.deepEqual(sent(503, change), [1, true], name);
+    assert.deepEqual(sent(429, change), [2, false], `${name}：429 は受けつけられていないので、送り直す`);
+  }
+  assert.deepEqual(sent(503, sheet => sheet.setTextFormatForColumns_([1])), [2, false], '書式は、二重に付けても同じ');
 });
 
 test('キャッシュが使えない環境でも動く', () => {

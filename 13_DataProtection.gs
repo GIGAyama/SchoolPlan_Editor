@@ -216,7 +216,8 @@ function p3Redact_(value, depth) {
   depth = depth || 0;
   if (depth > 8) return '[depth-limit]';
   if (value === null || value === undefined) return value;
-  if (value instanceof Date) return value.toISOString();
+  // 世界標準時の文字（toISOString）にすると、日本の0時が前の日になり、戻したときに1日ずれる
+  if (value instanceof Date) return cellText_(value, 'yyyy/MM/dd HH:mm:ss').replace(' 00:00:00', '');
   if (Array.isArray(value)) return value.slice(0, 200).map(v => p3Redact_(v, depth + 1));
   if (typeof value === 'object') {
     const out = {};

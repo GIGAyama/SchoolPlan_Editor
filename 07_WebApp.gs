@@ -301,7 +301,7 @@ function getUnitMasterForSuggest() {
     // 最も重い「時間ごとの学習活動」列まで読むと起動時の転送量が無駄に増えるため範囲を絞る。
     const lastRow = masterSheet.getLastRow();
     if (lastRow < 2) return { success: true, subjects: [], masterMap: {} };
-    const data = masterSheet.getRange(1, 1, lastRow, MASTER_COL_TOTAL_HOURS).getValues();
+    const data = umReadRows_(masterSheet.getRange(1, 1, lastRow, MASTER_COL_TOTAL_HOURS));
 
     const subjects = [...new Set(data.slice(1).map(r => r[MASTER_COL_SUBJECT - 1]).filter(Boolean))];
     const masterMap = {};
@@ -335,7 +335,7 @@ function getActivityFromMaster(subject, unitName, hourNum) {
     const masterSheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
     if (!masterSheet) return { success: false, error: '単元マスタシートが見つかりません。' };
 
-    const masterData = masterSheet.getDataRange().getValues();
+    const masterData = umReadRows_(masterSheet.getDataRange());
     const activity = findActivityFromMaster_(masterData, subject, unitName, hourNum);
     return { success: true, activity: activity };
   } catch (e) {
@@ -1711,6 +1711,7 @@ function calPlanSheet_(dbSheet, start) {
 
   const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土'];
   const newData = [];
+  const dateStrs = [];
   const used = {};
   let keptDays = 0;
   let weekNum = 1;
@@ -1735,6 +1736,7 @@ function calPlanSheet_(dbSheet, start) {
     row[cols.DAY_OF_WEEK - 1] = DAY_LABELS[day.getDay()];
     row[cols.WEEK_NUM - 1] = weekNum;
     newData.push(row);
+    dateStrs.push(key);
     cursor.setDate(cursor.getDate() + 1);
   }
   // 以前の行が 370 行より多ければ、残りは空にする（中身は上で日付ごとに移してある）
@@ -1751,6 +1753,7 @@ function calPlanSheet_(dbSheet, start) {
     lastCol: lastCol,
     existingRows: existing.length,
     newData: newData,
+    dateStrs: dateStrs,
     summary: {
       sheetName: dbSheet.getName(),
       currentFrom: currentFrom,
@@ -1855,6 +1858,7 @@ function generateAnnualCalendar(year, startMondayStr, options) {
       sheet.getRange(2, 1, plan.newData.length, plan.lastCol).setValues(plan.newData);
       // 日付の並びが変わったので、覚えている「日付→行番号」を捨てる
       p2ForgetCalendar_(sheet);
+      ocSyncPlanDates_(sheet, plan.dateStrs);
     });
     // 範囲の外になった入力は単元の進み具合にも数えられていたので、取り直させる
     invalidateUnitProgressCache_();
@@ -2064,7 +2068,7 @@ const TRIGGER_LABELS_ = {
   postScheduleToClassroom: {
     label: 'Classroom への予定の自動投稿',
     detail: '毎日1回、次の登校日の時間割・持ち物と、投稿した日の宿題を、連携中のクラスへ投稿します。'
-      + 'AI が書いた文章は含みません。'
+      + 'AI が書いた文章は含みません。アプリの外で予定が変わっていたときは、先生が確かめるまで待ちます。'
   },
   createUnitMasterFromPdfs: {
     label: '指導計画 PDF の読み取り（バックグラウンド）',
@@ -2234,6 +2238,17 @@ function umTotalHoursValue_(v) {
 }
 
 /**
+ * 単元マスタの範囲を読む。日付になっているマス（「1-2」「10/15」など）は、シートに見えているとおりの文字で返す。
+ * 日付のまま画面へ返すと google.script.run の戻り値が全体で null になり、単元タブが読み込み中のまま止まる。
+ */
+function umReadRows_(range) {
+  const values = range.getValues();
+  if (!values.some(row => row.some(v => v instanceof Date))) return values;
+  const shown = range.getDisplayValues();
+  return values.map((row, r) => row.map((v, c) => (v instanceof Date ? shown[r][c] : v)));
+}
+
+/**
  * [Webアプリ API] 単元マスタの全データを取得します
  * @returns {Object} { success, rows: [{subject, unitName, totalHours, hourNum, activity, rowIndex}], subjects: string[] }
  */
@@ -2246,7 +2261,7 @@ function getUnitMasterData() {
     const lastRow = sheet.getLastRow();
     if (lastRow < 2) return { success: true, rows: [], subjects: [] };
 
-    const data = sheet.getRange(2, 1, lastRow - 1, 5).getValues();
+    const data = umReadRows_(sheet.getRange(2, 1, lastRow - 1, 5));
     const subjectSet = new Set();
     const rows = [];
 
@@ -2257,7 +2272,7 @@ function getUnitMasterData() {
       rows.push({
         rowIndex: i + 2, // シート上の実際の行番号(1-based)
         subject: subject,
-        unitName: r[MASTER_COL_UNIT_NAME - 1] || '',
+        unitName: String(r[MASTER_COL_UNIT_NAME - 1] || ''),
         totalHours: umTotalHoursValue_(r[MASTER_COL_TOTAL_HOURS - 1]),
         hourNum: r[MASTER_COL_HOUR_NUM - 1] || '',
         activity: r[MASTER_COL_ACTIVITY - 1] || ''
@@ -2308,7 +2323,7 @@ function umResolveRow_(sheet, rowIndex, expected) {
     r[MASTER_COL_HOUR_NUM - 1], r[MASTER_COL_ACTIVITY - 1]);
 
   const lastRow = sheet.getLastRow();
-  const rows = lastRow >= 2 ? sheet.getRange(2, 1, lastRow - 1, 5).getValues() : [];
+  const rows = lastRow >= 2 ? umReadRows_(sheet.getRange(2, 1, lastRow - 1, 5)) : [];
   if (rowIndex >= 2 && rowIndex <= lastRow && keyOf(rows[rowIndex - 2]) === want) return rowIndex;
 
   const hits = [];
@@ -2349,7 +2364,7 @@ function updateUnitMasterRow(rowIndex, data, expected) {
     if (!sheet) throw new Error('単元マスタシートが見つかりません');
 
     // 照合と書き込みのあいだに、同じ先生の別の操作が割りこまないようにする
-    return p3WithUserLock_(10000, () => {
+    return ocWithUnitMaster_(10000, () => {
       const target = umResolveRow_(sheet, rowIndex, expected);
       sheet.getRange(target, 1, 1, 5).setValues([[
         data.subject || '',
@@ -2379,7 +2394,7 @@ function insertUnitMasterRow(afterRowIndex, data, expectedAfter) {
     const sheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
     if (!sheet) throw new Error('単元マスタシートが見つかりません');
 
-    return p3WithUserLock_(10000, () => {
+    return ocWithUnitMaster_(10000, () => {
       const anchor = afterRowIndex >= 2 ? umResolveRow_(sheet, afterRowIndex, expectedAfter) : afterRowIndex;
       const insertAt = anchor > 0 ? anchor + 1 : 2;
       sheet.insertRowBefore(insertAt);
@@ -2424,32 +2439,34 @@ function batchUpdateUnitMaster(updates) {
 
     if (updates.length === 0) return { success: true, count: 0 };
 
-    // パフォーマンス: シート全体を一括読み込み→メモリ上で更新→一括書き込み
-    const lastRow = sheet.getLastRow();
-    if (lastRow < 2) return { success: true, count: 0 };
-    const allData = sheet.getRange(1, 1, lastRow, 5).getValues();
+    return ocWithUnitMaster_(10000, () => {
+      // パフォーマンス: シート全体を一括読み込み→メモリ上で更新→一括書き込み
+      const lastRow = sheet.getLastRow();
+      if (lastRow < 2) return { success: true, count: 0 };
+      const allData = sheet.getRange(1, 1, lastRow, 5).getValues();
 
-    let count = 0;
-    for (const u of updates) {
-      if (u.rowIndex >= 2 && u.rowIndex <= lastRow) {
-        const rowIdx = u.rowIndex - 1;
-        allData[rowIdx] = [
-          u.data.subject || '',
-          u.data.unitName || '',
-          umTotalHoursValue_(u.data.totalHours),
-          u.data.hourNum || '',
-          u.data.activity || ''
-        ];
-        count++;
+      let count = 0;
+      for (const u of updates) {
+        if (u.rowIndex >= 2 && u.rowIndex <= lastRow) {
+          const rowIdx = u.rowIndex - 1;
+          allData[rowIdx] = [
+            u.data.subject || '',
+            u.data.unitName || '',
+            umTotalHoursValue_(u.data.totalHours),
+            u.data.hourNum || '',
+            u.data.activity || ''
+          ];
+          count++;
+        }
       }
-    }
 
-    if (count > 0) {
-      sheet.getRange(1, 1, lastRow, 5).setValues(allData);
-      invalidateUnitProgressCache_();
-    }
+      if (count > 0) {
+        sheet.getRange(1, 1, lastRow, 5).setValues(allData);
+        invalidateUnitProgressCache_();
+      }
 
-    return { success: true, count: count };
+      return { success: true, count: count };
+    });
   } catch (e) {
     logError('batchUpdateUnitMaster', e);
     return { success: false, error: e.message };

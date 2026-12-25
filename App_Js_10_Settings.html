@@ -614,6 +614,9 @@
      * 自動投稿は時間主導トリガーで走るため、できなかったことが先生の画面に出ない。
      * 以前は「ログ」シートに1行残るだけで、保護者に予定が届いていないことに
      * 気づく手立てが無かった。サーバの文はそのまま来るので、HTML として解釈させない。
+     * アプリの外で変わった予定を確かめるまで待っている投稿は、週案の画面で確かめてもらう
+     * （「投稿しない」もそこで選べる）。ここに「確認しました」を出すと、投稿をやめるボタンに
+     * なることが伝わらないまま押されてしまう。
      * @param {{lastRun: ?Object, failure: ?Object}} autoPost getAppSettings().autoPost
      */
     function renderAutoPostStatus(autoPost) {
@@ -627,16 +630,20 @@
 
         var line = document.createElement('div');
         if (failure) {
+            var className = failure.held ? ocOtherClassName_(failure.sheet) : '';
             line.style.color = 'var(--danger-text)';
-            line.textContent = formatAutoPostTime(failure.at) + ' の自動投稿はできませんでした。'
-                + (failure.message ? '（' + failure.message + '）' : '');
+            line.textContent = failure.held
+                ? formatAutoPostTime(failure.at) + ' の自動投稿' + (className ? '（' + className + '）' : '') + ': ' + failure.message
+                    + (failure.acknowledged ? '' : (className ? '学級を切り替えて、' : '') + '週案の画面の上に出ている「確かめる」を押してください。')
+                : formatAutoPostTime(failure.at) + ' の自動投稿はできませんでした。'
+                    + (failure.message ? '（' + failure.message + '）' : '');
         } else {
             line.style.color = 'var(--text-sub)';
             line.textContent = '前回の自動投稿: ' + formatAutoPostTime(lastRun.at) + '　' + (lastRun.message || '');
         }
         box.appendChild(line);
 
-        if (failure && !failure.acknowledged) {
+        if (failure && !failure.held && !failure.acknowledged) {
             var btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'btn btn-outline btn-sm';
@@ -664,6 +671,14 @@
     function notifyAutoPostFailure(autoPost) {
         var failure = autoPost && autoPost.failure;
         if (!failure || failure.acknowledged) return;
+        if (failure.held) { // 待っているだけ。確かめる場所は週案の画面にある（App_Js_19_OutsideChanges）
+            var className = ocOtherClassName_(failure.sheet);
+            // いまの学級のものなら、このあと週案の画面の上に帯が出る。同じことを2回言わない
+            if (!className && STATE.view === 'plan') return;
+            showToast('warning', (className ? className + 'に、' : '') + 'まだ Classroom に自動投稿していない予定があります。'
+                + (className ? '学級を切り替えて、' : '') + '週案の画面の上に出る「確かめる」を押してください。');
+            return;
+        }
         showToast('warning', 'Classroom への自動投稿ができませんでした（' + formatAutoPostTime(failure.at)
             + '）。くわしくは「設定」タブで確かめられます。');
     }
@@ -679,6 +694,7 @@
                 document.getElementById('sysCourseName').value = res.courseName || '';
                 document.getElementById('sysPostHour').value = res.postHour || '';
                 renderAutoPostStatus(res.autoPost);
+                document.getElementById('sysAutoPostHold').checked = res.autoPostHold !== false;
                 // Geminiモデル名を保留値として保存し、モデル一覧取得後に反映する
                 var modelSelect = document.getElementById('sysGeminiModelName');
                 modelSelect.dataset.pendingValue = res.geminiModelName || 'gemini-2.5-flash';
@@ -820,6 +836,7 @@
         var settings = {
             courseName: document.getElementById('sysCourseName').value,
             postHour: document.getElementById('sysPostHour').value,
+            autoPostHold: document.getElementById('sysAutoPostHold').checked,
             geminiApiKey: document.getElementById('sysGeminiApiKey').value,
             geminiModelName: document.getElementById('sysGeminiModelName').value,
             moduleEnabled: document.getElementById('sysModuleEnabled').checked

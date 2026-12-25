@@ -46,7 +46,9 @@ function getAppSettings() {
       grade            : getVal(SCRIPT_PROP_GRADE) || '3',
       moduleEnabled    : tGetProp_('moduleEnabled') === 'true',
       // 自動投稿が前回どうなったか（設定タブに出す。プロパティを読むだけで通信は増えない）
-      autoPost         : getAutoPostStatus_()
+      autoPost         : getAutoPostStatus_(),
+      // アプリの外で変わった予定を、確かめるまで自動投稿しないか（決めていなければ、待つ）
+      autoPostHold     : tGetProp_(SP_KEY_AUTO_POST_HOLD) !== 'off'
     };
   } catch(e) {
     logError('getAppSettings', e);
@@ -88,6 +90,11 @@ function saveAppSettings(settings) {
 
     // モジュール学習設定
     tSetProp_('moduleEnabled', settings.moduleEnabled ? 'true' : 'false');
+
+    // 送られてきたときだけ変える（初期設定の画面からは送られてこない）
+    if (settings.autoPostHold !== undefined) {
+      tSetProp_(SP_KEY_AUTO_POST_HOLD, settings.autoPostHold ? 'on' : 'off');
+    }
 
     // 自動投稿トリガーを時刻設定に基づいて更新
     const postHour = parseInt(settings.postHour, 10);

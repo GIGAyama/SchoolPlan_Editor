@@ -255,14 +255,17 @@ function p2ReadRowsForDates_(sheet, cols, dateStrs) {
   // 表示形式を調べに行かせない。
   const dateValues = sheet.getValuesToEnd(2, cols.DATE, 1, { dateColumns: [cols.DATE] });
   const allScanned = [];
+  const seen = new Set();
   dateValues.forEach((row, index) => {
     const value = row[0];
     if (!(value instanceof Date)) return;
     const dateStr = formatDate(value);
+    // 同じ日付の行が2つ以上あるときは、いつも上の行を使う。下の行まで覚えてしまうと、
+    // 覚えた並びで読んだときだけ下の行が出て、開くたびに中身が変わって見える
+    if (seen.has(dateStr)) return;
+    seen.add(dateStr);
     allScanned.push({ dateStr, rowNumber: index + 2 });
-    if (wanted.has(dateStr) && !rowNumberByDate.has(dateStr)) {
-      rowNumberByDate.set(dateStr, index + 2);
-    }
+    if (wanted.has(dateStr)) rowNumberByDate.set(dateStr, index + 2);
   });
 
   const rowNumbers = [...rowNumberByDate.values()].sort((a, b) => a - b);
@@ -373,26 +376,6 @@ function p2BuildWeekDays_(rowState, dbCols, weekDateStrs, holidayMap) {
   });
 }
 
-/**
- * 1列分の値を、行番号を指定して書き戻します。連続する行はまとめて1回で書きます。
- *
- * シート全体を読み込んで丸ごと setValues で書き戻すと、曜日・週番号などの数式列が
- * 計算結果の静的な値に置き換わり、以降まったく再計算されなくなる。
- * 読み込んだ値の書き戻しは必ずこの関数（または p2WriteChangedWeekRows_）を通すこと。
- *
- * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet 対象シート
- * @param {number} column 1始まりの列番号
- * @param {Map<number, *>} valueByRowNumber 1始まりの行番号 → 書き込む値
- */
-function p2WriteColumnValues_(sheet, column, valueByRowNumber) {
-  if (!column || !valueByRowNumber || valueByRowNumber.size === 0) return;
-  const rowNumbers = [...valueByRowNumber.keys()];
-  for (const group of p2GroupConsecutiveNumbers_(rowNumbers)) {
-    const values = group.map(rowNumber => [valueByRowNumber.get(rowNumber)]);
-    sheet.getRange(group[0], column, group.length, 1).setValues(values);
-  }
-}
-
 // 読み込む列をまとめる際に、間に挟んでよい不要列の数。
 // 校時列は「校時・単元・学習内容」の3列おきに並ぶため、2列までまたげば
 // 1〜6校時を1回の読み込みにまとめられる。
@@ -478,7 +461,14 @@ function p2WriteRowsFromSheetArray_(sheet, cols, dbData, changedRowNumbers, writ
   if (unique.length === 0) return;
   const rowByNumber = new Map();
   unique.forEach(rowNumber => rowByNumber.set(rowNumber, dbData[rowNumber - 1]));
-  p2WriteChangedWeekRows_(sheet, cols, { rowByNumber }, unique, writeKeys);
+  // 同じ日付の行が2つあるとき、アプリが読むのは上の行。その行だけを日付に結びつける
+  const rowNumberByDate = new Map();
+  for (let index = 1; index < dbData.length; index++) {
+    const date = dbData[index][cols.DATE - 1];
+    const dateStr = date instanceof Date ? formatDate(date) : '';
+    if (dateStr && !rowNumberByDate.has(dateStr)) rowNumberByDate.set(dateStr, index + 1);
+  }
+  p2WriteChangedWeekRows_(sheet, cols, { rowByNumber, rowNumberByDate }, unique, writeKeys);
 }
 
 function p2Cell_(row, cols, key) {
@@ -555,6 +545,8 @@ function getDeferredBootstrapV2() {
     setup: safeCall('setup', () => getSetupStatus()),
     // Classroom への自動投稿ができなかったときの知らせ（プロパティを読むだけ）
     autoPost: safeCall('autoPost', () => getAutoPostStatus_()),
+    // アプリの外で変わった所を調べるのが、はじめてか（画面が、調べはじめる時を決める）
+    firstOutsideCheck: safeCall('firstOutsideCheck', () => ocIsFirstTime_()),
     elapsedMs: Date.now() - startedAt
   };
 }
@@ -571,7 +563,7 @@ function getWeeklyPlanDataV2(mondayDateStr) {
 
     const ss = getSs_();
     const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
+    if (!dbSheet) throw new Error(dbSheetMissingMessage_());
 
     // 見出しと対象週の行を1回でまとめて取る（以降の読み取りは通信なしで済む）
     p2PrefetchWeek_(dbSheet, p2WeekDateStrings_(mondayDateStr));
@@ -654,51 +646,63 @@ function p2ApplyDayToRow_(row, cols, day) {
   return changed;
 }
 
+/** その日に、週案の文字が1つでも書いてあるか。 */
+function p2DayHasText_(day) {
+  return [day.event, day.preclass, day.morning, day.recess1, day.recess2, day.afterschool, day.homework, day.items]
+    .concat(...(day.periods || []).map(p => (p ? [p.subject, p.unit, p.content] : [])))
+    .some(value => value !== null && value !== undefined && String(value).trim() !== '');
+}
+
+/** 「12/24(木)、12/25(金)」の形にします。多いときは「4/5(月) など 7日」。 */
+function p2DateLabels_(dateStrs) {
+  const label = dateStr => {
+    const date = parseDate_(dateStr);
+    return `${date.getMonth() + 1}/${date.getDate()}(${'日月火水木金土'.charAt(date.getDay())})`;
+  };
+  return dateStrs.length > 3
+    ? `${label(dateStrs[0])} など ${dateStrs.length}日`
+    : dateStrs.map(label).join('、');
+}
+
 /**
- * 更新対象の列だけを書き戻します。
- * 列順が異なっていても、論理列マップを物理列へ変換して連続範囲ごとに保存します。
- * 曜日・週番号などの数式列は書き戻さない（値で塗り潰すと数式が失われる）。
+ * 変えた行の、**変えたマスだけ**を書きます。
+ *
+ * 行ごと書くと、曜日・週番号などの数式がただの値になり、さらに、同じ日の別の欄に
+ * アプリの外（スプレッドシートを直接なおした先生やAI）で入った内容まで、読んだときの
+ * 古い値で消してしまう。読んだときの値と文字でくらべ、ちがうマスだけを書く。
+ *
+ * @param {Object} rowState 日付と行の対応（p2LoadWeekRows_ などの戻り値）。行の配列は、
+ *   呼び出し側が新しい値に書きかえてあるもの
+ * @param {number[]} changedRowNumbers 1始まりの行番号
  * @param {string[]} [writeKeys] 書き戻す論理列キー。省略時は週案の入力列すべて。
+ * @returns {boolean} 手元の行の値が、シートに実際に入った値と同じだと言い切れるか
+ *   （false なら、呼び出し側が p2RereadRows_ で読み直す）
  */
 function p2WriteChangedWeekRows_(sheet, cols, rowState, changedRowNumbers, writeKeys) {
   if (changedRowNumbers.length === 0) return true;
 
-  const writeColumns = (writeKeys || P2_WEEK_READ_KEYS_)
-    .map(key => cols[key])
-    .filter(Boolean);
-  const columnGroups = p2GroupConsecutiveNumbers_(writeColumns);
-  const rowGroups = p2GroupConsecutiveNumbers_(changedRowNumbers);
+  const keys = (writeKeys || P2_WEEK_READ_KEYS_).filter(key => cols[key]);
+  const dateByRowNumber = new Map();
+  (rowState.rowNumberByDate || new Map()).forEach((rowNumber, dateStr) => dateByRowNumber.set(rowNumber, dateStr));
 
-  // 書き込みの応答が「シートに実際に入った値」を返してくれたか。
-  // 1か所でも返らなければ、呼び出し側が読み直す（p2RereadRows_）。
-  let readBackComplete = true;
-
-  for (const rowGroup of rowGroups) {
-    for (const columnGroup of columnGroups) {
-      const startRow = rowGroup[0];
-      const startCol = columnGroup[0];
-      const width = columnGroup.length;
-      const values = rowGroup.map(rowNumber => {
-        const row = rowState.rowByNumber.get(rowNumber);
-        return row.slice(startCol - 1, startCol - 1 + width);
-      });
-      const written = sheet.getRange(startRow, startCol, rowGroup.length, width)
-        .setValuesReadingBack(values);
-      if (!written) {
-        readBackComplete = false;
-        continue;
-      }
-      // 解釈し直された値を手元の行へ戻す（"007" → 7 のような読み替えに追随する）
-      rowGroup.forEach((rowNumber, offset) => {
-        const row = rowState.rowByNumber.get(rowNumber);
-        if (!row) return;
-        (written[offset] || []).forEach((value, index) => {
-          row[startCol - 1 + index] = value;
+  const cells = [];
+  for (const group of p2GroupConsecutiveNumbers_(changedRowNumbers)) {
+    // 読んだときの値。直前に読んだ範囲なので、手元に残っていて通信は起きない
+    const before = sheet.getRange(group[0], 1, group.length, p2MappedWidth_(cols))
+      .getValues({ dateColumns: [cols.DATE] });
+    group.forEach((rowNumber, offset) => {
+      const row = rowState.rowByNumber.get(rowNumber);
+      keys.forEach(key => {
+        const index = cols[key] - 1;
+        if (p2Text_(row[index]) === p2Text_(before[offset][index])) return;
+        cells.push({
+          dateStr: dateByRowNumber.get(rowNumber) || '',
+          rowNumber: rowNumber, key: key, value: row[index]
         });
       });
-    }
+    });
   }
-  return readBackComplete;
+  return ocWritePlanCells_(sheet, cols, cells);
 }
 
 /**
@@ -757,7 +761,7 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
 
     const ss = getSs_();
     const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
+    if (!dbSheet) throw new Error(dbSheetMissingMessage_());
 
     // 保存先の学級が、クライアントが書き込むつもりだった学級と同じか確かめる。
     // 学級を切り替えた直後に前の学級の保存が届くと、別の学級の週案を壊してしまう。
@@ -804,15 +808,16 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
     }
 
     const changedRowNumbers = [];
-    const notFoundDates = [];
+    const noRowDates = []; // シートに行が無いのに、何か書いてある日
 
     for (const day of days) {
       if (!day || !day.date) continue;
-      if (!day.found && !(day.periods || []).some(p => p && p.subject)) continue;
+      const hasText = p2DayHasText_(day);
+      if (!day.found && !hasText) continue;
       const rowNumber = rowState.rowNumberByDate.get(day.date);
       const row = rowNumber ? rowState.rowByNumber.get(rowNumber) : null;
       if (!row) {
-        notFoundDates.push(day.date);
+        if (hasText) noRowDates.push(day.date);
         continue;
       }
       if (p2ApplyDayToRow_(row, dbCols, day)) changedRowNumbers.push(rowNumber);
@@ -837,6 +842,17 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
 
     // protect:false はサーバ内部の復元だけが使う
     const protect = !(options && options.protect === false);
+
+    // シートに行の無い日（年度の外の週、アプリの外で行が消された日）に打った文字は、入れる所が無い。
+    // 「保存しました」と返すと、画面が描き直されて、打った文字がだまって消える。
+    // 復元は、戻せない日があっても、ほかの日を戻す（noRowDates を呼び出し側が知らせる）。
+    if (protect && noRowDates.length > 0) {
+      return {
+        success: false,
+        error: p2DateLabels_(noRowDates) + ' は、週案のシートに行が無いので保存できません。'
+          + 'この日の文字を消すと、ほかの日は保存できます。'
+      };
+    }
 
     // 教科の書きかたの検査。シートにもう書いてある文字は通す（validateDaysSubjects_）。
     // 競合の判定よりあとに置くこと。先に見ると、開いたあとにシート側で直された教科が
@@ -909,16 +925,14 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
     }
     phase.auditMs = since(auditAt);
 
-    const msgBase = uniqueChangedRows.length > 0
+    const message = uniqueChangedRows.length > 0
       ? `${uniqueChangedRows.length}日分を保存しました`
       : '変更はありませんでした';
-    const message = notFoundDates.length > 0
-      ? `${msgBase}（DB未登録日: ${notFoundDates.join(', ')}）`
-      : msgBase;
 
     return {
       success: true,
       message,
+      noRowDates, // 復元のときだけ、入ることがある
       updatedCount: uniqueChangedRows.length,
       revision: newRevision,
       // シートに実際に入った値。クライアントはこれで手元のデータを揃え、

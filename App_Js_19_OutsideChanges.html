@@ -1,0 +1,515 @@
+<script>
+    'use strict';
+    // ===================================================
+    // ===== アプリの外で変わった所を知らせ、残すか戻すかを選んでもらう =====
+    //
+    // 週案のスプレッドシートは、先生が直接なおすことも、先生の頼んだAIが直接なおすこともある。
+    // 変わった所があれば、週案の画面の上に帯を出す。「確かめる」を押すと、前とあとの内容を
+    // ならべて見せ、「このままでよい」「元に戻す」を選んでもらう。
+    // くらべる処理はサーバー（22_OutsideReview.gs）が受け持つ。ここにあるのは、いつ調べるかと、見せかただけ。
+    //
+    // 調べるのは、アプリを開いたあと・ほかの画面から戻ったとき・学級を切り替えたとき・
+    // 知らせを出しているあいだに保存したとき。
+    // 裏で行う確かめなので、うまくいかなくても先生の手を止めない（次の機会にまた調べる）。
+    // ===================================================
+
+    /**
+     * はじめて調べるときは、開いてからこれだけ待つ。はじめてのときは控えを作るので通信が多く、開いてすぐ始まる
+     * 1日1回の自動バックアップと重なると、Google の回数の上限（1分ごと）に当たって、1分ほど保存が断られる。
+     */
+    var OC_FIRST_CHECK_MS = 90 * 1000;
+    /** ほかの画面から戻ったとき、前に調べてからこれだけたっていれば、また調べる。 */
+    var OC_CHECK_INTERVAL_MS = 60 * 1000;
+    /** 知らせを出しているあいだは、早めに調べる（シートを直して戻ってきたら、知らせがすぐ消えるように）。 */
+    var OC_PENDING_INTERVAL_MS = 5 * 1000;
+    /** ほかの処理が動いていた・通信が切れたなどで調べられなかったとき、次に試すまでの時間と回数。 */
+    var OC_RETRY_MS = 20 * 1000;
+    var OC_RETRY_MAX = 3;
+    /** 編集中などで後回しにしたことを、また試すまでの時間。 */
+    var OC_CATCH_UP_MS = 2 * 1000;
+    /** 見くらべるための控えを作っている途中は「続けて呼んで」と返ってくる。それに応じる上限。 */
+    var OC_CALLS_MAX = 15;
+
+    STATE.outside = {
+        answer: null,          // いま知らせている内容（サーバーの答え）
+        tableSigs: null,       // 前の答えでの、単元マスタとタスクの印
+        checking: false,       // 調べている途中
+        checkedAt: Date.now(), // 前に調べ終えた時刻（起動してすぐは、起動のときの確かめに任せる）
+        retries: 0,            // 調べられなくて、試し直した回数
+        wanted: false,         // 調べたいのに、編集中などで後回しにしている
+        acting: false,         // 選んだことを送っている途中
+        round: 0,              // 送るたび・学級を切り替えるたびに増やす。それより前に頼んだ答えは使わない
+        oldWeek: null,         // 画面に出ている週が、シートの中身より古い（ocMarkOldWeek_）
+        place: -1,             // ボタンを押したカードの番号（描き直したあと、そこへ戻る）
+        returnTimer: null,
+        catchUpTimer: null
+    };
+
+    // ---------- 調べる ----------
+
+    /**
+     * 変わった所を調べます。編集中は調べず（保存のときに、変わっていれば知らせるしくみがある）、
+     * 編集が終わってから調べます。
+     */
+    function ocCheckOutside() {
+        var outside = STATE.outside;
+        if (outside.checking || outside.acting || STATE.editMode || !STATE.mondayStr) {
+            outside.wanted = true;
+            ocCatchUpLater_();
+            return;
+        }
+        outside.wanted = false;
+        outside.checking = true;
+        var round = outside.round;
+        var sheetName = expectedClassSheetName();
+        var notes = [];
+
+        var finish = function () {
+            outside.checking = false;
+            outside.checkedAt = Date.now();
+        };
+        var retryLater = function () {
+            if (outside.retries++ < OC_RETRY_MAX) setTimeout(ocCheckOutside, OC_RETRY_MS);
+        };
+        var call = function (left) {
+            var mondayStr = displayedWeekMondayStr();
+            google.script.run
+                .withSuccessHandler(function (answer) {
+                    if (round !== outside.round) { finish(); return; } // 新しい確かめを、もう頼んである
+                    if (!answer || !answer.success) { finish(); retryLater(); return; }
+                    notes = notes.concat(answer.notes || []);
+                    if (answer.more && left > 1) { call(left - 1); return; }
+                    finish();
+                    notes.forEach(function (note) { showToast('info', note); });
+                    if (answer.busy) { retryLater(); return; }
+                    outside.retries = 0;
+                    if (!answer.days) return;
+                    // 選んでいる途中の画面がひとりでに閉じるときは、わけを伝える（シートの方を直した、など）
+                    var closes = ocNeedsChoice_(outside.answer) && !ocNeedsChoice_(answer) && !!document.getElementById('ocBody');
+                    ocReceive_(answer, mondayStr);
+                    if (closes) showToast('info', '確かめる所は、もうありません。');
+                })
+                .withFailureHandler(function () { finish(); retryLater(); })
+                .getOutsideChangesFromWeb(mondayStr, sheetName);
+        };
+        call(OC_CALLS_MAX);
+    }
+
+    /** ほかの画面から戻ってきたとき（スプレッドシートをなおして戻った、など）。調べたばかりなら、少し待って調べる。 */
+    function ocCheckOnReturn_() {
+        var outside = STATE.outside;
+        if (document.hidden || outside.checking || outside.acting || outside.returnTimer || !STATE.weekData) return;
+        var interval = ocNoticeText_(outside.answer) ? OC_PENDING_INTERVAL_MS : OC_CHECK_INTERVAL_MS;
+        outside.returnTimer = setTimeout(function () {
+            outside.returnTimer = null;
+            outside.retries = 0;
+            ocCheckOutside();
+        }, Math.max(0, outside.checkedAt + interval - Date.now()));
+    }
+    document.addEventListener('visibilitychange', ocCheckOnReturn_);
+    window.addEventListener('focus', ocCheckOnReturn_);
+
+    /** 週案を保存したとき。知らせている所を、いま直したのかもしれない。 */
+    function ocOnWeekSaved() {
+        if (ocNoticeText_(STATE.outside.answer)) ocCheckOutside();
+    }
+
+    /** 学級を切り替えたら、前の学級の知らせは消して、調べ直します。 */
+    function ocOnClassChanged() {
+        STATE.outside.round++;
+        STATE.outside.answer = null;
+        STATE.outside.oldWeek = null;
+        ocRenderNotice_();
+        setTimeout(ocCheckOutside, 1500); // 週案の読み込みを先に通す
+    }
+
+    /** 後回しにしたことを、手があくまで、ときどき試します。 */
+    function ocCatchUpLater_() {
+        if (STATE.outside.catchUpTimer) return;
+        STATE.outside.catchUpTimer = setTimeout(function () {
+            STATE.outside.catchUpTimer = null;
+            ocRenewWeek_();
+            if (STATE.outside.wanted) ocCheckOutside();
+        }, OC_CATCH_UP_MS);
+    }
+
+    /** 調べた結果を受けとって、帯・確かめる画面・手元の古い内容をそろえます。 */
+    function ocReceive_(answer, mondayStr) {
+        var previous = STATE.outside.answer;
+        STATE.outside.answer = answer;
+        ocRenderNotice_();
+        ocRenderDialog_();
+        renderAutoPostStatus(answer.autoPost); // 設定タブにも、いまの状態を出す
+        ocRefreshLists_(answer);
+
+        var changed = !!previous && previous.daysSig !== answer.daysSig;
+        if (changed) { // 5分間おぼえている、ほかの週の内容も古いかもしれない
+            STATE.performance.weekCache = {};
+            STATE.unitProgress = null;
+            STATE.unitProgressLoading = false;
+        }
+        ocMarkOldWeek_(answer, mondayStr, changed);
+    }
+
+    /** 単元マスタ・タスクがアプリの外で変わった（または、いま元に戻した）ら、手元の古い一覧を取り直します。 */
+    function ocRefreshLists_(answer) {
+        var sigOf = function (kind) {
+            var table = answer.tables.filter(function (item) { return item.kind === kind; })[0];
+            return table ? table.sig : '';
+        };
+        // はじめの答えでも、確かめていない所があれば取り直す。一覧を読んだあとで変わったのかもしれない
+        var before = STATE.outside.tableSigs || { units: '', tasks: '' };
+        var now = { units: sigOf('units'), tasks: sigOf('tasks') };
+        STATE.outside.tableSigs = now;
+        if (before.units !== now.units) {
+            invalidateMasterData();
+            umReloadWhenFree();
+        }
+        if (before.tasks !== now.tasks) loadTasks();
+    }
+
+    /**
+     * 画面に出ている週が、シートの中身より古いかを見きわめ、古ければ読み直します。
+     * @param {Object} answer サーバーの答え
+     * @param {string} mondayStr 答えの weekRevision が、どの週のものか
+     * @param {boolean} changed 前に受けとった答えから、週案の変わった所が動いたか
+     */
+    function ocMarkOldWeek_(answer, mondayStr, changed) {
+        if (!STATE.weekData) return;
+        var isShown = mondayStr === displayedWeekMondayStr();
+        var isOld = isShown && !!answer.weekRevision && answer.weekRevision !== STATE.weekData.revision;
+        // 待っているあいだに週を移った。移った先は、戻す前の内容を読んだのかもしれない
+        if (changed && (!isShown || STATE.weekLoading)) isOld = true;
+        if (isOld) {
+            STATE.outside.oldWeek = {
+                monday: mondayStr, revision: answer.weekRevision, request: STATE.performance.weekRequestSeq
+            };
+        } else if (isShown) {
+            STATE.outside.oldWeek = null;
+        }
+        ocRenewWeek_();
+    }
+
+    /**
+     * 画面の週が古ければ読み直します。編集中・ほかのダイアログを開いているあいだは、終わるまで待ちます。
+     * 移る先の週の番号や日付を打っている途中も待ちます（描き直すとフォーカスが週案へ移り、打ちかけの番号の週へ飛ぶ）。
+     */
+    function ocRenewWeek_() {
+        var old = STATE.outside.oldWeek;
+        if (!old) return;
+        if (!STATE.weekData || STATE.performance.weekRequestSeq !== old.request) { // もう読みに行っている
+            STATE.outside.oldWeek = null;
+            return;
+        }
+        var field = document.activeElement;
+        var isJumping = !!field && (field.id === 'jumpWeekInput' || field.id === 'jumpDateInput');
+        if (STATE.editMode || STATE.weekLoading || isJumping || (Swal.isVisible() && !document.getElementById('ocBody'))) {
+            ocCatchUpLater_();
+            return;
+        }
+        STATE.outside.oldWeek = null;
+        if (displayedWeekMondayStr() === old.monday && STATE.weekData.revision === old.revision) return; // もう新しい
+        p2InvalidateWeekCache();
+        reloadWeeklyPlan({ quiet: true });
+    }
+
+    // ---------- 帯 ----------
+
+    /** 帯に出す文です。出すものが無ければ空文字。 */
+    function ocNoticeText_(answer) {
+        if (!answer) return '';
+        var parts = [];
+        if (answer.totalDays) parts.push('週案 ' + answer.totalDays + '日ぶん');
+        if (answer.headings.length) parts.push('シートの見出し');
+        answer.tables.forEach(function (table) { parts.push(table.title); });
+
+        var lines = [];
+        if (answer.warning) lines.push(answer.warning);
+        if (parts.length) lines.push('アプリの外で変わった所があります（' + parts.join('・') + '）。');
+        if (answer.heldPost) lines.push(ocHeldPostText_(answer.heldPost));
+        return lines.join('');
+    }
+
+    /** 手で投稿する前のことわりに添える文です。変わったまま確かめていない日が無ければ空文字。 */
+    function ocPostCaution_() {
+        var days = STATE.outside.answer ? STATE.outside.answer.totalDays : 0;
+        return days ? 'アプリの外で変わったまま、まだ確かめていない予定が ' + days + '日ぶんあります。' : '';
+    }
+
+    function ocHeldPostText_(held) {
+        var target = held.label ? held.label + ' の予定' : '次の登校日の予定';
+        if (held.state === 'waiting') return target + 'の自動投稿は、確かめるまで待っています。';
+        if (held.state === 'ready') return target + 'は、まだ Classroom に投稿していません。';
+        if (!held.label) return '待っていた Classroom への自動投稿は、次の登校日が見つからないので、出していません。';
+        return target + 'は、確かめる前にその日になったので、Classroom に投稿していません。';
+    }
+
+    /** 自動投稿の記録にあるシートが、いま画面に出ていない学級のものなら、その学級の名前。同じ学級なら空文字。 */
+    function ocOtherClassName_(sheetName) {
+        var active = expectedClassSheetName(); // 学級が1つだけのときは空文字
+        if (!active || !sheetName || sheetName === active) return '';
+        var found = (STATE.multiClass.classes || []).filter(function (item) { return item.sheetName === sheetName; })[0];
+        return found ? found.name : 'ほかの学級';
+    }
+
+    function ocRenderNotice_() {
+        var box = document.getElementById('outsideNotice');
+        if (!box) return;
+        var answer = STATE.outside.answer;
+        var text = ocNoticeText_(answer);
+        box.hidden = !text;
+        document.getElementById('outsideNoticeText').textContent = text;
+        document.getElementById('outsideNoticeBtn').hidden = !ocNeedsChoice_(answer);
+    }
+
+    // ---------- 確かめる画面 ----------
+
+    /** 先生に選んでもらうことがあるか（あれば「確かめる」を出す）。 */
+    function ocNeedsChoice_(answer) {
+        return !!answer && !!(answer.count || answer.heldPost);
+    }
+
+    /** 「確かめる」。編集中なら先に保存する（元に戻すと週案を読み直すので、打った文字が消えてしまう）。 */
+    function openOutsideChanges() {
+        if (!STATE.outside.answer) return;
+        autoSaveAndThen(ocOpenDialog_);
+    }
+
+    function ocOpenDialog_() {
+        Swal.fire({
+            title: 'アプリの外で変わった所',
+            html: '<p id="ocStatus" class="oc-status" role="status"></p><div id="ocBody" class="oc-body"></div>',
+            width: 760,
+            customClass: { title: 'oc-title' },
+            showConfirmButton: false,
+            showCancelButton: true,
+            cancelButtonText: '閉じる',
+            didOpen: function () {
+                document.getElementById('ocBody').addEventListener('click', ocOnClick_);
+                ocRenderDialog_();
+                // 知らせを出してから時間がたっているかもしれない。見せながら、いまの内容を取り直す
+                if (!STATE.outside.checking && !STATE.outside.acting) ocCheckOutside();
+            }
+        });
+    }
+
+    /** 開いていれば、中身を描き直します。確かめるものが無くなったら閉じます。 */
+    function ocRenderDialog_() {
+        var body = document.getElementById('ocBody');
+        if (!body) return;
+        if (!ocNeedsChoice_(STATE.outside.answer)) { Swal.close(); return; }
+
+        var html = ocDialogHtml_(STATE.outside.answer);
+        var place = STATE.outside.place;
+        STATE.outside.place = -1;
+        if (html !== body.ocHtml) { // 同じ中身なら触らない。押そうとしていたボタンが作り直されて、押せなくなる
+            if (place < 0) place = ocPlaceOf_(document.activeElement);
+            var scrollTop = body.scrollTop;
+            body.innerHTML = html;
+            body.ocHtml = html;
+            body.scrollTop = scrollTop;
+        }
+        ocShowActing_();
+        // キーボードで使っていると、描き直しで居場所を失い、うしろの週案を操作してしまう。同じ所のカードへ戻す
+        var cards = body.querySelectorAll('.oc-card');
+        if (place >= 0 && cards.length) cards[Math.min(place, cards.length - 1)].focus({ preventScroll: true });
+    }
+
+    /** その要素が、確かめる画面の何番めのカードの中か（カードの中でなければ -1）。 */
+    function ocPlaceOf_(element) {
+        var card = element && element.closest ? element.closest('#ocBody .oc-card') : null;
+        return card ? Array.prototype.indexOf.call(document.querySelectorAll('#ocBody .oc-card'), card) : -1;
+    }
+
+    /** 選んだことを送っているあいだは、ボタンを押せなくして、そのことを上に出します。 */
+    function ocShowActing_() {
+        var body = document.getElementById('ocBody');
+        if (!body) return;
+        var acting = STATE.outside.acting;
+        body.classList.toggle('oc-acting', acting);
+        body.querySelectorAll('button').forEach(function (button) { button.disabled = acting; });
+        document.getElementById('ocStatus').textContent = acting ? '送っています…' : '';
+    }
+
+    function ocButtonHtml_(label, primary, data) {
+        var attrs = Object.keys(data).map(function (key) {
+            return ' data-oc-' + key + '="' + escAttr(String(data[key])) + '"';
+        }).join('');
+        return '<button type="button" class="btn ' + (primary ? 'btn-primary' : 'btn-outline') + '"' + attrs + '>' + label + '</button>';
+    }
+
+    /** 「このままでよい」「元に戻す」の2つのボタン。 */
+    function ocChoiceHtml_(data, prefix) {
+        return '<div class="oc-actions">'
+            + ocButtonHtml_((prefix || '') + 'このままでよい', true, Object.assign({ action: 'accept' }, data))
+            + ocButtonHtml_((prefix || '') + '元に戻す', false, Object.assign({ action: 'undo' }, data))
+            + '</div>';
+    }
+
+    /** 1か所ぶんの「前 → いま」。空の欄は「（空）」と書く。 */
+    function ocLineHtml_(line) {
+        var show = function (text, cls) {
+            return text === '' ? '<span class="oc-empty">（空）</span>'
+                : '<span class="' + cls + '">' + escHtml(text).replace(/\n/g, '<br>') + '</span>';
+        };
+        return '<li><span class="oc-label">' + escHtml(line.label) + '</span>'
+            + '<span class="oc-change">' + show(line.before, 'oc-before')
+            + '<span class="oc-arrow">→</span>' + show(line.after, 'oc-after') + '</span></li>';
+    }
+
+    function ocDayHtml_(day) {
+        var html = '<section class="oc-card" tabindex="-1"><h3>' + escHtml(ocDayName_(day)) + '</h3>';
+        if (day.kind === 'missing') html += '<p>この日の行が、シートから無くなっています。</p>';
+        if (day.kind === 'added') html += '<p>この日の行が、シートに足されています。</p>';
+        if (day.doubled) {
+            html += '<p>同じ日付の行が2つ以上あります。週案に出るのは、いちばん上の行だけです。'
+                + '授業時数にはどの行も数えられてしまうので、いらない行は、スプレッドシートで消してください。</p>';
+        }
+        var data = { scope: 'day', date: day.date, sig: day.sig };
+        if (day.cells.length || !day.doubled) {
+            html += '<ul class="oc-lines">' + day.cells.map(ocLineHtml_).join('') + '</ul>' + ocChoiceHtml_(data);
+        } else { // 行が2つあるだけで、使う方の中身は変わっていない。戻すものは無い
+            html += '<div class="oc-actions">' + ocButtonHtml_('わかりました', false, Object.assign({ action: 'accept' }, data)) + '</div>';
+        }
+        return html + '</section>';
+    }
+
+    /** 「12/24(木)」。ほかの年の日は、年もつける。 */
+    function ocDayName_(day) {
+        var parts = day.date.split('/').map(Number);
+        var year = parts[0] === new Date().getFullYear() ? '' : parts[0] + '/';
+        return year + parts[1] + '/' + parts[2] + '(' + day.dayLabel + ')';
+    }
+
+    function ocDaysHtml_(answer) {
+        if (!answer.totalDays) return '';
+        var html = '<h2>週案　' + answer.totalDays + '日ぶん</h2>';
+        if (answer.totalDays > 1) html += ocChoiceHtml_({ scope: 'days', sig: answer.daysSig }, 'すべて');
+        html += answer.days.map(ocDayHtml_).join('');
+        if (answer.totalDays > answer.days.length) {
+            html += '<p>ほかに ' + (answer.totalDays - answer.days.length) + '日ぶんあります。上から確かめていくと、続きが出ます。</p>';
+        }
+        return html;
+    }
+
+    function ocTableHtml_(table) {
+        var kinds = { added: '足された', changed: '変わった', removed: '消えた' };
+        var html = '<h2>' + escHtml(table.title) + '</h2><section class="oc-card" tabindex="-1"><ul class="oc-items">'
+            + table.items.map(function (item) {
+                return '<li><span class="oc-kind">' + kinds[item.kind] + '</span>' + escHtml(item.name)
+                    + (table.kind === 'units' && item.kind !== 'changed' ? '（' + item.count + '時間分）' : '')
+                    + (item.lines.length ? '<ul class="oc-lines">' + item.lines.map(ocLineHtml_).join('') + '</ul>' : '') + '</li>';
+            }).join('') + '</ul>';
+        if (table.total > table.items.length) html += '<p>ほかに ' + (table.total - table.items.length) + '件あります。</p>';
+        if (table.withoutId) {
+            html += '<p>番号の無いタスクが ' + table.withoutId + '件あります。「このままでよい」を押すと番号が付き、タスクの一覧に出ます。</p>';
+        }
+        return html + ocChoiceHtml_({ scope: table.kind, sig: table.sig }) + '</section>';
+    }
+
+    function ocHeadingsHtml_(answer) {
+        if (!answer.headings.length) return '';
+        var required = answer.headings.some(function (item) { return item.required; });
+        var names = answer.headings.map(function (item) { return '「' + escHtml(item.was) + '」'; }).join('');
+        return '<h2>シートの見出し</h2><section class="oc-card" tabindex="-1"><p>週案のシートの1行目に、' + names + 'の見出しが見つかりません。'
+            + (required ? 'このままでは、アプリから週案を保存できません。' : 'この欄は、アプリに出ません。')
+            + 'スプレッドシートを開いて、見出しを元の名前に戻してください。</p>'
+            + (required ? '' : '<div class="oc-actions">' + ocButtonHtml_('この欄は使わない', false,
+                { action: 'accept', scope: 'headings', sig: answer.headingsSig }) + '</div>') + '</section>';
+    }
+
+    function ocHeldPostHtml_(answer) {
+        var held = answer.heldPost;
+        if (!held) return '';
+        var dismiss = function (label) { return ocButtonHtml_(label, false, { action: 'dismiss-post' }); };
+        var buttons = '';
+        if (held.state === 'ready') buttons = ocButtonHtml_('いま投稿する', true, { action: 'post' }) + dismiss('投稿しない');
+        // 変わった所が残っていれば、先に確かめてもらう。確かめると、投稿できる日（次の登校日）が出てくることがある
+        else if (!answer.count) buttons = dismiss(held.state === 'late' ? 'わかりました' : '投稿しない');
+        return '<section class="oc-card oc-post" tabindex="-1"><p>' + escHtml(ocHeldPostText_(held)) + '</p>'
+            + (buttons ? '<div class="oc-actions">' + buttons + '</div>' : '') + '</section>';
+    }
+
+    /** 確かめる画面の中身。サーバーから来た文字は、すべて HTML として解釈させない。 */
+    function ocDialogHtml_(answer) {
+        var html = ocHeldPostHtml_(answer);
+        if (answer.count) {
+            html += '<p class="oc-lead">アプリを通さずに、スプレッドシートが直接書きかえられた所です。'
+                + '「元に戻す」を押すと、「→」の前の内容に戻ります。</p>';
+        }
+        if (answer.gaps.length) {
+            html += '<section class="oc-card oc-gaps" tabindex="-1"><h3>抜けていないか、確かめてください</h3><ul>'
+                + answer.gaps.map(function (gap) { return '<li>' + escHtml(gap) + '</li>'; }).join('') + '</ul>'
+                + (answer.moreGaps ? '<p>ほかに ' + answer.moreGaps + '件あります。</p>' : '') + '</section>';
+        }
+        return html + ocHeadingsHtml_(answer) + ocDaysHtml_(answer) + answer.tables.map(ocTableHtml_).join('');
+    }
+
+    // ---------- 選んだことをサーバーへ送る ----------
+
+    function ocOnClick_(event) {
+        var button = event.target.closest ? event.target.closest('button[data-oc-action]') : null;
+        if (!button) return;
+        var data = button.dataset;
+        STATE.outside.place = ocPlaceOf_(button);
+        if (data.ocAction === 'post') { ocSend_('postHeldScheduleFromWeb'); return; }
+        if (data.ocAction === 'dismiss-post') { ocSend_('acknowledgeAutoPostFailureFromWeb'); return; }
+
+        var request = {
+            scope: data.ocScope, date: data.ocDate || '', sig: data.ocSig,
+            action: data.ocAction, monday: displayedWeekMondayStr(), sheetName: expectedClassSheetName()
+        };
+        if (request.scope !== 'days') { ocSend_('resolveOutsideChangesFromWeb', request); return; }
+
+        // まとめて変えるときだけ、もう一度たずねる（ダイアログは1つしか出せないので、答えたら開き直す）
+        var undo = request.action === 'undo';
+        var count = STATE.outside.answer.totalDays;
+        Swal.fire({
+            title: undo ? '週案をすべて元に戻す' : '週案をすべてこのままにする',
+            text: undo
+                ? 'アプリの外で変わった ' + count + '日ぶんを、前の内容に戻します。いまの内容は、復元ポイントかバックアップに残します。'
+                : 'アプリの外で変わった ' + count + '日ぶんを、このまま使います。前の内容には戻せなくなります。',
+            icon: 'question',
+            showCancelButton: true,
+            confirmButtonText: undo ? 'すべて元に戻す' : 'すべてこのままにする',
+            cancelButtonText: 'キャンセル',
+            confirmButtonColor: '#1a73e8'
+        }).then(function (result) {
+            if (result.isConfirmed) ocSend_('resolveOutsideChangesFromWeb', request);
+            ocOpenDialog_();
+        });
+    }
+
+    /** 送ります。答えを待つあいだに学級を切り替えたら、その答えは画面に出さず、いまの学級を調べ直します。 */
+    function ocSend_(method, request) {
+        var outside = STATE.outside;
+        var round = ++outside.round;
+        outside.acting = true;
+        ocShowActing_();
+        // 押したボタンは押せなくなり、フォーカスを失う。ダイアログの中に残しておく（Esc で閉じられるように）
+        if (document.getElementById('ocBody')) Swal.getPopup().focus();
+
+        google.script.run
+            .withSuccessHandler(function (res) {
+                outside.acting = false;
+                var failed = !res || !res.success;
+                if (failed) showToast('error', (res && (res.error || res.message)) || '送れませんでした。もう一度お試しください。');
+                else if (res.message) showToast(res.changed || res.held ? 'warning' : 'success', res.message);
+                ((res && res.notes) || []).forEach(function (note) { showToast('info', note); });
+
+                // 投稿した（しないことにした）ら、もう待っていない。調べ直す答えを待たずに消す
+                if (!failed && !request && !res.held && outside.answer) outside.answer.heldPost = null;
+
+                var isComplete = !failed && !!res.days && round === outside.round;
+                if (isComplete) ocReceive_(res, request.monday);
+                else { ocRenderNotice_(); ocRenderDialog_(); } // ボタンを、また押せるようにする
+                if (!isComplete || res.more) ocCheckOutside();
+            })
+            .withFailureHandler(function (e) {
+                outside.acting = false;
+                ocRenderDialog_();
+                _onCommError(e);
+                ocCheckOutside(); // 送れていて、返事だけが届かなかったのかもしれない
+            })[method](request);
+    }
+</script>

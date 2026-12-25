@@ -12,6 +12,9 @@ import fs from 'node:fs';
 //   - 追記のたびにシート全体を読み直さないこと（ログ出力が重くならないように）
 // を見る。
 
+// GAS では、`new Date(2026, 3, 6)` も getHours() も、スクリプトの時間帯（日本）で動く
+process.env.TZ = 'Asia/Tokyo';
+
 const SOURCE = fs.readFileSync('18_SheetsApi.gs', 'utf8');
 
 /**

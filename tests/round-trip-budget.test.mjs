@@ -84,6 +84,24 @@ function createTransport(sheets, log) {
     return pickRange(grid, (decodeURIComponent(text).split('/values/')[1] || '').split('?')[0]);
   }
 
+  /** 書いた内容をシートに残す。残さないと、保全用シートの見出しやスキーマ版が
+   *  いつまでも空のままになり、実際には起きない処理まで走ってしまう。 */
+  function place(name, a1, values) {
+    const cell = a1.match(/!([A-Z]+)(\d+)/);
+    if (!cell || !values.length) return;
+    const column = columnNumber(cell[1]);
+    const firstRow = parseInt(cell[2], 10);
+    const target = sheets[name] || (sheets[name] = []);
+    values.forEach((row, r) => {
+      const index = firstRow - 1 + r;
+      while (target.length <= index) target.push([]);
+      row.forEach((value, c) => {
+        while (target[index].length < column - 1 + c) target[index].push('');
+        target[index][column - 1 + c] = value;
+      });
+    });
+  }
+
   return function fetch(url, options) {
     const opt = options || {};
     const method = (opt.method || 'get').toLowerCase();
@@ -110,24 +128,7 @@ function createTransport(sheets, log) {
       const grid = sheets[name] || [];
       if (method === 'put' || method === 'post') {
         kind = 'write:' + name;
-        // 書いた内容はシートに残す。残さないと、保全用シートの見出しや
-        // スキーマ版がいつまでも空のままになり、実際には起きない処理まで走ってしまう。
-        const cell = text.match(/!([A-Z]+)(\d+)/);
-        const values = JSON.parse(opt.payload || '{}').values || [];
-        if (cell && values.length) {
-          let column = 0;
-          for (const ch of cell[1]) column = column * 26 + (ch.charCodeAt(0) - 64);
-          const firstRow = parseInt(cell[2], 10);
-          const target = sheets[name] || (sheets[name] = []);
-          values.forEach((row, r) => {
-            const index = firstRow - 1 + r;
-            while (target.length <= index) target.push([]);
-            row.forEach((value, c) => {
-              while (target[index].length < column - 1 + c) target[index].push('');
-              target[index][column - 1 + c] = value;
-            });
-          });
-        }
+        place(name, text, JSON.parse(opt.payload || '{}').values || []);
         body = { updatedCells: 1 };
         // 書き込みと同時に「シートに実際に入った値」を返す（本物と同じ）
         if (text.includes('includeValuesInResponse=true')) {
@@ -151,6 +152,13 @@ function createTransport(sheets, log) {
           return { range, values: formatted ? display(picked) : picked };
         })
       };
+    } else if (text.includes('/values:batchUpdate')) {
+      // 離れた場所を1回でまとめて書く（週案のマスと、その控え）
+      const blocks = JSON.parse(opt.payload || '{}').data || [];
+      const names = blocks.map(block => block.range.split('!')[0].replace(/^'|'$/g, '').replace(/''/g, "'"));
+      blocks.forEach((block, index) => place(names[index], block.range, block.values));
+      kind = 'write:' + [...new Set(names)].join('+');
+      body = { spreadsheetId: 'ss-1' };
     } else if (text.includes(':batchUpdate')) {
       kind = 'batchUpdate';
       const requests = JSON.parse(opt.payload || '{}').requests || [];
@@ -341,9 +349,16 @@ function fillSnapshots(world, rows) {
   }
 }
 
-/** 保全用シートを作らせる（作成は最初の1回だけの費用なので、計測から外す）。 */
+/** 保全用シートと、見くらべるための控えを作らせる（作成は最初の1回だけの費用なので、計測から外す）。 */
 function warmUp(world) {
   saveOneCell(world, 'ウォームアップ');
+  for (let more = true, i = 0; more; i++) {
+    assert.ok(i < 10, '控えの用意が終わらない');
+    const { result } = measure(world, app => app.getOutsideChangesFromWeb(MONDAY));
+    assert.ok(result.success, '控えを作れない: ' + result.error);
+    more = result.more;
+  }
+  assert.ok(world.sheets['_週案_控え_データベース'], '控えのシートがまだ無い');
 }
 
 /** 1回の操作で運んだ受信バイト数。 */
@@ -401,6 +416,21 @@ test('週案の保存は、往復も通信量も使いすぎない', () => {
   assert.ok(calls.length <= 3, `保存で ${calls.length} 往復している`);
   assert.ok(receivedBytes(calls) <= 16 * 1024,
     `保存で ${Math.round(receivedBytes(calls) / 1024)}KB 受信している`);
+});
+
+test('見くらべるための控えがまだ無いあいだは、保存に1往復だけ多くかかる', () => {
+  // 控えのシートが見あたらないと、ほかの実行が（同じスプレッドシートを使う別の先生のことも
+  // ある）いま作ったところかもしれないので、シートの構成を取り直して確かめる。確かめずに
+  // 週案だけを書くと、その保存が「アプリの外で変わった所」に出てしまう。
+  // 控えは、新しい版を開いて何秒かあとにできる。ふだんの保存（上のテスト）では増えない。
+  const world = createWorld();
+  saveOneCell(world, 'ウォームアップ');
+  const { calls, rpc } = saveOneCell(world, '編集した学習内容');
+
+  assert.equal(world.sheets['_週案_控え_データベース'], undefined, '控えがもうある（まだ無いときの重さを測れていない）');
+  assert.ok(calls.length <= 4, `保存で ${calls.length} 往復している`);
+  assert.ok(rpc.propGet <= 1, `1件ずつのプロパティ読み取りが ${rpc.propGet} 回ある（印を読み直す1回だけ）`);
+  assert.ok(rpc.propGetAll <= 2, `プロパティのまとめ読みが ${rpc.propGetAll} 回ある`);
 });
 
 test('保存のとき、監査ログのシートを読まない', () => {
@@ -643,6 +673,6 @@ test('通信の内訳を、1回ぶんずつ名前で返す', () => {
   assert.ok(!log.some(line => line.indexOf('ss-1') >= 0),
     `内訳にスプレッドシートIDが混じっている: ${log.join(' / ')}`);
   assert.deepEqual(log.map(line => line.replace(/ \d+ms$/, '')), [
-    'まとめ読み(2範囲)', "書き 'データベース'!E60:AD60", "追記 '_週案_監査ログ'"
+    'まとめ読み(2範囲)', 'まとめ書き', "追記 '_週案_監査ログ'"
   ], '保存が通る道が変わっている');
 });

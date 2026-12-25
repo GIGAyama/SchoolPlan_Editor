@@ -388,7 +388,7 @@ test('週案と単元マスタを変更する経路が進捗キャッシュを�
 test('単元単位の書き込みはロック・スナップショット・監査・キャッシュ破棄を伴う', () => {
   const source = read('15_UnitMasterOps.gs');
   const writer = source.slice(source.indexOf('function p4WriteUnitRows_'));
-  assert.match(writer, /p3WithUserLock_/);
+  assert.match(writer, /ocWithUnitMaster_/); // ロックと、変わった所の控え
   assert.match(writer, /p3CreateSnapshot_\(\s*'unitMaster'/);
   assert.match(writer, /p3RecordAudit_/);
   assert.match(writer, /invalidateUnitProgressCache_/);
@@ -567,7 +567,7 @@ test('単元マスタの復元ポイントは復元でき、週案の復元経�
   assert.match(snapshots, /function restoreUnitMasterSnapshotFromWeb/);
   const unitRestore = snapshots.slice(snapshots.indexOf('function restoreUnitMasterSnapshotFromWeb'));
   assert.match(unitRestore, /snapshot\.type !== 'unitMaster'/);
-  assert.match(unitRestore, /p3WithUserLock_/);
+  assert.match(unitRestore, /ocWithUnitMaster_/); // ロックと、変わった所の控え
   assert.match(unitRestore, /invalidateUnitProgressCache_|p4WriteUnitRows_/);
   // 単元マスタの scope も一覧で読める形にする
   assert.match(snapshots, /raw\.indexOf\('unit::'\) === 0/);

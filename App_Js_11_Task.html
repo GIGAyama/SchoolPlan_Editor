@@ -686,6 +686,8 @@
         });
 
         if (formValues) {
+            // 開いているあいだに一覧が読み直されていたら、いま出ている方を直す
+            task = STATE.allTaskData.find(function(t) { return t.id === taskId; }) || task;
             // UI即座反映（楽観的更新）
             task.content = formValues.content;
             task.resource = formValues.resource;

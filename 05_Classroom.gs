@@ -14,7 +14,7 @@ function postScheduleToClassroom() {
   // ことに先生が気づく手立てが無かった。
   try {
     const result = postScheduleToClassroom_core_();
-    recordAutoPostResult_(true, result);
+    recordAutoPostResult_(!result.held, result);
   } catch (error) {
     logError("postScheduleToClassroom", error);
     recordAutoPostResult_(false, {
@@ -26,13 +26,17 @@ function postScheduleToClassroom() {
 
 // 自動投稿の結果（利用者ごと）。{ lastRun, failure } を JSON で持つ。
 const SP_KEY_AUTO_POST_STATUS = 'sp_autoPostStatus';
+// アプリの外で変わった予定を、確かめるまで自動投稿しないか。'off' のときだけ、待たずに投稿する
+const SP_KEY_AUTO_POST_HOLD = 'sp_autoPostHold';
 // プロパティは1件 9KB までなので、長いエラー文は切る
 const AUTO_POST_MESSAGE_MAX_ = 400;
 
 /**
  * 自動投稿の結果を読みます。
  * @returns {{lastRun: ?Object, failure: ?Object}} どちらも { at, ok, posted, message }。
- *   failure は「できなかった」ことの知らせで、次に投稿できるか、先生が確認するまで残る
+ *   failure は「できなかった」ことの知らせで、次に投稿できるか、先生が確認するまで残る。
+ *   先生が確かめるのを待っているだけのときは { held: true, target: 投稿する日, sheet: 学級のシート名,
+ *   since: 待ちはじめた日時 } が付く（at は、いちばん新しい自動投稿の日時）
  */
 function getAutoPostStatus_() {
   let status = {};
@@ -52,11 +56,13 @@ function getAutoPostStatus_() {
  *
  * 「できなかった」は、次に投稿できるまで消さない。金曜に失敗し、土曜・日曜の
  * 「登校日ではないので見送り」で上書きされると、月曜に開いた先生には何も伝わらない。
- * @param {boolean} ok 例外なく終わったか
- * @param {{posted: boolean, message: string}} result
+ * 確かめるのを待っている投稿も同じで、休みの日に1回通信が失敗しただけで消してはいけない。
+ * @param {boolean} ok 例外なく終わったか（確かめるのを待っているときは false）
+ * @param {{posted: boolean, message: string, held: ?boolean, target: ?string, sheet: ?string, course: ?string}} result
  */
 function recordAutoPostResult_(ok, result) {
   try {
+    tReadPropAgain_(SP_KEY_AUTO_POST_STATUS); // 投稿しているあいだに、先生が「いま投稿する」「投稿しない」を押したかもしれない
     const status = getAutoPostStatus_();
     const entry = {
       at: new Date().toISOString(),
@@ -64,8 +70,16 @@ function recordAutoPostResult_(ok, result) {
       posted: !!(result && result.posted),
       message: String((result && result.message) || '').substring(0, AUTO_POST_MESSAGE_MAX_)
     };
+    const waiting = status.failure && status.failure.held && !status.failure.acknowledged ? status.failure : null;
+    if (result && result.held) {
+      const longer = waiting && waiting.sheet === result.sheet; // きのうから待っているところへ、きょうの分も重なった
+      Object.assign(entry, {
+        held: true, target: result.target, sheet: result.sheet, course: result.course, since: longer ? waiting.since || waiting.at : entry.at
+      });
+    }
     status.lastRun = entry;
-    if (!ok) {
+    const keepWaiting = !entry.held && waiting && waiting.target > formatDate(new Date());
+    if (!ok && !keepWaiting) {
       status.failure = Object.assign({ acknowledged: false }, entry);
     } else if (entry.posted) {
       status.failure = null;
@@ -86,6 +100,17 @@ function clearAutoPostFailure_() {
   } catch (e) {
     logError('clearAutoPostFailure_', e);
   }
+}
+
+/**
+ * いま使っている学級のものではない「待っている投稿」の記録を消します（学級を消した・複数学級をやめたとき）。
+ * 残すと、確かめる画面の無い投稿の知らせが、出つづけます。
+ */
+function dropOrphanHeldPost_() {
+  const failure = getAutoPostStatus_().failure;
+  if (!failure || !failure.held) return;
+  const sheets = isMultiClassEnabled_() ? getClassList_().map(item => item.sheetName) : [SHEET_NAME_DATABASE];
+  if (sheets.indexOf(failure.sheet) < 0) clearAutoPostFailure_();
 }
 
 /**
@@ -123,10 +148,66 @@ function postScheduleToClassroomFromWeb(situationText) {
     validateParams_({ situationText }, {
       situationText: { type: 'string', maxLength: 2000 }
     });
-    return postScheduleToClassroom_core_({ manual: true, situationText: situationText });
+    const result = postScheduleToClassroom_core_({ manual: true, situationText: situationText });
+    // 先生が確かめるのを待っていた予定は、いま届いた（別の学級の分は、まだ待っている）
+    const waiting = getAutoPostStatus_().failure || {};
+    if (result.posted && waiting.held && waiting.sheet === getActiveClassSheetName_()) clearAutoPostFailure_();
+    return result;
   } catch (error) {
     logError("postScheduleToClassroomFromWeb", error);
     return { success: false, posted: false, message: describeAuthError_(error, 'Google Classroom 連携') };
+  }
+}
+
+/**
+ * [Webアプリ API] 確かめるのを待っていた自動投稿を、いま投稿します。
+ *
+ * 待っていたのと同じ文を投稿します（「きょうのかだい」は、自動投稿の時刻が来た日の宿題）。
+ * 自動投稿と同じ扱いなので、文をAIへ送ることはなく、投稿する予定にまだ確かめていない所があれば待ちます。
+ * @returns {{success: boolean, posted: boolean, message: string}}
+ */
+function postHeldScheduleFromWeb() {
+  const lock = tDataLock_();
+  if (!lock.tryLock(10000)) {
+    return { success: false, posted: false, message: 'ほかの処理が動いています。少し待ってから、もう一度押してください。' };
+  }
+  try {
+    // 別の窓やタブレットで、いま投稿したところかもしれない。ロックの中で読み直し、二重に届けない
+    tResetPropsCache_();
+    const failure = getAutoPostStatus_().failure;
+    if (!failure || !failure.held) {
+      return { success: true, posted: false, message: '待っている投稿はありません。' };
+    }
+    const sheetName = getDbSheet_(getSs_()).getName();
+    if (failure.sheet !== sheetName) {
+      return { success: false, posted: false, message: '待っている投稿は、別の学級のものです。その学級に切り替えてから投稿してください。' };
+    }
+    // 連携クラス名は1つしか覚えていないので、学級ごとに書きかえて使う。書きかえたままだと、別の学級の子どもに届いてしまう
+    const course = getCourseNameSafe_();
+    if (isMultiClassEnabled_() && failure.course && failure.course !== course) {
+      return {
+        success: false, posted: false,
+        message: `この投稿は Classroom のクラス「${failure.course}」へ送るものですが、いまの連携クラス名は「${course}」です。`
+          + '「設定」タブの連携クラス名を直してから、もう一度押してください。'
+      };
+    }
+    const result = postScheduleToClassroom_core_({ held: failure });
+    // 投稿してもしなくても、もう待つものは無い（その日の予定を、ボタンから投稿してあったときなど）。
+    // まだ確かめていない所があったときは、待っている投稿をそのまま残す
+    if (!result.held) {
+      recordAutoPostResult_(true, result);
+      clearAutoPostFailure_();
+    }
+    return result;
+  } catch (error) {
+    logError('postHeldScheduleFromWeb', error);
+    return {
+      success: false, posted: false,
+      // 届いたのに、返事だけがうまく戻らないことがある
+      message: describeAuthError_(error, 'Google Classroom 連携') + ' もう一度押す前に、Classroom に届いていないか確かめてください。'
+    };
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -153,12 +234,9 @@ function proposeTodaySituationFromWeb() {
     const dbData = databaseSheet.getDataRange().getValues();
 
     const today = new Date();
-    const daysOfWeek = ["日", "月", "火", "水", "木", "金", "土"];
-    const todayKey = Utilities.formatDate(today, "JST", "yyyyMMdd");
-    const dow = parseInt(Utilities.formatDate(today, "JST", "u"), 10) % 7;
-    const dateLabel = `${Utilities.formatDate(today, "JST", "yyyy/MM/dd")}（${daysOfWeek[dow]}）`;
+    const dateLabel = jstLabel_(today);
 
-    const todayRowData = findTodayRowWithPeriod1_(dbData, dbCols, todayKey);
+    const todayRowData = findTodayRowWithPeriod1_(dbData, dbCols, jstDateKey_(today));
     if (!todayRowData) {
       return unavailable('no-lesson', '本日は授業の予定が入っていないため、下書きは作れませんでした。');
     }
@@ -196,11 +274,12 @@ const POSTED_SCHEDULE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14日
  * 指定の識別子が保持期間内に投稿済みかを判定します。
  * 判定に失敗した場合は false を返し、投稿を妨げません（フェイルオープン）。
  * @param {string} fingerprint コースID＋対象日の識別子
+ * @param {boolean} [readAgain] true なら、この処理が始まったあとに書かれた分も見る
  * @returns {boolean}
  */
-function hasRecentlyPostedSchedule_(fingerprint) {
+function hasRecentlyPostedSchedule_(fingerprint, readAgain) {
   try {
-    const raw = tGetProp_(SP_KEY_POSTED_SCHEDULE_LOG);
+    const raw = readAgain ? tReadPropAgain_(SP_KEY_POSTED_SCHEDULE_LOG) : tGetProp_(SP_KEY_POSTED_SCHEDULE_LOG);
     if (!raw) return false;
     const log = JSON.parse(raw);
     const ts = log[fingerprint];
@@ -276,12 +355,14 @@ function subjectNamesToHiragana_(text) {
 /**
  * 次の登校日の予定をClassroomへ投稿するコアロジック。
  * UI非依存。スキップ時/投稿時を表す結果オブジェクトを返し、異常時は例外を送出します。
- * @param {{manual?: boolean, situationText?: string}} [options]
+ * @param {{manual?: boolean, situationText?: string, held?: Object}} [options]
  *   manual=true のとき手動投稿として扱い、本日が登校日でなくても投稿する。
  *   自動投稿（既定）では、休み中の重複投稿を防ぐため本日が登校日のときのみ投稿する。
  *   situationText は教員が確認・修正済みの「今日の様子」本文。渡された文字列をそのまま
  *   末尾に載せるだけで、この関数がAIを呼ぶことはない。自動投稿では常に未指定になる。
- * @returns {{success: boolean, posted: boolean, message: string}}
+ *   held は、待っていた自動投稿を出すとき（postHeldScheduleFromWeb）の、待っている投稿の記録。
+ * @returns {{success: boolean, posted: boolean, message: string, held: ?boolean, target: ?string}}
+ *   held は、アプリの外で変わった予定を先生が確かめるまで、投稿を待つこと（target は投稿する日）
  */
 function postScheduleToClassroom_core_(options) {
     const isManual = !!(options && options.manual);
@@ -290,6 +371,9 @@ function postScheduleToClassroom_core_(options) {
     const situationText = (options && typeof options.situationText === 'string')
       ? options.situationText.trim() : '';
     const ss = getSs_();
+    // 自動投稿は1日1回。覚えているシート構成が古いと、名前の変わったシートや別の学級のシートを
+    // 読もうとすることがあるので、取り直してから読む
+    if (!isManual) ss.refresh_();
     const databaseSheet = getDbSheet_(ss);
     if (!databaseSheet) throw new Error("データベースシートが見つかりません");
 
@@ -297,102 +381,43 @@ function postScheduleToClassroom_core_(options) {
     const courseId = getCourseIdByName(courseName);
     if (!courseId) throw new Error(`クラス「${courseName}」見つからず`);
 
+    // 見出しと全行を1回の通信で読む（下の2つは、これを使う）。自動投稿では、見くらべるための控えも
+    // いっしょに読む。別々に読むと、あいだに先生が保存したとき、アプリの外で変わったように見えてしまう
+    const title = databaseSheet.getName();
+    const mirrorValues = isManual ? null : ocReadWithMirror_(ss, title);
+    if (isManual) ss.readSheets_([title]);
     const dbCols = getDbColumns();
-    const dbData = databaseSheet.getDataRange().getValues();
+    const dbData = databaseSheet.getDataRange().getValues({ dateColumns: [dbCols.DATE] });
+    const waited = options && options.held;
+    const compose = schedulePostComposer_({ manual: isManual, held: waited });
 
-    const today = new Date();
-    const daysOfWeek = ["日", "月", "火", "水", "木", "金", "土"];
-    // 日付の比較・判定はすべて日本時間（JST）で行う。スプレッドシートやスクリプトの
-    // タイムゾーン設定に依存せず、「次の日付」「今日の日付」が日本時間でずれないようにする。
-    const jstDateKey_ = (d) => (d instanceof Date) ? Utilities.formatDate(d, "JST", "yyyyMMdd") : '';
-    const jstDow_ = (d) => parseInt(Utilities.formatDate(d, "JST", "u"), 10) % 7; // u:1=月..7=日 → %7で日=0
-    const jstLabel_ = (d) => `${Utilities.formatDate(d, "JST", "yyyy/MM/dd")}（${daysOfWeek[jstDow_(d)]}）`;
-    const todayKey = jstDateKey_(today);
+    const post = compose(dbData, dbCols);
+    // 重複投稿の防止: 「コースID＋対象日」を識別子にする。本文ではなく対象日で判定するのは、
+    // 教員が追記する「今日の様子」の有無で本文が変わっても、同じ日の予定を二重に投稿しないため。
+    // 自動投稿で同一対象日が投稿済みならスキップ。手動投稿（教員の明示操作）は常に投稿する。
+    const fingerprint = post.skip ? '' : `${courseId}|${jstDateKey_(post.targetDate)}`;
+    const alreadyPosted = { success: true, posted: false, message: `${post.dateLabel} の予定は既に投稿済みのためスキップしました。` };
+    if (!isManual && fingerprint && hasRecentlyPostedSchedule_(fingerprint)) return alreadyPosted;
 
-    // 本日（日本時間）が登校日（1校時に予定あり）かを判定する。本日の行データも保持し、
-    // 「きょうのかだい」の組み立てに用いる。
-    const todayRowData = findTodayRowWithPeriod1_(dbData, dbCols, todayKey);
+    // アプリの外で変わった予定は、先生が確かめるまで自動では投稿しない（22_OutsideReview.gs）
+    const held = isManual ? null : ocHoldPost_(ss, title, { rows: dbData, cols: dbCols }, mirrorValues, compose, post);
+    if (held) return Object.assign({ success: true, posted: false, held: true, course: courseName }, held);
 
-    // 自動投稿では、休み中は投稿しない。休みに入る前の最終登校日に休み明けの予定を投稿済みのため、
-    // ここで投稿すると同じ予定が重複して投稿されてしまう。
-    // 一方、アプリのボタンからの手動投稿（isManual）は、土日・休み中でも投稿できるようこの判定をスキップする。
-    if (!isManual && !todayRowData) {
-      Logger.log(`本日は登校日ではないため自動投稿をスキップ`);
-      return { success: true, posted: false, message: '本日は登校日ではないため投稿をスキップしました。' };
+    if (!post.skip && waited && jstDateKey_(post.targetDate) <= jstDateKey_(new Date())) {
+      post.skip = `${post.dateLabel} になったので、投稿しませんでした。`;
     }
-
-    // 本日（日本時間）より後で、1校時に予定が入っている最も近い登校日を探す。
-    // これにより休みを挟む場合でも、休み直前の登校日に次の登校日分が投稿される
-    // （例：金曜日に翌週月曜日の予定を投稿）。
-    let foundRowData = null;
-    let foundKey = null;
-    dbData.forEach(row => {
-      const cellDate = row[dbCols.DATE - 1];
-      if (!(cellDate instanceof Date) || !row[dbCols.PERIOD1 - 1]) return;
-      const key = jstDateKey_(cellDate); // yyyyMMdd は文字列比較で日付の前後比較が成立する
-      if (key > todayKey && (foundKey === null || key < foundKey)) {
-        foundKey = key;
-        foundRowData = row;
-      }
-    });
-
-    if (!foundRowData) {
-      Logger.log(`次の登校日の予定が見つからずスキップ`);
-      return { success: true, posted: false, message: '次の登校日の予定が見つからないため投稿をスキップしました。' };
+    if (post.skip) {
+      Logger.log(post.skip);
+      return { success: true, posted: false, message: post.skip };
     }
-
-    const targetDate = foundRowData[dbCols.DATE - 1];
-    const formattedDateString = jstLabel_(targetDate);
-
-    // 担当学年が1年生のときは、子どもが自分で読めるように予定をひらがなで出す。
-    // 見出し・曜日・教科名はここで直す。AIは使わないので、自動投稿でも同じに効く。
-    const forFirstGrade = parseInt(tGetProp_(SCRIPT_PROP_GRADE), 10) === 1;
-    const label = (kanji, hiragana) => (forFirstGrade ? hiragana : kanji);
-    const subjectText = (text) => (forFirstGrade ? subjectNamesToHiragana_(text) : text);
-    const headingDate = forFirstGrade
-      ? `${Utilities.formatDate(targetDate, "JST", "yyyy/MM/dd")}（${['にち', 'げつ', 'か', 'すい', 'もく', 'きん', 'ど'][jstDow_(targetDate)]}）`
-      : formattedDateString;
-
-    // 次の登校日（あした）の行から値を取得するヘルパー。
-    const nextCell = (key) => (dbCols[key] ? (foundRowData[dbCols[key] - 1] || '').toString().trim() : '');
-    // 本日（きょう）の行から値を取得するヘルパー。本日の行が無い場合は空文字。
-    const todayCell = (key) => (dbCols[key] && todayRowData ? (todayRowData[dbCols[key] - 1] || '').toString().trim() : '');
-
-    // 「あしたのよてい📅」: 次の登校日の行事・朝学習・1〜6校時の教科名と単元名
-    let postText = `あしたのよてい📅（${headingDate}）\n\n`;
-    const event = nextCell('EVENT');
-    if (event) postText += `${label('行事', 'ぎょうじ')}：${event}\n`;
-    const morning = nextCell('MORNING');
-    if (morning) postText += `${label('朝学習', 'あさがくしゅう')}：${subjectText(morning)}\n`;
-    const periodLabels = ['１', '２', '３', '４', '５', '６'];
-    for (let n = 1; n <= 6; n++) {
-      const subject = nextCell('PERIOD' + n);
-      if (!subject) continue;
-      const unit = nextCell('UNIT' + n);
-      postText += `${periodLabels[n - 1]}${label('時間目', 'じかんめ')}：${subjectText(subject)}`
-        + (unit ? `「${unit}」` : '') + `\n`;
-    }
-
-    // 「きょうのかだい🏚️」: 本日の行の課題をリストアップ
-    const homeworkItems = listifyCellText_(todayCell('HOMEWORK'));
-    if (homeworkItems.length) {
-      postText += `\nきょうのかだい🏚️\n`;
-      homeworkItems.forEach(h => { postText += `・${h}\n`; });
-    }
-
-    // 「もちもの✏️」: 次の登校日（あした）の行の持ち物をリストアップ
-    const itemList = listifyCellText_(nextCell('ITEMS'));
-    if (itemList.length) {
-      postText += `\nもちもの✏️\n`;
-      itemList.forEach(it => { postText += `・${it}\n`; });
-    }
+    let postText = post.text;
 
     // 1年生の残りの漢字（単元名・持ち物など）は Gemini に読みを付けてもらう。ただし
     // **先生がボタンを押したときだけ**。自動投稿は先生の見ていないところで走るので、
     // ここから外部のAIへ送ってはいけない（docs/privacy-policy.html の「いずれもボタンを
     // 押さなければ動きません」）。以前は自動投稿でも毎日送っていた。
     // Gemini未設定・変換失敗時は convertTextToHiragana_ が元の文章を返すため、投稿処理は継続する。
-    if (forFirstGrade && isManual) {
+    if (isManual && isFirstGrade_()) {
       postText = convertTextToHiragana_(postText);
     }
 
@@ -404,19 +429,153 @@ function postScheduleToClassroom_core_(options) {
     // 漢字変換の後に追記するのは従来どおり。このセクションは全学年で漢字のまま（保護者が読む想定）。
     if (situationText) postText += `\n【今日の様子】\n${situationText}\n`;
 
-    // 重複投稿の防止: 「コースID＋対象日」を識別子にする。本文ではなく対象日で判定するのは、
-    // 教員が追記する「今日の様子」の有無で本文が変わっても、同じ日の予定を二重に投稿しないため。
-    // 自動投稿で同一対象日が投稿済みならスキップ。手動投稿（教員の明示操作）は常に投稿する。
-    const fingerprint = `${courseId}|${Utilities.formatDate(targetDate, "JST", "yyyyMMdd")}`;
-    if (!isManual && hasRecentlyPostedSchedule_(fingerprint)) {
-      Logger.log(`同一対象日の予定が投稿済みのため重複投稿をスキップ: ${formattedDateString}`);
-      return { success: true, posted: false, message: `${formattedDateString} の予定は既に投稿済みのためスキップしました。` };
-    }
-
+    // ここまでのあいだに、もう一方（時刻の自動投稿と「いま投稿する」）が同じ日の分を出したかもしれない。
+    // 投稿は取り消せないので、送る直前にもう一度見る
+    if (!isManual && hasRecentlyPostedSchedule_(fingerprint, true)) return alreadyPosted;
     Classroom.Courses.Announcements.create({ text: postText.trim() }, courseId);
     recordPostedSchedule_(fingerprint);
     logInfo(`クラス「${courseName}」へ予定投稿完了`);
-    return { success: true, posted: true, message: `クラス「${courseName}」へ ${formattedDateString} の予定を投稿しました。` };
+    return { success: true, posted: true, message: `クラス「${courseName}」へ ${post.dateLabel} の予定を投稿しました。` };
+}
+
+/** 担当学年が1年か（投稿をひらがなで出す）。 */
+function isFirstGrade_() {
+  return parseInt(tGetProp_(SCRIPT_PROP_GRADE), 10) === 1;
+}
+
+/**
+ * 週案の行から投稿を組み立てる関数を返します（だれの・いつの投稿かは、ここで決めておく）。
+ * @param {{manual?: boolean, held?: Object}} options held は、待っている投稿の記録（getAutoPostStatus_ の failure）
+ * @returns {function(Array[], Object): Object} 行と列マップを渡す（composeSchedulePost_）
+ */
+function schedulePostComposer_(options) {
+  const held = options.held;
+  const settings = {
+    today: held ? new Date(held.at) : new Date(),
+    since: held ? new Date(held.since || held.at) : null,
+    manual: !!options.manual,
+    forFirstGrade: isFirstGrade_()
+  };
+  return (rows, cols) => composeSchedulePost_(rows, cols, settings);
+}
+
+/** 日付の、日本時間での "yyyyMMdd"（文字のままで前後をくらべられる）。日付でなければ空文字。 */
+function jstDateKey_(date) {
+  return (date instanceof Date) ? Utilities.formatDate(date, "JST", "yyyyMMdd") : '';
+}
+
+/** 日付の、日本時間での曜日の番号（日曜が 0）。 */
+function jstDow_(date) {
+  return parseInt(Utilities.formatDate(date, "JST", "u"), 10) % 7; // u:1=月..7=日 → %7で日=0
+}
+
+/** 日付を "yyyy/MM/dd（月）" の形にします。 */
+function jstLabel_(date) {
+  return `${Utilities.formatDate(date, "JST", "yyyy/MM/dd")}（${'日月火水木金土'.charAt(jstDow_(date))}）`;
+}
+
+/**
+ * 投稿する文を組み立てます。シートの読み書きも、投稿もしません。
+ *
+ * 自動投稿を待つかどうかは、「いまのシートの行」と「先生が確かめた内容の行」の両方をここに通し、
+ * 同じ文になるかで決めます（22_OutsideReview.gs の ocHoldPost_）。
+ *
+ * 日付の比較・判定はすべて日本時間（JST）で行います。スプレッドシートやスクリプトの
+ * タイムゾーン設定に依存せず、「次の日付」「今日の日付」が日本時間でずれないようにするためです。
+ * @param {Array[]} rows データベースの行（日付の列は Date）
+ * @param {Object} dbCols 列マップ（1始まり）
+ * @param {{today: Date, since: ?Date, manual: boolean, forFirstGrade: boolean}} options
+ *   since は、待っていた自動投稿を出すときの、待ちはじめた日時（today は、最後に待った自動投稿の日時）
+ * @returns {{skip: string, targetDate: ?Date, dateLabel: string, text: string}}
+ *   skip は投稿しない理由（投稿するなら空文字）
+ */
+function composeSchedulePost_(rows, dbCols, options) {
+  const rowsByDate = firstRowsByDate_(rows, dbCols);
+  // 登校日（1校時に予定あり）
+  const lessonKeys = [...rowsByDate.keys()].filter(key => rowsByDate.get(key)[dbCols.PERIOD1 - 1]).sort();
+  const skip = message => ({ skip: message, targetDate: null, dateLabel: '', text: '' });
+
+  // 待っていた自動投稿は、待っているあいだにその日が休みに変わっていることがある。そのときは、
+  // 待ちはじめてからの、いちばん後の登校日のぶんとして組み立てる（その日の宿題も、まだ届いていない）
+  const runKey = jstDateKey_(options.today);
+  const sinceKey = options.since ? jstDateKey_(options.since) : runKey;
+  const todayKey = lessonKeys.filter(key => key >= sinceKey && key <= runKey).pop() || runKey;
+
+  // 本日（日本時間）の行データ。登校日でなければ null。「きょうのかだい」の組み立てに用いる。
+  const todayRowData = lessonKeys.indexOf(todayKey) >= 0 ? rowsByDate.get(todayKey) : null;
+
+  // 自動投稿では、休み中は投稿しない。休みに入る前の最終登校日に休み明けの予定を投稿済みのため、
+  // ここで投稿すると同じ予定が重複して投稿されてしまう。
+  // 一方、アプリのボタンから投稿するとき（手動の投稿・待っていた投稿）は、土日・休み中でも
+  // 投稿できるよう、この判定をしない。
+  if (!options.manual && !options.since && !todayRowData) return skip('本日は登校日ではないため投稿をスキップしました。');
+
+  // 本日（日本時間）より後で、1校時に予定が入っている最も近い登校日を探す。
+  // これにより休みを挟む場合でも、休み直前の登校日に次の登校日分が投稿される
+  // （例：金曜日に翌週月曜日の予定を投稿）。
+  const nextKey = lessonKeys.find(key => key > todayKey);
+  if (!nextKey) return skip('次の登校日の予定が見つからないため投稿をスキップしました。');
+  const foundRowData = rowsByDate.get(nextKey);
+  const targetDate = foundRowData[dbCols.DATE - 1];
+
+  // 担当学年が1年生のときは、子どもが自分で読めるように予定をひらがなで出す。
+  // 見出し・曜日・教科名はここで直す。AIは使わないので、自動投稿でも同じに効く。
+  const forFirstGrade = options.forFirstGrade;
+  const label = (kanji, hiragana) => (forFirstGrade ? hiragana : kanji);
+  const subjectText = (text) => (forFirstGrade ? subjectNamesToHiragana_(text) : text);
+  const headingDate = forFirstGrade
+    ? `${Utilities.formatDate(targetDate, "JST", "yyyy/MM/dd")}（${['にち', 'げつ', 'か', 'すい', 'もく', 'きん', 'ど'][jstDow_(targetDate)]}）`
+    : jstLabel_(targetDate);
+
+  // 次の登校日（あした）の行から値を取得するヘルパー。
+  const nextCell = (key) => (dbCols[key] ? (foundRowData[dbCols[key] - 1] || '').toString().trim() : '');
+  // 本日（きょう）の行から値を取得するヘルパー。本日の行が無い場合は空文字。
+  const todayCell = (key) => (dbCols[key] && todayRowData ? (todayRowData[dbCols[key] - 1] || '').toString().trim() : '');
+
+  // 「あしたのよてい📅」: 次の登校日の行事・朝学習・1〜6校時の教科名と単元名
+  let postText = `あしたのよてい📅（${headingDate}）\n\n`;
+  const event = nextCell('EVENT');
+  if (event) postText += `${label('行事', 'ぎょうじ')}：${event}\n`;
+  const morning = nextCell('MORNING');
+  if (morning) postText += `${label('朝学習', 'あさがくしゅう')}：${subjectText(morning)}\n`;
+  const periodLabels = ['１', '２', '３', '４', '５', '６'];
+  for (let n = 1; n <= 6; n++) {
+    const subject = nextCell('PERIOD' + n);
+    if (!subject) continue;
+    const unit = nextCell('UNIT' + n);
+    postText += `${periodLabels[n - 1]}${label('時間目', 'じかんめ')}：${subjectText(subject)}`
+      + (unit ? `「${unit}」` : '') + `\n`;
+  }
+
+  // 「きょうのかだい🏚️」: 本日の行の課題をリストアップ
+  const homeworkItems = listifyCellText_(todayCell('HOMEWORK'));
+  if (homeworkItems.length) {
+    postText += `\nきょうのかだい🏚️\n`;
+    homeworkItems.forEach(h => { postText += `・${h}\n`; });
+  }
+
+  // 「もちもの✏️」: 次の登校日（あした）の行の持ち物をリストアップ
+  const itemList = listifyCellText_(nextCell('ITEMS'));
+  if (itemList.length) {
+    postText += `\nもちもの✏️\n`;
+    itemList.forEach(it => { postText += `・${it}\n`; });
+  }
+
+  return { skip: '', targetDate: targetDate, dateLabel: jstLabel_(targetDate), text: postText };
+}
+
+/**
+ * 日付ごとの行を引ける形にします。同じ日付の行が2つ以上あるときは、上の行です
+ * （週案の画面と同じ。22_OutsideReview.gs は、2つあることを先生に知らせます）。
+ * @returns {Map<string, Array>} "yyyyMMdd"（日本時間）→ 行
+ */
+function firstRowsByDate_(rows, dbCols) {
+  const found = new Map();
+  rows.forEach(row => {
+    const key = jstDateKey_(row[dbCols.DATE - 1]);
+    if (key && !found.has(key)) found.set(key, row);
+  });
+  return found;
 }
 
 /**
@@ -438,7 +597,6 @@ function listifyCellText_(value) {
 
 /**
  * 本日（日本時間）の行データを探します。1校時に予定が入っている行だけを「登校日」とみなします。
- * 同じ日付の行が複数ある場合は、最後に見つかったものを返します（従来の挙動を維持）。
  *
  * 予定の投稿（postScheduleToClassroom_core_）と「今日の様子」の下書き作成
  * （proposeTodaySituationFromWeb）の両方が本日の行を必要とするため、関数に切り出しています。
@@ -448,15 +606,8 @@ function listifyCellText_(value) {
  * @returns {?Array} 本日の行データ。登校日でなければ null
  */
 function findTodayRowWithPeriod1_(dbData, dbCols, todayKey) {
-  let found = null;
-  dbData.forEach(row => {
-    const cellDate = row[dbCols.DATE - 1];
-    if (!(cellDate instanceof Date)) return;
-    if (Utilities.formatDate(cellDate, "JST", "yyyyMMdd") !== todayKey) return;
-    if (!row[dbCols.PERIOD1 - 1]) return;
-    found = row;
-  });
-  return found;
+  const row = firstRowsByDate_(dbData, dbCols).get(todayKey);
+  return row && row[dbCols.PERIOD1 - 1] ? row : null;
 }
 
 /**

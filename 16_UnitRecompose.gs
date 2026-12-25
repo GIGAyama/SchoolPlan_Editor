@@ -464,7 +464,7 @@ function proposeAnnualReallocation(req) {
     const ss = getSs_();
     const masterSheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
     if (!masterSheet || masterSheet.getLastRow() < 2) throw new Error('単元マスタにデータがありません。');
-    const masterData = masterSheet.getRange(1, 1, masterSheet.getLastRow(), MASTER_COL_HOUR_NUM).getValues();
+    const masterData = umReadRows_(masterSheet.getRange(1, 1, masterSheet.getLastRow(), MASTER_COL_HOUR_NUM));
     const masterIndex = buildMasterIndex_(masterData);
     const sm = masterIndex[subjectKey];
     if (!sm || sm.units.length === 0) throw new Error('教科「' + req.subject + '」の単元がマスタにありません。');

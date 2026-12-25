@@ -107,6 +107,7 @@
             loadSystemSettings();
         }
         refreshReflectionBadge();
+        if (typeof ocOnClassChanged === 'function') ocOnClassChanged();
     }
 
     function onClassSwitcherChange(sheetName) {
@@ -358,9 +359,15 @@
         return true;
     }
 
-    function p2ShowWeekLoading() {
+    /**
+     * 週を読み込んでいるあいだの画面にします（終わるまで、編集には入れない）。
+     * @param {Object} [opts] { quiet: true } なら、いま出ている週はそのままにする。先生が頼んだのではない
+     *   読み直しで画面を空にすると、読んでいた所を見失い、いちばん上へ戻ってしまう
+     */
+    function p2ShowWeekLoading(opts) {
         STATE.weekLoading = true;
         STATE.weekLoadFailed = false;
+        if (opts && opts.quiet) return;
         var grid = document.getElementById('weekGrid');
         if (!grid) return;
         grid.style.minWidth = '';
@@ -446,6 +453,11 @@
                 // （自動投稿は先生の見ていないところで走るので、ほかに気づく場所が無い）
                 if (res.autoPost && typeof notifyAutoPostFailure === 'function') {
                     notifyAutoPostFailure(res.autoPost);
+                }
+
+                // 週案が、アプリの外で変わっていないか（App_Js_19_OutsideChanges）
+                if (typeof ocCheckOutside === 'function') {
+                    p2RunIdle(ocCheckOutside, res.firstOutsideCheck === true ? OC_FIRST_CHECK_MS : 600);
                 }
 
                 if (res.setup && res.setup.success && !res.setup.wizardDone
@@ -591,7 +603,7 @@
         // （読み直しに失敗したとき、古い内容が「最新」のような顔で残ってしまう）。
         var cached = force ? null : p2GetCachedWeek(mondayStr);
         if (cached) p2ApplyWeekData(cached, opts);
-        else p2ShowWeekLoading();
+        else p2ShowWeekLoading(opts);
 
         var failed = function (message) {
             if (cached) return;
@@ -667,6 +679,8 @@
         // (捨てないと、保存した時数がピッカーに反映されず同じ時間を二重に入力してしまう)
         STATE.unitProgress = null;
         STATE.unitProgressLoading = false;
+        // アプリの外で変わったと知らせている所を、いま直したのかもしれない（App_Js_19_OutsideChanges）
+        if (typeof ocOnWeekSaved === 'function') ocOnWeekSaved();
     }
 
     // 保存は beginSaveRequest/endSaveRequest で直列化する（App_Js_02_Plan で定義）。

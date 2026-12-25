@@ -64,6 +64,9 @@
  * - **`setValuesReadingBack`**（`includeValuesInResponse`）。書き込みの応答が
  *   「シートに実際に入った値」を返すため、書いたあとの読み直しが要りません。
  *   応答に入っていなければ null を返すので、呼び出し側は従来どおり読み直せます。
+ * - **`readSheets_` / `writeBlocks_`**（`values:batchGet` / `values:batchUpdate`）。
+ *   何枚かのシートを1回でまるごと読む・離れた場所を1回でまとめて書くためのものです。
+ *   週案のマスと、その控え（21_OutsideChanges.gs）を、いつも同じ1回で書くのに使います。
  *
  * 何往復するかは `tests/round-trip-budget.test.mjs` が見張っています。
  */
@@ -113,6 +116,7 @@ let SHEETS_FETCH_LOG_ = [];
 function sheetsFetchLabel_(url, options) {
   const text = String(url);
   const method = String((options && options.method) || 'get').toLowerCase();
+  if (text.indexOf('/values:batchUpdate') >= 0) return 'まとめ書き';
   if (text.indexOf(':batchUpdate') >= 0) return '書式・シート操作';
   if (text.indexOf('/values:batchGet') >= 0) {
     return 'まとめ読み(' + (text.match(/ranges=/g) || []).length + '範囲)';
@@ -195,6 +199,7 @@ function sheetsDropCachedMeta_(id) {
  * 429（レート制限）と 5xx は指数バックオフで再試行します。
  * @param {string} url 完全な URL
  * @param {Object} [options] UrlFetchApp のオプション（headers は上書きされます）
+ * @param {boolean} [movesRows] 行や列を足す・消す・動かす命令か（5xx では送り直しません）
  * @returns {Object} パース済みのレスポンス
  */
 /**
@@ -221,7 +226,7 @@ function sheetsRetryWaitMs_(code, response, attempt) {
   return Math.pow(2, attempt) * 1000;
 }
 
-function sheetsFetch_(url, options) {
+function sheetsFetch_(url, options, movesRows) {
   const opts = options || {};
   const MAX_ATTEMPTS = 4;
 
@@ -247,7 +252,9 @@ function sheetsFetch_(url, options) {
     }
 
     // 429 と 5xx だけ再試行する。権限不足（401/403）は待っても直らない。
-    const retryable = (code === 429 || code >= 500);
+    // 行を足す・消す・動かす命令は、5xx では送り直さない。実は済んでいて、返事だけが失敗のことがある。
+    // もう一度送ると、関係のない行まで消えたり、書きこむ場所がずれたりする（429 は、受けつけられていない）
+    const retryable = code === 429 || (code >= 500 && !movesRows);
     if (!retryable || attempt === MAX_ATTEMPTS - 1) {
       let message = response.getContentText();
       try {
@@ -269,11 +276,12 @@ function sheetsFetch_(url, options) {
  * @returns {Object}
  */
 function sheetsBatchUpdate_(spreadsheetId, requests) {
+  const movesRows = requests.some(item => item.insertDimension || item.deleteDimension || item.moveDimension);
   return sheetsFetch_(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
     method: 'post',
     contentType: 'application/json',
     payload: JSON.stringify({ requests: requests })
-  });
+  }, movesRows);
 }
 
 // ============================================================
@@ -407,6 +415,13 @@ function sheetsApplyAppendedDateFormats_(sheet, api, rowNumber, numRows, offsets
 const SHEETS_EPOCH_SERIAL_ = 25569;
 
 /**
+ * 10000-01-01 のシリアル値。日付の列でも、これより大きい数は日付として読みません。
+ * 「20261224」と数字だけで打たれたマスは57373年の日付になり、その1マスのせいで、
+ * どの週も「日付形式が不正です」と開けなくなっていました。
+ */
+const SHEETS_DATE_LIMIT_ = 2958466;
+
+/**
  * 指定のタイムゾーンでの UTC オフセット（ミリ秒）を返します。
  * @param {Date} date
  * @param {string} timeZone
@@ -422,14 +437,21 @@ function sheetsTimeZoneOffset_(date, timeZone) {
 
 /**
  * Sheets のシリアル値を Date に戻します。
- * シリアル値は「スプレッドシートのタイムゾーンでの壁時計」なので、
- * そのタイムゾーンで同じ日時に見える瞬間を作ります。
+ *
+ * - 時刻の無い日付（整数）は、**どの時間帯のスプレッドシートでも、その日の0時**です。
+ *   シートに「2026/12/24」と見えているものを、別の日として読まないためです。
+ * - 時刻のあるもの（ログの日時など）は「スプレッドシートの時間帯での壁時計」なので、
+ *   その時間帯で同じ日時に見える瞬間を作ります。
  * @param {number} serial
  * @param {string} timeZone
  * @returns {Date}
  */
 function sheetsSerialToDate_(serial, timeZone) {
   const wallClockMs = Math.round((serial - SHEETS_EPOCH_SERIAL_) * 86400000);
+  if (Number.isInteger(serial)) {
+    const day = new Date(wallClockMs);
+    return new Date(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate());
+  }
   const offset = sheetsTimeZoneOffset_(new Date(wallClockMs), timeZone);
   let result = new Date(wallClockMs - offset);
   // 夏時間の境界をまたいだときのために一度だけ測り直す（Asia/Tokyo では起きない）
@@ -442,11 +464,19 @@ function sheetsSerialToDate_(serial, timeZone) {
  * Date を Sheets のシリアル値にします。
  * 数値として書き込むので、表示形式さえ日付なら日付として表示されます。
  * 文字列で書くとスプレッドシートのロケール解釈に左右されるため、この方式を採ります。
+ *
+ * ちょうど0時の Date は「時刻の無い日付」とみなし、時間帯をあてはめずに整数にします。
+ * API で時間帯を指定せずに作ったスプレッドシートは世界標準時 (Etc/GMT) なので、あてはめると
+ * 日本の12月24日0時が「12月23日15時」になり、シートには1日前の日付が見えていました。
+ * アプリの画面では正しく出るため気づきにくく、シートを直接なおす人やAIが、となりの日を直す原因になります。
  * @param {Date} date
  * @param {string} timeZone
  * @returns {number}
  */
 function sheetsDateToSerial_(date, timeZone) {
+  if (date.getHours() === 0 && date.getMinutes() === 0 && date.getSeconds() === 0 && date.getMilliseconds() === 0) {
+    return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000 + SHEETS_EPOCH_SERIAL_;
+  }
   const offset = sheetsTimeZoneOffset_(date, timeZone);
   return (date.getTime() + offset) / 86400000 + SHEETS_EPOCH_SERIAL_;
 }
@@ -558,6 +588,106 @@ function sheetsOpenById_(spreadsheetId) {
       return found ? sheetsMakeSheet_(spreadsheet, state, found.properties, invalidateMeta) : null;
     },
 
+    /**
+     * いま分かっているシート構成の中から、名前でシートを探します。**無くても取り直しません。**
+     *
+     * `getSheetByName` は、見つからないと構成を取り直してから「無い」と答えます。控えのシートの
+     * ように「無いこともある」ものを尋ねるたびに取り直すと、そのぶん往復が増えるので、
+     * あれば使う・無ければ使わない、で足りるところではこちらを使います。
+     * @param {string} name
+     * @returns {Object|null} Sheet 相当のオブジェクト
+     */
+    peekSheet_: function (name) {
+      const found = (meta().sheets || []).filter(s => s.properties.title === name)[0];
+      return found ? sheetsMakeSheet_(spreadsheet, state, found.properties, invalidateMeta) : null;
+    },
+
+    /**
+     * 何枚かのシートを、**1回の通信で**まるごと読みます。
+     *
+     * 読んだ値はシートごとのキャッシュに入るので、続く `getRange(...).getValues()` や
+     * `getLastRow()` は通信なしで済みます（`options.render` を指定したときは入れません）。
+     * 1枚でも見つからないと、Sheets API は全体をエラーにします。呼び出し側で受け止めること。
+     * @param {string[]} names シート名
+     * @param {Object} [options] `options.render` に 'FORMATTED_VALUE'（見えている文字）か
+     *   'FORMULA'（数式）を渡せます。省略時は中身の値（日付はシリアル値）
+     * @returns {Array[][]} names と同じ順の二次元配列（末尾の空の行・列は詰められたまま）
+     */
+    readSheets_: function (names, options) {
+      const render = (options && options.render) || '';
+      const ranges = names.map(name => 'ranges=' + encodeURIComponent(sheetsQuoteTitle_(name))).join('&');
+      const query = render
+        ? 'valueRenderOption=' + render
+        : 'valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER';
+      const result = sheetsFetch_(
+        `${SHEETS_API_BASE}/${encodeURIComponent(id)}/values:batchGet?${ranges}&${query}`);
+      return names.map((name, index) => {
+        const values = (((result.valueRanges || [])[index]) || {}).values || [];
+        if (!render) {
+          const grid = state.grids[name] || (state.grids[name] = {});
+          grid.values = values;
+          delete grid.dirty;
+          delete grid.windows;
+        }
+        return values;
+      });
+    },
+
+    /**
+     * 離れた場所を、**1回の通信で**まとめて書きます。文字は打ったとおりに置きます（`RAW`）。
+     * 1か所でも書けない場所（無いシート・シートの外）があると、どこも書かれません。
+     * @param {Array<{sheetName: string, row: number, column: number, values: Array[]}>} blocks
+     */
+    writeBlocks_: function (blocks) {
+      const list = (blocks || []).filter(block => block && block.values && block.values.length > 0);
+      if (list.length === 0) return;
+      const zone = timeZone();
+      const data = list.map(block => {
+        const values = block.values.map(line => line.map(value => {
+          if (value instanceof Date) return sheetsDateToSerial_(value, zone);
+          return value === undefined || value === null ? '' : value;
+        }));
+        const width = values.reduce((max, line) => Math.max(max, line.length), 1);
+        const from = sheetsColumnLetter_(block.column) + block.row;
+        const to = sheetsColumnLetter_(block.column + width - 1) + (block.row + values.length - 1);
+        return { range: `${sheetsQuoteTitle_(block.sheetName)}!${from}:${to}`, values: values };
+      });
+      sheetsFetch_(`${SHEETS_API_BASE}/${encodeURIComponent(id)}/values:batchUpdate`, {
+        method: 'post',
+        contentType: 'application/json',
+        payload: JSON.stringify({ valueInputOption: 'RAW', data: data })
+      });
+
+      // 手元の値にも写す。RAW は解釈し直されないので、読み直さなくてもシートの中身と同じになる
+      list.forEach((block, index) => {
+        const grid = state.grids[block.sheetName];
+        if (!grid) return;
+        delete grid.display;
+        delete grid.windows;
+        if (!grid.values) return;
+        data[index].values.forEach((line, r) => {
+          const target = block.row - 1 + r;
+          while (grid.values.length <= target) grid.values.push([]);
+          const own = grid.values[target];
+          line.forEach((value, c) => {
+            while (own.length < block.column - 1 + c) own.push('');
+            own[block.column - 1 + c] = value;
+          });
+        });
+      });
+    },
+
+    /**
+     * まるごと読んであるシートの値を、通信なしで返します。
+     * 読んでいない・読んだあとに書いた（読み直しが要る）ときは null。
+     * @param {string} name シート名
+     * @returns {?Array[]}
+     */
+    peekValues_: function (name) {
+      const grid = state.grids[name];
+      return grid && grid.values && !grid.dirty ? grid.values : null;
+    },
+
     /** @returns {Object[]} 並び順どおりの Sheet 相当のオブジェクト */
     getSheets: function () {
       return (meta().sheets || [])
@@ -570,12 +700,17 @@ function sheetsOpenById_(spreadsheetId) {
      * シートを追加します。
      * @param {string} [name] 省略時は Sheets 側の既定名
      * @param {number} [index] 0 始まりの挿入位置
+     * @param {Object} [options] { hidden: 隠して作るか, rowCount, columnCount: 大きさ（既定は 1000×26） }
      * @returns {Object} Sheet 相当のオブジェクト
      */
-    insertSheet: function (name, index) {
+    insertSheet: function (name, index, options) {
       const properties = {};
       if (name) properties.title = name;
       if (typeof index === 'number') properties.index = index;
+      if (options && options.hidden) properties.hidden = true;
+      if (options && options.rowCount && options.columnCount) {
+        properties.gridProperties = { rowCount: options.rowCount, columnCount: options.columnCount };
+      }
       const result = sheetsBatchUpdate_(id, [{ addSheet: { properties: properties } }]);
       invalidateMeta();
       const added = result.replies[0].addSheet.properties;
@@ -597,14 +732,21 @@ function sheetsOpenById_(spreadsheetId) {
 
 /**
  * スプレッドシートを新規作成します（`SpreadsheetApp.create()` の置き換え）。
+ *
+ * 時間帯は必ず渡します。渡さないと世界標準時になり、ログの日時などが9時間前に見えます。
+ * シートを写す先にするときは、**もとのスプレッドシートと同じ時間帯**にします。日時の値は
+ * 時間帯の無い数で写るので、ちがう時間帯で読むと、別の日時になります。
  * @param {string} title
+ * @param {string} [timeZone] 省略するとアプリの時間帯（日本）
  * @returns {Object} Spreadsheet 相当のオブジェクト
  */
-function sheetsCreate_(title) {
+function sheetsCreate_(title, timeZone) {
+  // 「GMT-07:00」のような独自の時間帯は、作るときには使えない（"Asia/Tokyo" の形だけ）
+  const zone = /\//.test(timeZone || '') ? timeZone : Session.getScriptTimeZone() || 'Asia/Tokyo';
   const created = sheetsFetch_(`${SHEETS_API_BASE}?fields=spreadsheetId`, {
     method: 'post',
     contentType: 'application/json',
-    payload: JSON.stringify({ properties: { title: String(title) } })
+    payload: JSON.stringify({ properties: { title: String(title), timeZone: zone } })
   });
   return sheetsOpenById_(created.spreadsheetId);
 }
@@ -1083,18 +1225,7 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
      * @param {number} howMany 行数
      */
     deleteRows: function (position, howMany) {
-      sheetsBatchUpdate_(spreadsheetId, [{
-        deleteDimension: {
-          range: {
-            sheetId: props.sheetId, dimension: 'ROWS',
-            startIndex: position - 1, endIndex: position - 1 + howMany
-          }
-        }
-      }]);
-      invalidateValues();
-      invalidateMeta();
-      growGrid_('rowCount', -howMany);
-      return sheet;
+      return sheet.changeRows_([{ remove: position - 1, count: howMany }]);
     },
 
     /**
@@ -1116,20 +1247,47 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
      * 行を挿入します（内部用）。
      * @param {number} startIndex 0 始まりの挿入位置
      * @param {number} howMany
+     * @param {boolean} [likeBelow] 上ではなく下の行の書式を引きつぐ（見出しのすぐ下へ入れるとき）
      */
-    insertRows_: function (startIndex, howMany) {
-      sheetsBatchUpdate_(spreadsheetId, [{
-        insertDimension: {
-          range: {
-            sheetId: props.sheetId, dimension: 'ROWS',
-            startIndex: startIndex, endIndex: startIndex + howMany
-          },
-          inheritFromBefore: startIndex > 0
+    insertRows_: function (startIndex, howMany, likeBelow) {
+      return sheet.changeRows_([{ insert: startIndex, count: howMany, likeBelow: likeBelow }]);
+    },
+
+    /**
+     * 行を入れる・消す・動かすを、まとめて行います（いくつあっても1回の通信）。
+     * @param {Object[]} steps 前から順に行う。場所はどれも0始まりで、**その1つ手前まで済ませた
+     *   ときの行**で数える。中身は、次のどれか
+     *   - { insert: 場所, count: 行数, likeBelow: 上ではなく下の行の書式を引きつぐか }
+     *   - { remove: 場所, count: 行数 }
+     *   - { move: 場所, to: 行き先 }（1行を、いま to にある行の上へ動かす）
+     */
+    changeRows_: function (steps) {
+      if (steps.length === 0) return sheet;
+      const rows = (start, count) => (
+        { sheetId: props.sheetId, dimension: 'ROWS', startIndex: start, endIndex: start + count });
+      const rowCount = sheet.getMaxRows();
+      let added = 0;
+      sheetsBatchUpdate_(spreadsheetId, steps.map(step => {
+        if (step.move !== undefined) {
+          return { moveDimension: { source: rows(step.move, 1), destinationIndex: step.to } };
         }
-      }]);
+        if (step.remove !== undefined) {
+          added -= step.count;
+          return { deleteDimension: { range: rows(step.remove, step.count) } };
+        }
+        // 見出しだけになったシートなど、下に行が無ければ、上から引きつぐ（下からと言うと、断られる）
+        const hasBelow = step.insert < rowCount + added;
+        added += step.count;
+        return {
+          insertDimension: {
+            range: rows(step.insert, step.count),
+            inheritFromBefore: step.insert > 0 && !(step.likeBelow && hasBelow)
+          }
+        };
+      }));
       invalidateValues();
       invalidateMeta();
-      growGrid_('rowCount', howMany);
+      growGrid_('rowCount', added);
       return sheet;
     },
 
@@ -1161,6 +1319,48 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
     },
 
     /**
+     * 列を「書式なしテキスト」にします（見出しの行を除く。何列あっても1回の通信）。
+     * 「4-2」や「8:15」が、日付や時刻に変わらなくなります。中身は変わりません。
+     * @param {number[]} columns 1始まりの列番号
+     */
+    setTextFormatForColumns_: function (columns) {
+      const requests = (columns || []).filter(Boolean).map(column => ({
+        repeatCell: {
+          // 終わりの行は言わない（いちばん下まで）。覚えている行の数より減っていると、断られる
+          range: { sheetId: props.sheetId, startRowIndex: 1, startColumnIndex: column - 1, endColumnIndex: column },
+          cell: { userEnteredFormat: { numberFormat: { type: 'TEXT', pattern: '@' } } },
+          fields: 'userEnteredFormat.numberFormat'
+        }
+      }));
+      if (requests.length === 0 || sheet.getMaxRows() < 2) return sheet;
+      sheetsBatchUpdate_(spreadsheetId, requests);
+      invalidateDateColumns();
+      return sheet;
+    },
+
+    /**
+     * マスに日付の表示形式を付けます（離れた行でも1回の通信）。中身は変わりません。
+     * @param {number} column 1始まりの列番号
+     * @param {number[]} rows 1始まりの行番号（上から順に）
+     * @param {string} [pattern] 表示の形（省略すると yyyy/MM/dd）
+     */
+    setDateFormatForCells_: function (column, rows, pattern) {
+      if (rows.length === 0) return sheet;
+      sheetsBatchUpdate_(spreadsheetId, p2GroupConsecutiveNumbers_(rows).map(group => ({
+        repeatCell: {
+          range: {
+            sheetId: props.sheetId, startRowIndex: group[0] - 1, endRowIndex: group[0] - 1 + group.length,
+            startColumnIndex: column - 1, endColumnIndex: column
+          },
+          cell: { userEnteredFormat: { numberFormat: { type: 'DATE', pattern: pattern || 'yyyy/MM/dd' } } },
+          fields: 'userEnteredFormat.numberFormat'
+        }
+      })));
+      invalidateDateColumns();
+      return sheet;
+    },
+
+    /**
      * @param {number} columnPosition 1始まり
      * @param {number} width ピクセル
      */
@@ -1188,6 +1388,44 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
           fields: 'gridProperties.frozenRowCount'
         }
       }]);
+      return sheet;
+    },
+
+    /**
+     * 文章を読むためのシートとして整えます（1行目を太字にして固定・列の幅・折り返し）。
+     * どれも見た目だけなので、1回の通信にまとめます。
+     * @param {number[]} widths 左の列からの幅（ピクセル）
+     */
+    layoutAsNotes_: function (widths) {
+      const columns = { sheetId: props.sheetId, startColumnIndex: 0, endColumnIndex: widths.length };
+      sheetsBatchUpdate_(spreadsheetId, widths.map((width, index) => ({
+        updateDimensionProperties: {
+          range: { sheetId: props.sheetId, dimension: 'COLUMNS', startIndex: index, endIndex: index + 1 },
+          properties: { pixelSize: width },
+          fields: 'pixelSize'
+        }
+      })).concat([
+        {
+          repeatCell: {
+            range: columns,
+            cell: { userEnteredFormat: { wrapStrategy: 'WRAP', verticalAlignment: 'TOP', numberFormat: { type: 'TEXT', pattern: '@' } } },
+            fields: 'userEnteredFormat(wrapStrategy,verticalAlignment,numberFormat)'
+          }
+        },
+        {
+          repeatCell: {
+            range: Object.assign({ startRowIndex: 0, endRowIndex: 1 }, columns),
+            cell: { userEnteredFormat: { textFormat: { bold: true }, backgroundColor: sheetsParseColor_('#e8f0fe') } },
+            fields: 'userEnteredFormat.textFormat.bold,userEnteredFormat.backgroundColor'
+          }
+        },
+        {
+          updateSheetProperties: {
+            properties: { sheetId: props.sheetId, gridProperties: { frozenRowCount: 1 } },
+            fields: 'gridProperties.frozenRowCount'
+          }
+        }
+      ]));
       return sheet;
     },
 
@@ -1370,7 +1608,7 @@ function sheetsMakeRange_(sheet, api, row, column, numRows, numColumns) {
       for (let c = 0; c < numColumns; c++) {
         let value = sourceRow[column - 1 + c];
         if (value === undefined || value === null) value = '';
-        if (convertDates && typeof value === 'number' && dateCols[column + c]) {
+        if (convertDates && typeof value === 'number' && value < SHEETS_DATE_LIMIT_ && dateCols[column + c]) {
           value = sheetsSerialToDate_(value, timeZone);
         }
         outRow.push(value);
@@ -1538,12 +1776,13 @@ function sheetsMakeRange_(sheet, api, row, column, numRows, numColumns) {
     },
 
     /**
-     * @param {string} pattern 例 'yyyy/MM/dd'
+     * @param {string} pattern 例 'yyyy/MM/dd'。'@' は「書式なしテキスト」
      */
     setNumberFormat: function (pattern) {
       // 'yyyy/MM/dd' のような日付書式か、そうでないかだけ見分ければ足りる
       const isDate = /[yMdHms]/.test(String(pattern)) && !/^[#0.,%]+$/.test(String(pattern));
-      const type = isDate ? (/[Hms]/.test(String(pattern)) ? 'DATE_TIME' : 'DATE') : 'NUMBER';
+      const type = String(pattern) === '@' ? 'TEXT'
+        : isDate ? (/[Hms]/.test(String(pattern)) ? 'DATE_TIME' : 'DATE') : 'NUMBER';
       const result = format({ numberFormat: { type: type, pattern: pattern } },
         'userEnteredFormat.numberFormat');
       // どの列を Date に戻すかが変わるので、判定をやり直させる

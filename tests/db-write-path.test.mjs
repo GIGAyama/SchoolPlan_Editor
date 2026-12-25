@@ -24,7 +24,20 @@ function makeSheet(name, grid) {
     getName: () => name,
     getLastRow: () => grid.length,
     getLastColumn: () => grid.reduce((max, row) => Math.max(max, row.length), 0),
-    getParent: () => ({ getId: () => 'ss' }),
+    getParent: () => ({
+      getId: () => 'ss',
+      // 控えのシート（21_OutsideChanges.gs）は、まだ作っていない
+      peekSheet_: () => null,
+      getSheetByName: () => null,
+      // 離れたマスを1回でまとめて書く入口
+      writeBlocks_(blocks) {
+        blocks.forEach(block => {
+          assert.equal(block.sheetName, name);
+          sheet.getRange(block.row, block.column, block.values.length, block.values[0].length)
+            .setValues(block.values);
+        });
+      }
+    }),
     // まとめ読み。このスタブは grid から直接読むので、何もしなくてよい。
     prefetchRanges() { return sheet; },
     // 末尾を開けた読み取り。本物と同じく、データのある行だけを返す。
@@ -148,7 +161,7 @@ function loadBackend(sheetRows, options = {}) {
   context.globalThis = context;
 
   for (const file of ['00_config.gs', '99_Utils.gs', '07_WebApp.gs', '12_Performance.gs',
-    '02_Database.gs', '03_PdfProcessing.gs']) {
+    '02_Database.gs', '03_PdfProcessing.gs', '21_OutsideChanges.gs']) {
     vm.runInContext(read(file), context, { filename: file });
   }
 
@@ -170,6 +183,7 @@ function loadBackend(sheetRows, options = {}) {
     function p3RecordAudit_() {}
     function invalidateUnitProgressCache_() {}
     function tGetProp_() { return ''; }
+    function tReadPropAgain_() { return null; }
     // 通信の実測（18_SheetsApi.gs）は、このテストでは読み込んでいない
     function sheetsFetchStats_() { return { fetches: 0, fetchMs: 0 }; }
     var __today = new Date();

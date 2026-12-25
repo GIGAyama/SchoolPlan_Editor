@@ -32,12 +32,14 @@ function p3CreateFullBackup_(reason, options) {
   const stamp = Utilities.formatDate(now, 'JST', 'yyyyMMdd_HHmmss');
   const pinned = !!(options && options.pinned);
   const backupName = p3SanitizeFileName_(source.getName()) + (pinned ? '_保管用の控え_' : '_バックアップ_') + stamp;
-  const backup = sheetsCreate_(backupName);
+  const backup = sheetsCreate_(backupName, source.getSpreadsheetTimeZone());
   const defaultSheet = backup.getSheets()[0];
   // コピー元に「シート1 / Sheet1」があっても名前衝突しないよう、一時シートを先に退避名へ変更する。
   defaultSheet.setName('__p3_backup_temp_' + Utilities.getUuid().split('-')[0]);
 
   source.getSheets().forEach(sourceSheet => {
+    // 「アプリの外で変わった所」をくらべるための控えは、シートの中身から作り直せるので写さない
+    if (ocIsMirrorName_(sourceSheet.getName())) return;
     const copied = sourceSheet.copyTo(backup);
     copied.setName(sourceSheet.getName());
     if (sourceSheet.isSheetHidden()) p3HideInternalSheet_(copied);
