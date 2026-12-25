@@ -1,23 +1,35 @@
 // 画面の部品（帯・ダイアログ・表のセル）を、ブラウザなしで動かすための小さな DOM。
 //
-// 支えるのは検査で使う分だけ: 木の組み立て、innerHTML、タグ・クラス・id・属性での検索、
+// 支えるのは検査で使う分だけ: 木の組み立て、innerHTML、DOMParser、タグ・クラス・id・属性での検索、
 // クリック（親へ伝わる）、フォーカス。見た目（大きさ・重なり）は見られないので、
 // そちらは実ブラウザで測る（giga-measure）。
 
-const VOID_TAGS = new Set(['br', 'input', 'img', 'hr']);
+const VOID_TAGS = new Set(['br', 'input', 'img', 'hr', 'col', 'wbr', 'link', 'meta', 'embed']);
 const FOCUSABLE_TAGS = new Set(['button', 'input', 'textarea', 'select']);
 const ENTITIES = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&amp;': '&' };
 const decode = text => text.replace(/&(lt|gt|quot|#39|amp);/g, entity => ENTITIES[entity]);
+const encode = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+/** 木を HTML に書き出す（ブラウザの innerHTML と同じ書き方） */
+const serialize = nodes => nodes.map(node => {
+  if (!node.tagName) return encode(node.textContent);
+  const tag = node.tagName.toLowerCase();
+  const attributes = node.attributes.map(({ name, value }) => ` ${name}="${value.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`).join('');
+  return `<${tag}${attributes}>` + (VOID_TAGS.has(tag) ? '' : serialize(node.childNodes) + `</${tag}>`);
+}).join('');
+
+class TinyText {
+  constructor(text) { this.textContent = text; this.parentNode = null; }
+}
 
 class TinyElement {
   constructor(tag, doc) {
     this.tagName = tag.toUpperCase();
     this.ownerDocument = doc;
-    this.childNodes = []; // 要素か、文字列
+    this.childNodes = []; // 要素か、文字（TinyText）
     this.parentNode = null;
-    this.attributes = new Map();
+    this.attrs = new Map();
     this.listeners = new Map();
-    this.style = {};
+    this.style = Object.defineProperty({}, 'setProperty', { value(name, value) { this[name] = value; } });
     this.scrollTop = 0;
     this.dataset = new Proxy({}, {
       get: (_, key) => this.getAttribute('data-' + String(key).replace(/[A-Z]/g, c => '-' + c.toLowerCase())) ?? undefined,
@@ -36,32 +48,37 @@ class TinyElement {
     };
   }
 
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
-  hasAttribute(name) { return this.attributes.has(name); }
-  removeAttribute(name) { this.attributes.delete(name); }
+  get attributes() { return [...this.attrs].map(([name, value]) => ({ name, value })); }
+  setAttribute(name, value) { this.attrs.set(name, String(value)); }
+  getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
+  hasAttribute(name) { return this.attrs.has(name); }
+  removeAttribute(name) { this.attrs.delete(name); }
 
-  get children() { return this.childNodes.filter(node => typeof node !== 'string'); }
+  get children() { return this.childNodes.filter(node => node instanceof TinyElement); }
   get firstChild() { return this.childNodes[0] || null; }
-  get textContent() { return this.childNodes.map(node => (typeof node === 'string' ? node : node.textContent)).join(''); }
-  set textContent(value) { this.replaceAll([String(value ?? '')].filter(Boolean)); }
-  get innerHTML() { return this.html ?? ''; }
+  get textContent() { return this.childNodes.map(node => node.textContent).join(''); }
+  set textContent(value) { this.html = undefined; this.replaceAll([]); if (String(value ?? '')) this.appendChild(String(value)); }
+  get innerHTML() { return this.html ?? serialize(this.childNodes); }
   set innerHTML(value) { this.html = String(value); this.replaceAll([]); parseInto(this, this.html); }
+  get outerHTML() { return serialize([this]); }
+  insertAdjacentHTML(where, html) {
+    if (where !== 'beforeend') throw new Error('tiny-dom が知らない場所です: ' + where);
+    parseInto(this, html);
+  }
 
   replaceAll(nodes) {
-    this.children.forEach(child => { child.parentNode = null; });
+    this.childNodes.forEach(child => { child.parentNode = null; });
     this.childNodes = nodes;
   }
-  appendChild(child) {
-    if (typeof child !== 'string') { if (child.parentNode) child.remove(); child.parentNode = this; }
-    this.childNodes.push(child);
-    return child;
+  appendChild(child) { return this.insertBefore(child, null); }
+  insertBefore(child, before) {
+    const node = typeof child === 'string' ? new TinyText(child) : child;
+    detach(node);
+    node.parentNode = this;
+    this.childNodes.splice(before ? this.childNodes.indexOf(before) : this.childNodes.length, 0, node);
+    return node;
   }
-  remove() {
-    if (!this.parentNode) return;
-    this.parentNode.childNodes = this.parentNode.childNodes.filter(node => node !== this);
-    this.parentNode = null;
-  }
+  remove() { detach(this); }
   contains(other) {
     for (let node = other; node; node = node.parentNode) if (node === this) return true;
     return false;
@@ -97,7 +114,13 @@ class TinyElement {
   blur() { if (this.ownerDocument.focused === this) this.ownerDocument.focused = null; }
 }
 
-for (const name of ['id', 'title', 'type', 'name']) {
+/** いまの親から外す */
+function detach(node) {
+  if (node.parentNode) node.parentNode.childNodes = node.parentNode.childNodes.filter(other => other !== node);
+  node.parentNode = null;
+}
+
+for (const name of ['id', 'title', 'type', 'name', 'src']) {
   Object.defineProperty(TinyElement.prototype, name, {
     get() { return this.getAttribute(name) || ''; }, set(value) { this.setAttribute(name, value); }
   });
@@ -107,6 +130,9 @@ Object.defineProperty(TinyElement.prototype, 'className', {
 });
 Object.defineProperty(TinyElement.prototype, 'tabIndex', {
   get() { return Number(this.getAttribute('tabindex') ?? -1); }, set(value) { this.setAttribute('tabindex', value); }
+});
+Object.defineProperty(TinyElement.prototype, 'contentEditable', {
+  get() { return this.getAttribute('contenteditable') || 'inherit'; }, set(value) { this.setAttribute('contenteditable', value); }
 });
 for (const name of ['hidden', 'disabled', 'checked']) {
   Object.defineProperty(TinyElement.prototype, name, {
@@ -130,6 +156,7 @@ function matchesPath(element, path) {
 }
 
 function matchesOne(element, selector) {
+  if (selector === '*') return true;
   const parts = selector.match(/^[a-z][a-z0-9-]*|[.#][\w-]+|\[[^\]]+\]/gi) || [];
   if (parts.join('') !== selector) throw new Error('tiny-dom が知らないセレクタです: ' + selector);
   return parts.every(part => {
@@ -143,7 +170,7 @@ function matchesOne(element, selector) {
 
 function parseInto(root, html) {
   let current = root;
-  for (const [, comment, close, tag, attributes, text] of html.matchAll(/(<!--[\s\S]*?-->)|<(\/?)([a-z][a-z0-9]*)((?:\s+[\w-]+(?:="[^"]*")?)*)\s*\/?>|([^<]+)/gi)) {
+  for (const [, comment, close, tag, attributes, text] of html.matchAll(/(<!--[\s\S]*?-->)|<(\/?)([a-z][\w:-]*)((?:\s+[\w:-]+(?:="[^"]*")?)*)\s*\/?>|([^<]+)/gi)) {
     if (comment) continue;
     if (text !== undefined) { current.appendChild(decode(text)); continue; }
     if (close) {
@@ -152,7 +179,7 @@ function parseInto(root, html) {
       continue;
     }
     const element = new TinyElement(tag, root.ownerDocument);
-    for (const [, name, , value] of attributes.matchAll(/([\w-]+)(="([^"]*)")?/g)) element.setAttribute(name, decode(value ?? ''));
+    for (const [, name, , value] of attributes.matchAll(/([\w:-]+)(="([^"]*)")?/g)) element.setAttribute(name, decode(value ?? ''));
     current.appendChild(element);
     if (!VOID_TAGS.has(tag.toLowerCase())) current = element;
   }
@@ -177,6 +204,16 @@ export function createDocument(html = '') {
   doc.body = new TinyElement('body', doc);
   doc.body.innerHTML = html;
   return doc;
+}
+
+/** 読むだけの入れ物に HTML を入れる DOMParser。中の画像やプログラムは動かない（本物と同じ） */
+export class TinyDOMParser {
+  parseFromString(html) {
+    const doc = createDocument();
+    doc.body.html = undefined;
+    parseInto(doc.body, html.replace(/^(<!DOCTYPE html>)?<body>/i, ''));
+    return doc;
+  }
 }
 
 const CLOSING_MS = 150;

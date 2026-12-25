@@ -176,12 +176,14 @@
                     return;
                 }
                 closePdfPreview();
-                Swal.fire({
-                    icon: 'success',
-                    title: '再構成しました',
-                    html: escHtml(r.message || '')
-                        + '<br><span style="font-size:0.8rem;color:#666;">' + r.rowsBefore + '行 → ' + r.rowsAfter + '行。復元ポイントを作成済みです。</span>',
-                    confirmButtonColor: '#1a73e8'
+                whenNoDialog_(function () {
+                    Swal.fire({
+                        icon: 'success',
+                        title: '再構成しました',
+                        html: escHtml(r.message || '')
+                            + '<br><span style="font-size:0.8rem;color:#666;">' + r.rowsBefore + '行 → ' + r.rowsAfter + '行。復元ポイントを作成済みです。</span>',
+                        confirmButtonColor: '#1a73e8'
+                    });
                 });
                 STATE.umDataLoaded = false;
                 if (typeof loadUnitMasterData === 'function') loadUnitMasterData();

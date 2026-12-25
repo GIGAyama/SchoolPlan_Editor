@@ -326,25 +326,29 @@
         var timetable = await confirmTimetableBeforeTransfer(
             '時間割の転記',
             '<p style="margin:0;">' + escHtml(mondayStr) + ' 週の月〜金に、保存済みの固定時間割を転記します。'
-            + '対象の時程・朝学習・各校時は上書きされます。</p>');
+            + '対象の時程・朝学習・各校時は上書きされます。</p>'
+            + (hasUnsavedChanges() ? '<p style="margin:6px 0 0;">いま打ってある内容は、先に保存します。</p>' : ''));
         if (!timetable) return;
+        // 転記のあとは週を読み直す。先に保存しておかないと、打ってあった行事や宿題が消える
+        if (hasUnsavedChanges() && !(await saveCurrentWeekOnce('timetable'))) return;
+        if (STATE.editMode) exitEditMode();
+        holdWeek_({ quiet: true });
 
         showToast('info', '転記中...');
         google.script.run
             .withSuccessHandler(function (res) {
-                if (res.success) {
-                    showToast('success', '' + res.message);
-                    // 転記でサーバー側の週が書き換わった。手元の編集内容・履歴も、週キャッシュも
-                    // 転記前のものなので、まとめて捨てて読み直す（自動保存はしない）。
-                    // 残すと転記前の内容を先に描いてしまい、それを保存すると、
-                    // 転記した時間割が古い内容で上書きされて消える。
-                    p2InvalidateWeekCache(true);
-                } else {
-                    showToast('error', 'エラー: ' + res.error);
-                }
+                if (res.success) showToast('success', '' + res.message);
+                else showToast('error', 'エラー: ' + res.error);
+                // 転記でサーバー側の週が書き換わった。手元の内容も、週キャッシュも転記前のものなので、
+                // まとめて捨てて読み直す。残すと転記前の内容を先に描いてしまい、それを保存すると、
+                // 転記した時間割が古い内容で上書きされて消える。
+                p2InvalidateWeekCache(true);
             })
-            .withFailureHandler(_onCommError)
-            .applyTimetableToWeek(mondayStr);
+            .withFailureHandler(function (e) {
+                _onCommError(e);
+                p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない。いまの内容を読み直す
+            })
+            .applyTimetableToWeek(mondayStr, expectedClassSheetName());
     }
 
     // ===== 長期休業期間設定 & 年間一括転記 =====
@@ -398,8 +402,9 @@
             .withFailureHandler(function (e) {
                 statusEl.textContent = '';
                 showToast('error', 'エラー: ' + e.message);
+                p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない。いまの内容を読み直す
             })
-            .processBulkTransferWithExclusion(dates);
+            .processBulkTransferWithExclusion(dates, expectedClassSheetName());
     }
 
     // ===== 教科別標準時数エディタ =====
@@ -1022,6 +1027,7 @@
         } catch (e) {
             Swal.close();
             showToast('error', '致命的なエラー: ' + e.message);
+            p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない。いまの内容を読み直す
             return;
         }
         Swal.close();

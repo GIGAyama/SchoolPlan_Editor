@@ -231,6 +231,13 @@ test('保存した学級通信の一覧は、対象週を日付の文字で返�
   callFunction(world, teacher.email, 'saveNewsletterData', ['11月の通信', '2026/11/16', JSON.stringify({ blocks: [], nextId: 1 })]);
   const { value } = callFunction(world, teacher.email, 'getNewsletterSaveList', []);
   assert.deepEqual(value.list.map(item => [item.title, item.mondayStr]), [['11月の通信', '2026/11/16']]);
+
+  // 保存した日のマスが日付として読めなくても、ほかの通信まで出なくなることはない
+  callFunction(world, teacher.email, 'saveNewsletterData', ['12月の通信', '2026/12/14', JSON.stringify({ blocks: [], nextId: 1 })]);
+  const { grid } = teacher.sheet('学級通信データ');
+  grid[1][2] = 'きのう';
+  assert.deepEqual(callFunction(world, teacher.email, 'getNewsletterSaveList', []).value.list.map(item => [item.title, item.savedAt]),
+    [['12月の通信', '2026/11/18 10:30'], ['11月の通信', 'きのう']]);
 });
 
 test('onclick などの中に、引用符で囲んだ値をじかに書いていない', () => {

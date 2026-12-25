@@ -969,6 +969,12 @@ function getNewsletterLogo() {
   }
 }
 
+/** 保存日時のマスを表示用にします。日付として読めないもの（手で書きかえた字など）は、書いてあるとおりに出します。 */
+function newsletterSavedAt_(value) {
+  const date = value instanceof Date ? value : new Date(value || NaN);
+  return isNaN(date.getTime()) ? cellText_(value) : cellText_(date, 'yyyy/MM/dd HH:mm');
+}
+
 /**
  * [Web API] 保存済み学級通信の一覧を取得します。
  * シート列構成: A=ID | B=Title | C=Date | D=FileId | E=TargetWeek
@@ -996,7 +1002,7 @@ function getNewsletterSaveList() {
           rowIndex: i + 2,
           title: String(row[1] || '無題'),
           mondayStr: cellText_(row[4]),
-          savedAt: row[2] ? Utilities.formatDate(new Date(row[2]), 'JST', 'yyyy/MM/dd HH:mm') : '',
+          savedAt: newsletterSavedAt_(row[2]),
           fileId: String(row[3] || '')
         };
       } else {
@@ -1005,7 +1011,7 @@ function getNewsletterSaveList() {
           rowIndex: i + 2,
           title: String(row[0] || '無題'),
           mondayStr: cellText_(row[1]),
-          savedAt: row[2] ? Utilities.formatDate(new Date(row[2]), 'JST', 'yyyy/MM/dd HH:mm') : '',
+          savedAt: newsletterSavedAt_(row[2]),
           fileId: String(row[3] || '')
         };
       }
@@ -1151,12 +1157,13 @@ function saveTimetableFromEditor(timetableData) {
 /**
  * [エディタ API] 指定された週に固定時間割を転記します。
  * @param {string} mondayStr - 転記先の月曜日の日付文字列
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  */
-function applyTimetableToWeek(mondayStr) {
+function applyTimetableToWeek(mondayStr, shownSheetName) {
   try {
     if (!mondayStr) throw new Error('対象週が指定されていません。');
     const targetDate = new Date(mondayStr.replace(/-/g, '/'));
-    const result = transferWeeklyTimetable(targetDate) || { updatedRows: 0, missingDates: [] };
+    const result = transferWeeklyTimetable(targetDate, shownSheetName) || { updatedRows: 0, missingDates: [] };
     // DBに行が無い日は転記できない。黙って成功にすると「転記したのに入らない」ことになる。
     const missing = (result.missingDates && result.missingDates.length)
       ? `（DB未登録日: ${result.missingDates.join(', ')}）` : '';

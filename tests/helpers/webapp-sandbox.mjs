@@ -120,7 +120,7 @@ export function bootClient(options = {}) {
     navigator: {},
     localStorage: { getItem: () => null, setItem: noop },
     Swal: {
-      fire: () => Promise.resolve({}), close: noop, getHtmlContainer: () => elementStub,
+      fire: () => Promise.resolve({}), close: noop, getHtmlContainer: () => elementStub, isVisible: () => false,
       // App_Js_09_Utils がトースト用に Swal.mixin() を呼ぶ
       mixin: () => ({ fire: () => Promise.resolve({}) })
     },
@@ -139,7 +139,7 @@ export function bootClient(options = {}) {
             withFailureHandler(fn) { return makeRunner({ ...handlers, fail: fn }); }
           };
           const methods = ['saveWeeklyPlanDataV2', 'saveWeeklyPlanDataProtected',
-            'getWeeklyPlanDataV2', 'switchActiveClassFromWeb',
+            'getWeeklyPlanDataV2', 'switchActiveClassFromWeb', 'getMultiClassSettings',
             'createMyDatabase', 'getTenantStatus',
             'updateTaskStatusFromWebApp', ...(options.serverMethods || [])];
           methods.forEach(name => {

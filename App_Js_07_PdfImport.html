@@ -723,7 +723,7 @@
             applyBtn.disabled = true;
             applyBtn.innerHTML = '<span class="material-symbols-outlined fs-6 spin" style="vertical-align:text-bottom;">progress_activity</span> 反映中...';
             try {
-                var res = await pdfRunServer_('applyExtractedEventsFromWeb', events);
+                var res = await pdfRunServer_('applyExtractedEventsFromWeb', events, expectedClassSheetName());
                 if (!res || !res.success) throw new Error((res && res.error) || '反映に失敗しました。');
                 closePdfPreview();
                 clearAppliedPdfResults_(type);
@@ -733,7 +733,9 @@
                 if (res.skippedPast > 0) skipped.push('過去日 ' + res.skippedPast + '件');
                 if (res.notInDb > 0) skipped.push('DBに無い日付 ' + res.notInDb + '件');
                 if (skipped.length > 0) lines.push('<span style="font-size:0.85em;color:#888;">スキップ: ' + skipped.join(' / ') + '</span>');
-                Swal.fire({ icon: 'success', title: '反映が完了しました', html: lines.join('<br>'), confirmButtonColor: '#1a73e8' });
+                whenNoDialog_(function () {
+                    Swal.fire({ icon: 'success', title: '反映が完了しました', html: lines.join('<br>'), confirmButtonColor: '#1a73e8' });
+                });
                 // 行事は年間の複数週へ書き込まれる。手元の週キャッシュを残すと、
                 // 週を移動したときに反映前の内容が出てしまうため全て捨てる。
                 if (typeof p2InvalidateWeekCache === 'function') p2InvalidateWeekCache();
@@ -743,6 +745,7 @@
                 }
             } catch (e) {
                 showToast('error', 'エラー: ' + e.message);
+                p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない。いまの内容を読み直す
             } finally {
                 applyBtn.disabled = false;
                 applyBtn.innerHTML = '<span class="material-symbols-outlined fs-6" style="vertical-align:text-bottom;">task_alt</span> チェックした項目を反映する';
@@ -790,11 +793,13 @@
                 if (!res2 || !res2.success) throw new Error((res2 && res2.error) || '反映に失敗しました。');
                 closePdfPreview();
                 clearAppliedPdfResults_(type);
-                Swal.fire({
-                    icon: 'success',
-                    title: '反映が完了しました',
-                    html: '<b>' + res2.unitCount + ' 単元（' + res2.rowCount + ' 行）</b>を単元マスタに反映しました。',
-                    confirmButtonColor: '#1a73e8'
+                whenNoDialog_(function () {
+                    Swal.fire({
+                        icon: 'success',
+                        title: '反映が完了しました',
+                        html: '<b>' + res2.unitCount + ' 単元（' + res2.rowCount + ' 行）</b>を単元マスタに反映しました。',
+                        confirmButtonColor: '#1a73e8'
+                    });
                 });
                 // 単元マスタ関連のキャッシュを更新
                 // (loadMasterDataは読込済みなら何もしないため、invalidateで確実に再取得する)

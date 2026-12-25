@@ -273,14 +273,15 @@ test('控えの作り直しは、シートの行が減ったばかりでも終�
   assert.equal(flags[flag], 'ready');
 });
 
-test('単元の取りこみが途中で止まって単元マスタが空になっても、次に開くと分かり、元に戻せる', () => {
+test('単元マスタを書きかえる操作が、行を消した所で止まっても、次に開くと分かり、元に戻せる', () => {
   const w = outsideWorld();
   const before = w.texts(UNITS);
-  const line = breakOnce(w, text => text.includes(`/values/'${UNITS}'!`) && !text.includes(':clear') && text.includes('valueInputOption'));
-  const result = w.call('applyExtractedUnitsFromWeb', [{ subject: '算数', unitName: '面積', totalHours: 1, hourlyActivities: [{ hour: 1, activity: '広さ' }] }], {});
-  line.mend();
-  assert.equal(result.success, false);
-  assert.notDeepEqual(w.texts(UNITS), before, '足場の確かめ：消してから書くまでのあいだに止まっている');
+  assert.throws(() => withRuntime(w.world, EMAIL, vmContext => vm.runInContext(`
+    ocTracked_(SHEET_NAME_UNIT_MASTER, () => {
+      getSs_().getSheetByName(SHEET_NAME_UNIT_MASTER).getRange(2, 1, ${UNIT_ROWS.length}, 5).clearContent();
+      throw new Error('ここで止まった');
+    });`, vmContext)), /ここで止まった/);
+  assert.notDeepEqual(w.texts(UNITS), before, '足場の確かめ：行が消えている');
   assert.equal(w.check().tables[0].items.every(item => item.kind === 'removed'), true);
   clean(undoUnits(w));
   assert.deepEqual(w.texts(UNITS).filter(row => row.length > 0), before);

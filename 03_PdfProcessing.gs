@@ -193,6 +193,36 @@ function createUnitMasterFromPdfs() {
   }
 }
 
+/**
+ * 単元マスタの、newRows に出てくる教科の行を、newRows に置きかえます。ほかの教科の行はそのまま残します。
+ *
+ * 消してから書くと、あいだで通信が切れたときに、単元マスタが空のまま残ります。
+ * できあがりの表を先に作り、1回で書きます（失敗したら、何も変わらない）。
+ * 教科は正規化名でくらべます（「図工」と「図画工作」のような表記ゆれも同一教科とみなす）。
+ *
+ * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet 「単元マスタ」シート
+ * @param {Array[]} newRows [教科, 単元名, 総時間数, 何時間目, 時間ごとの学習活動] の配列
+ */
+function umReplaceSubjects_(sheet, newRows) {
+  const subjects = new Set(newRows.map(row => normalizeSubjectName_(row[0])).filter(Boolean));
+  ocTracked_(SHEET_NAME_UNIT_MASTER, () => {
+    const oldCount = Math.max(0, sheet.getLastRow() - 1);
+    const oldRows = oldCount > 0 ? umReadRows_(sheet.getRange(2, 1, oldCount, 5)) : [];
+    const keptRows = oldRows.filter(row => !subjects.has(normalizeSubjectName_(row[0])));
+
+    let unchanged = 0; // 先頭から、場所も中身も変わらない行は、書き直さない
+    while (unchanged < keptRows.length && keptRows[unchanged] === oldRows[unchanged]) unchanged++;
+    const rows = keptRows.slice(unchanged).concat(newRows);
+    while (unchanged + rows.length < oldCount) rows.push(['', '', '', '', '']); // 短くなった分は空にする
+    if (rows.length === 0) return;
+    p4EnsureRowCapacity_(sheet, 1 + unchanged + rows.length);
+    sheet.getRange(2 + unchanged, 1, rows.length, 5).setValues(rows);
+
+    const removed = oldCount - keptRows.length;
+    if (removed > 0) logInfo(`単元マスタ: 教科「${[...subjects].join(', ')}」の既存 ${removed} 行を、新しいデータに置きかえました。`);
+  });
+}
+
 /** 
  * 1つの指導計画PDFファイルを処理して「単元マスタ」に追記します
  */
@@ -227,61 +257,30 @@ ${names}
       return;
     }
 
-    // --- 教科の重複防止: 同じ教科の既存行を削除してから追記 ---
-    // 「図工」と「図画工作」のような表記ゆれも同一教科とみなすため、正規化名で比較する
-    const newSubjects = new Set();
+    const allRows = [];
     extractedUnits.forEach(unit => {
-      if (unit.subject) newSubjects.add(normalizeSubjectName_(unit.subject));
-    });
-
-    ocTracked_(SHEET_NAME_UNIT_MASTER, () => {
-      if (newSubjects.size > 0 && masterSheet.getLastRow() > 1) {
-        const lastRow = masterSheet.getLastRow();
-        const numDataRows = lastRow - 1;
-        const existingData = masterSheet.getRange(2, 1, numDataRows, 5).getValues();
-        const rowsToKeep = existingData.filter(row => !newSubjects.has(normalizeSubjectName_(row[0])));
-
-        masterSheet.getRange(2, 1, numDataRows, 5).clearContent();
-        if (rowsToKeep.length > 0) {
-          masterSheet.getRange(2, 1, rowsToKeep.length, 5).setValues(rowsToKeep);
-        }
-
-        const removedCount = numDataRows - rowsToKeep.length;
-        if (removedCount > 0) {
-          logInfo(`単元マスタ: 教科「${[...newSubjects].join(', ')}」の既存 ${removedCount} 行を削除し、新しいデータで置換します。`);
-        }
-      }
-      // --- End: 教科の重複防止 ---
-
-      {
-        const allRows = [];
-        extractedUnits.forEach(unit => {
-          if (unit.hourlyActivities && Array.isArray(unit.hourlyActivities)) {
-            unit.hourlyActivities.forEach(activity => {
-              allRows.push([
-                unit.subject || '',
-                unit.unitName || '',
-                unit.totalHours || '',
-                activity.hour || '',
-                activity.activity || ''
-              ]);
-            });
-          }
-          if (unit.unitName && unit.totalHours > 0) {
-              allRows.push([
-                  unit.subject || '',
-                  `${unit.unitName} のまとめ`,
-                  1,
-                  1,
-                  "めあて：単元の学習を振り返ろう\n・学習内容の要点を確認する\n・まとめテストやふり返りカードに取り組む"
-              ]);
-          }
+      if (unit.hourlyActivities && Array.isArray(unit.hourlyActivities)) {
+        unit.hourlyActivities.forEach(activity => {
+          allRows.push([
+            unit.subject || '',
+            unit.unitName || '',
+            unit.totalHours || '',
+            activity.hour || '',
+            activity.activity || ''
+          ]);
         });
-        if (allRows.length > 0) {
-          masterSheet.getRange(masterSheet.getLastRow() + 1, 1, allRows.length, allRows[0].length).setValues(allRows);
-        }
+      }
+      if (unit.unitName && unit.totalHours > 0) {
+        allRows.push([
+          unit.subject || '',
+          `${unit.unitName} のまとめ`,
+          1,
+          1,
+          "めあて：単元の学習を振り返ろう\n・学習内容の要点を確認する\n・まとめテストやふり返りカードに取り組む"
+        ]);
       }
     });
+    umReplaceSubjects_(masterSheet, allRows);
   } catch (e) {
     logError(`PDF解析エラー: ${file.getName()}`, e);
     throw new Error(`${file.getName()}: ${e.message}`);
@@ -791,9 +790,10 @@ function dbAppendExtractedEvents_(dbSheet, dbCols, events, today) {
 /**
  * [Webアプリ API] プレビューで確認・修正済みの行事予定をデータベースに反映します。
  * @param {{date: string, content: string, type: string}[]} events
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  * @returns {{success: boolean, updated?: number, skippedPast?: number, skippedDuplicate?: number, notInDb?: number, error?: string}}
  */
-function applyExtractedEventsFromWeb(events) {
+function applyExtractedEventsFromWeb(events, shownSheetName) {
   const lock = tDataLock_();
   if (!lock.tryLock(15000)) {
     return { success: false, error: '他の処理が実行中です。しばらく待ってから再度お試しください。' };
@@ -806,6 +806,7 @@ function applyExtractedEventsFromWeb(events) {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
+    requireShownClass_(shownSheetName);
     const ss = getSs_();
     const dbSheet = getDbSheet_(ss);
     if (!dbSheet) throw new Error(`シート「${SHEET_NAME_DATABASE}」が見つかりません。`);
@@ -940,7 +941,7 @@ ${gradeContext}
  * 同じ教科（表記ゆれを正規化して比較）の既存行は削除して置き換えます。
  * @param {Object[]} units 反映する単元の配列 { subject, unitName, totalHours, hourlyActivities }
  * @param {{addSummaryRows?: boolean}} options
- * @returns {{success: boolean, unitCount?: number, rowCount?: number, replacedSubjects?: string[], error?: string}}
+ * @returns {{success: boolean, unitCount?: number, rowCount?: number, error?: string}}
  */
 function applyExtractedUnitsFromWeb(units, options) {
   const lock = tDataLock_();
@@ -961,68 +962,39 @@ function applyExtractedUnitsFromWeb(units, options) {
       masterSheet.getRange("A1:E1").setValues([["教科", "単元名", "総時間数", "何時間目", "時間ごとの学習活動"]]).setFontWeight("bold");
     }
 
-    // 反映対象の教科（正規化名）
-    const newSubjects = new Set();
-    const subjectLabels = new Set();
-    units.forEach(unit => {
-      if (unit.subject) {
-        newSubjects.add(normalizeSubjectName_(unit.subject));
-        subjectLabels.add(String(unit.subject).trim());
-      }
-    });
-
     const allRows = [];
     let unitCount = 0;
-    ocTracked_(SHEET_NAME_UNIT_MASTER, () => {
-      // 同一教科の既存行を削除（従来のトリガー処理と同じ置き換え仕様）
-      if (newSubjects.size > 0 && masterSheet.getLastRow() > 1) {
-        const numDataRows = masterSheet.getLastRow() - 1;
-        const existingData = masterSheet.getRange(2, 1, numDataRows, 5).getValues();
-        const rowsToKeep = existingData.filter(row => !newSubjects.has(normalizeSubjectName_(row[0])));
-        masterSheet.getRange(2, 1, numDataRows, 5).clearContent();
-        if (rowsToKeep.length > 0) {
-          masterSheet.getRange(2, 1, rowsToKeep.length, 5).setValues(rowsToKeep);
-        }
-        const removedCount = numDataRows - rowsToKeep.length;
-        if (removedCount > 0) {
-          logInfo(`単元マスタ: 教科「${[...subjectLabels].join(', ')}」の既存 ${removedCount} 行を削除し、プレビュー確認済みデータで置換します。`);
-        }
-      }
-
-      units.forEach(unit => {
-        const activities = (unit.hourlyActivities && Array.isArray(unit.hourlyActivities)) ? unit.hourlyActivities : [];
-        let hasRow = false;
-        activities.forEach(activity => {
-          if (!activity || !activity.activity) return;
-          allRows.push([
-            unit.subject || '',
-            unit.unitName || '',
-            unit.totalHours || '',
-            activity.hour || '',
-            activity.activity || ''
-          ]);
-          hasRow = true;
-        });
-        if (hasRow) unitCount++;
-        if (addSummaryRows && unit.unitName && unit.totalHours > 0 && hasRow) {
-          allRows.push([
-            unit.subject || '',
-            `${unit.unitName} のまとめ`,
-            1,
-            1,
-            "めあて：単元の学習を振り返ろう\n・学習内容の要点を確認する\n・まとめテストやふり返りカードに取り組む"
-          ]);
-        }
+    units.forEach(unit => {
+      const activities = (unit.hourlyActivities && Array.isArray(unit.hourlyActivities)) ? unit.hourlyActivities : [];
+      let hasRow = false;
+      activities.forEach(activity => {
+        if (!activity || !activity.activity) return;
+        allRows.push([
+          unit.subject || '',
+          unit.unitName || '',
+          unit.totalHours || '',
+          activity.hour || '',
+          activity.activity || ''
+        ]);
+        hasRow = true;
       });
-
-      if (allRows.length > 0) {
-        masterSheet.getRange(masterSheet.getLastRow() + 1, 1, allRows.length, allRows[0].length).setValues(allRows);
+      if (hasRow) unitCount++;
+      if (addSummaryRows && unit.unitName && unit.totalHours > 0 && hasRow) {
+        allRows.push([
+          unit.subject || '',
+          `${unit.unitName} のまとめ`,
+          1,
+          1,
+          "めあて：単元の学習を振り返ろう\n・学習内容の要点を確認する\n・まとめテストやふり返りカードに取り組む"
+        ]);
       }
     });
+    if (allRows.length === 0) throw new Error('反映する単元がありません。');
+    umReplaceSubjects_(masterSheet, allRows);
 
     logInfo(`単元マスタプレビュー反映: ${unitCount} 単元・${allRows.length} 行を書き込みました。`);
     invalidateUnitProgressCache_();
-    return { success: true, unitCount: unitCount, rowCount: allRows.length, replacedSubjects: [...subjectLabels] };
+    return { success: true, unitCount: unitCount, rowCount: allRows.length };
   } catch (e) {
     logError('applyExtractedUnitsFromWeb', e);
     return { success: false, error: e.message };

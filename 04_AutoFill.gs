@@ -737,9 +737,10 @@ function callGeminiUnitAllocation_(prompt) {
  * 全単元を消化済みの教科はスキップされます。
  *
  * @param {string} baseMondayStr 基準となる週の月曜日 "yyyy/MM/dd"
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  * @returns {Object} { success, message, updatedCells, warnings }
  */
-function batchAutoFillFromWeek(baseMondayStr) {
+function batchAutoFillFromWeek(baseMondayStr, shownSheetName) {
   // 週案の保存と同じロック（tDataLock_）で直列化する。
   // 年間分を読み書きするため、保存と重なると読んだ時点の内容で上書きしてしまう。
   const lock = tDataLock_();
@@ -747,6 +748,7 @@ function batchAutoFillFromWeek(baseMondayStr) {
     return { success: false, error: '他の処理が実行中です。しばらく待ってから再度お試しください。' };
   }
   try {
+    requireShownClass_(shownSheetName);
     const ss = getSs_();
     const dbSheet = getDbSheet_(ss);
     const masterSheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
@@ -863,6 +865,27 @@ function batchAutoFillFromWeek(baseMondayStr) {
 // ===================================================
 
 /**
+ * ずらすと書きかわる週の、いまの内容を復元ポイントに残します。
+ * 何か月ぶんもずらすときは残しません（1回で復元ポイントを使いきり、ほかの日の分を押し出すため）。
+ * @param {Array<Array>} dbData シート全体（見出しを含む）。まだ書きかえていないこと
+ * @param {number[]} rowIndexes 書きかわる行（dbData の添字）
+ * @returns {boolean} 残したか
+ */
+function saveWeeksBeforeShift_(dbSheet, dbCols, dbData, rowIndexes) {
+  const dateOf = row => (row[dbCols.DATE - 1] instanceof Date ? formatDate(row[dbCols.DATE - 1]) : '');
+  const mondays = [...new Set(rowIndexes.map(index => ocMondayOf_(dateOf(dbData[index]))))];
+  if (mondays.length > P3_SNAPSHOT_MAX_WEEKS_) return false;
+  const rowByDate = new Map();
+  dbData.slice(1).forEach(row => { // 同じ日付の行が2つあるとき、アプリが読むのは上の行
+    const date = dateOf(row);
+    if (date && !rowByDate.has(date)) rowByDate.set(date, row);
+  });
+  ensureDataProtectionReady_();
+  mondays.forEach(monday => p3SnapshotWeekRows_(dbSheet, dbCols, monday, rowByDate, '自動: 単元をずらす前'));
+  return true;
+}
+
+/**
  * [Webアプリ API] 指定した「教科」の、指定した「期間（開始日〜終了日）」内のコマだけを対象に、
  * 入力済みの「単元名」「学習内容」をまとめて前後にずらします。
  *
@@ -870,18 +893,21 @@ function batchAutoFillFromWeek(baseMondayStr) {
  * 局所的な調整を、他教科に影響を与えずに一括で行えます。
  *
  * - 対象セルは「期間内」かつ「校時の教科名が subject と一致」するコマのみ。
+ *   空き時間（別の先生が教えるコマ）は、自動入力と同じく、とばします。
+ *   1コマを分け合うセルの単元は、そのうち1つの教科のものなので、その教科をずらすときだけ動かします。
  * - 値（単元名/学習内容）はペアで移動します。
  * - options.renumber を指定すると、移動後に進捗番号（例: 2/5）を期間開始日までの
  *   指導履歴と単元マスタに合わせて振り直し、学習内容もマスタから再取得します。
- *   （時数の重複・飛びを自動で解消できます）
- * - 期間の端からあふれたコマ（移動先が期間外になる分）は切り捨てられ、件数を警告として返します。
+ *   （時数の重複・飛びを自動で解消できます。先生が書きかえた学習内容は置きかえません）
+ * - 期間の端からあふれたコマ（移動先が期間外になる分）は切り捨てられ、何が消えたかを警告として返します。
+ * - ずらす前の内容は、復元ポイントに残します（書きかわる週が多いときは作りません）。
  *
  * @param {string} subject 対象教科名（例: "国語"）
  * @param {string} startDateStr 開始日 "yyyy/MM/dd" または "yyyy-MM-dd"
  * @param {string} endDateStr 終了日 "yyyy/MM/dd" または "yyyy-MM-dd"
  * @param {string} direction 'back' = 後ろ（遅らせる） / 'forward' = 前（前倒し）
  * @param {number} count ずらすコマ数（省略時1）
- * @param {Object} [options] { renumber: boolean }
+ * @param {Object} [options] { renumber: boolean, shownSheetName: string }（shownSheetName は requireShownClass_）
  * @returns {Object} { success, message, shifted, discarded, direction, renumbered }
  */
 function shiftSubjectLessons(subject, startDateStr, endDateStr, direction, count, options) {
@@ -897,8 +923,8 @@ function shiftSubjectLessons(subject, startDateStr, endDateStr, direction, count
     let shiftCount = parseInt(count, 10);
     if (!shiftCount || shiftCount < 1) shiftCount = 1;
 
-    const startDate = parseDate_(startDateStr);
-    const endDate = parseDate_(endDateStr);
+    const startDate = parseDate_(String(startDateStr || '').replace(/-/g, '/'));
+    const endDate = parseDate_(String(endDateStr || '').replace(/-/g, '/'));
     if (!(startDate instanceof Date) || isNaN(startDate.getTime())) throw new Error('開始日の形式が不正です。');
     if (!(endDate instanceof Date) || isNaN(endDate.getTime())) throw new Error('終了日の形式が不正です。');
     startDate.setHours(0, 0, 0, 0);
@@ -909,12 +935,13 @@ function shiftSubjectLessons(subject, startDateStr, endDateStr, direction, count
       throw new Error('他の処理が実行中のため、しばらくしてから再度お試しください。');
     }
 
+    requireShownClass_(options.shownSheetName);
     const ss = getSs_();
     const dbSheet = getDbSheet_(ss);
     if (!dbSheet) throw new Error('必要なシートが見つかりません。');
 
-    const dbData = dbSheet.getDataRange().getValues();
     const dbCols = getDbColumns();
+    const dbData = dbSheet.getDataRange().getValues({ dateColumns: [dbCols.DATE] });
 
     // 校時/単元/学習内容の3列が揃っているものだけを対象にする
     const periodCols = [];
@@ -925,19 +952,28 @@ function shiftSubjectLessons(subject, startDateStr, endDateStr, direction, count
       }
     }
 
-    // 対象セルを時系列順（行＝日付昇順 → 校時昇順）に収集
-    const refs = [];
-    for (let i = 1; i < dbData.length; i++) {
-      const row = dbData[i];
-      const rowDate = row[dbCols.DATE - 1];
-      if (!(rowDate instanceof Date)) continue;
-      const t = rowDate.getTime();
-      if (t < startDate.getTime() || t > endDate.getTime()) continue;
+    const masterSheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
+    const masterIndex = masterSheet ? buildMasterIndex_(umReadRows_(masterSheet.getDataRange())) : {};
 
+    // 対象セルを時系列順（日付順 → 校時順）に集める。行は日付の順とかぎらない。
+    // 同じ日付の行が2つあるとき、アプリが読むのは上の行だけなので、下の行は見ない
+    const rowIdxByDate = new Map();
+    for (let i = 1; i < dbData.length; i++) {
+      const rowDate = dbData[i][dbCols.DATE - 1];
+      if (!(rowDate instanceof Date) || rowDate < startDate || rowDate > endDate) continue;
+      const date = formatDate(rowDate);
+      if (!rowIdxByDate.has(date)) rowIdxByDate.set(date, i);
+    }
+    const refs = [];
+    for (const date of [...rowIdxByDate.keys()].sort()) {
+      const i = rowIdxByDate.get(date);
+      const row = dbData[i];
       for (const pc of periodCols) {
-        // 「図工」と「図画工作」のような表記ゆれも、"国語2/3 行事1/3" のように
-        // 1コマを分け合うセルも、同一教科としてシフト対象にする
-        if (subjectCellHasSubject_(row[pc.subj], subject)) {
+        if (isFreeContent_(row[pc.content])) continue;
+        // 「図工」と「図画工作」のような表記ゆれも、同一教科としてシフト対象にする。
+        // "国語2/3 行事1/3" のように分け合うセルは、単元の入っている教科（自動入力が選ぶ教科）で見る
+        const owner = resolveMasterSubjectName_(resolveSubjectForMaster_(masterIndex, row[pc.subj]));
+        if (isSameSubject_(owner, subject)) {
           refs.push({
             rowIdx: i,
             uIdx: pc.unit,
@@ -959,33 +995,16 @@ function shiftSubjectLessons(subject, startDateStr, endDateStr, direction, count
     const blank = { unit: '', content: '' };
     const isFilled = v => (v && ((String(v.unit || '').trim() !== '') || (String(v.content || '').trim() !== '')));
 
-    const newVals = new Array(n);
-    let discarded = 0;
-    if (dir === 'back') {
-      // 後ろ（遅らせる）: 各コマを後方へ。先頭側が空く。末尾からあふれた分を切り捨て。
-      for (let i = 0; i < n; i++) {
-        newVals[i] = (i - shiftCount >= 0) ? oldVals[i - shiftCount] : blank;
-      }
-      for (let i = Math.max(0, n - shiftCount); i < n; i++) {
-        if (isFilled(oldVals[i])) discarded++;
-      }
-    } else {
-      // 前（前倒し）: 各コマを前方へ。末尾側が空く。先頭からあふれた分を切り捨て。
-      for (let i = 0; i < n; i++) {
-        newVals[i] = (i + shiftCount < n) ? oldVals[i + shiftCount] : blank;
-      }
-      for (let i = 0; i < Math.min(n, shiftCount); i++) {
-        if (isFilled(oldVals[i])) discarded++;
-      }
-    }
+    // 後ろ（遅らせる）は、先頭側が空いて、末尾からあふれる。前（前倒し）は、その逆
+    const step = dir === 'back' ? -shiftCount : shiftCount;
+    const newVals = oldVals.map((_, i) => oldVals[i + step] || blank);
+    const lost = oldVals.filter((v, i) => (i - step < 0 || i - step >= n) && isFilled(v));
 
     // 進捗番号の振り直し: 期間開始日までの指導履歴を起点に、移動後のコマを
     // 時系列順に連番へ振り直す。総時数は単元マスタとの実効値で更新し、
-    // 学習内容もマスタに該当時数の活動があれば差し替える。
+    // 学習内容もマスタに該当時数の活動があれば差し替える（先生が書きかえた学習内容は、授業といっしょに動かすだけ）。
     let renumbered = false;
     if (options.renumber) {
-      const masterSheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
-      const masterIndex = masterSheet ? buildMasterIndex_(umReadRows_(masterSheet.getDataRange())) : {};
       const history = buildTaughtHistory_(dbData, dbCols, startDate, masterIndex);
       const tracker = createProgressTracker_(masterIndex, history);
       const subjectKey = normalizeSubjectName_(subject);
@@ -1002,7 +1021,10 @@ function shiftSubjectLessons(subject, startDateStr, endDateStr, direction, count
 
         const dispTotal = Math.max(total || parsed.totalHours || hour, hour);
         const mu = getMasterUnit_(masterIndex, subject, parsed.unitName);
-        const newContent = (mu && mu.activities[hour]) ? mu.activities[hour] : v.content;
+        const written = String(v.content).trim();
+        const isOwnText = written !== ''
+          && written !== String(findActivitySmart_(masterIndex, subject, parsed.unitName, parsed.currentHour)).trim();
+        const newContent = (!isOwnText && mu && mu.activities[hour]) || v.content;
 
         if (v.unit !== (parsed.unitName + ' ' + hour + '/' + dispTotal) || v.content !== newContent) {
           renumbered = true;
@@ -1011,20 +1033,17 @@ function shiftSubjectLessons(subject, startDateStr, endDateStr, direction, count
       }
     }
 
-    // DBへ反映
-    const changedRowNumbers = [];
-    for (let i = 0; i < n; i++) {
-      const r = refs[i];
-      const nv = newVals[i];
-      let changed = false;
-      if (dbData[r.rowIdx][r.uIdx] !== nv.unit) { dbData[r.rowIdx][r.uIdx] = nv.unit; changed = true; }
-      if (dbData[r.rowIdx][r.cIdx] !== nv.content) { dbData[r.rowIdx][r.cIdx] = nv.content; changed = true; }
-      if (changed) changedRowNumbers.push(r.rowIdx + 1);
-    }
-
-    // 書き戻すのは単元・学習内容の列だけ（数式列を壊さないため）
-    if (changedRowNumbers.length > 0) {
-      p2WriteRowsFromSheetArray_(dbSheet, dbCols, dbData, changedRowNumbers, P2_UNIT_CONTENT_KEYS_);
+    // DBへ反映。書き戻すのは単元・学習内容の列だけ（数式列を壊さないため）
+    const changes = refs.map((ref, i) => ({ ref, to: newVals[i] }))
+      .filter(({ ref, to }) => ref.unit !== to.unit || ref.content !== to.content);
+    let saved = false;
+    if (changes.length > 0) {
+      saved = saveWeeksBeforeShift_(dbSheet, dbCols, dbData, changes.map(change => change.ref.rowIdx));
+      changes.forEach(({ ref, to }) => {
+        dbData[ref.rowIdx][ref.uIdx] = to.unit;
+        dbData[ref.rowIdx][ref.cIdx] = to.content;
+      });
+      p2WriteRowsFromSheetArray_(dbSheet, dbCols, dbData, changes.map(change => change.ref.rowIdx + 1), P2_UNIT_CONTENT_KEYS_);
       invalidateUnitProgressCache_();
     }
 
@@ -1033,11 +1052,14 @@ function shiftSubjectLessons(subject, startDateStr, endDateStr, direction, count
     if (renumbered) {
       message += '進捗番号と学習内容を指導履歴・単元マスタに合わせて再計算しました。';
     }
-    if (discarded > 0) {
-      message += `（期間の端からあふれた${discarded}コマ分の入力は切り捨てられました）`;
+    if (lost.length > 0) {
+      const names = lost.slice(0, 5).map(v => String(v.unit || v.content).trim().split('\n')[0]);
+      message += `期間の端からあふれた${lost.length}コマ分の入力は切り捨てられました（${names.join('、')}${lost.length > 5 ? ' など' : ''}）。`;
+      if (saved) message += 'ずらす前の内容は、復元ポイントに残っています。';
     }
+    if (changes.length > 0 && !saved) message += '書きかわる週が多いため、ずらす前の復元ポイントは作っていません。';
 
-    return { success: true, shifted: n, discarded: discarded, direction: dir, renumbered: renumbered, message: message };
+    return { success: true, shifted: n, discarded: lost.length, direction: dir, renumbered: renumbered, message: message };
   } catch (e) {
     logError('shiftSubjectLessons', e);
     return { success: false, error: e.message };

@@ -149,7 +149,7 @@ function bootClient(options) {
   sandbox.globalThis = sandbox;
 
   const context = vm.createContext(sandbox);
-  const files = ['App_Js_01_Core.html', 'App_Js_02_Plan.html', 'App_Js_14_MultiClass.html'];
+  const files = ['App_Js_09_Utils.html', 'App_Js_01_Core.html', 'App_Js_02_Plan.html', 'App_Js_14_MultiClass.html'];
   if (useProtected) files.push('App_Js_15_DataProtection_Overrides.html');
   for (const file of files) vm.runInContext(scriptBody(file), context, { filename: file });
   if (useProtected) {
@@ -193,6 +193,12 @@ function bootClient(options) {
     call.handlers.ok({ success: false, error: 'サーバ側の都合' });
   }
 
+  /** 保存要求を1件、競合として返す。 */
+  function conflictOne() {
+    inflight.shift().handlers.ok({ success: false, conflict: true, error: '変わっています',
+      current: { mondayDateStr: '2026/8/17', revision: 9, days: clone(server.days) } });
+  }
+
   /** 画面に出ている保存の表示。出ていなければ null。 */
   function saveStatus() {
     const el = element('saveStatus');
@@ -200,7 +206,7 @@ function bootClient(options) {
     return { className: el.className, text: element('saveStatusText').textContent };
   }
 
-  return { STATE, clock, server, inflight, toasts, respondOne, failOne, saveStatus, run };
+  return { STATE, clock, server, inflight, toasts, respondOne, failOne, conflictOne, saveStatus, run };
 }
 
 for (const variant of [
@@ -243,6 +249,26 @@ test(`自動保存に失敗したら、その表示が消えずに残る（${var
   // 保存できていない内容を抱えたまま画面を切り替えると、そこで消えてしまう
   assert.equal(c.run('__switched'), false, '保存できないうちは画面を切り替えないこと');
   assert.equal(c.STATE.editMode, true, '編集モードのまま留まること');
+});
+
+test(`打った内容を捨てて編集を終えたら、前の「保存の競合」は残らない（${variant.label}）`, async () => {
+  for (const leave of ['最新を読み込む', 'キャンセル']) {
+    const c = bootClient(variant.options);
+    c.run('setEditMode(true); doLoadWeeklyPlan = function () { __read = true; };');
+    c.STATE.weekData.days[0].event = '運動会';
+    c.run(`Swal.fire = function () { return Promise.resolve({ isConfirmed: ${leave === '最新を読み込む'} }); }; saveWeeklyPlan();`);
+    c.conflictOne();
+    assert.equal(c.saveStatus().text, '保存の競合');
+    for (let i = 0; i < 3; i++) await null;
+    if (leave === 'キャンセル') {
+      assert.equal(c.saveStatus().text, '保存の競合', '編集を続けているあいだは残す');
+      c.run('cancelEdit();');
+    } else {
+      assert.equal(c.run('__read'), true);
+    }
+    assert.equal(c.STATE.editMode, false);
+    assert.equal(c.saveStatus(), null, leave);
+  }
 });
 
 test(`手動保存でも同じ表示が出る（${variant.label}）`, () => {

@@ -14,6 +14,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createWorld, callFunction, createTeacher, withRuntime } from './helpers/gas-runtime.mjs';
+import { outsideWorld, PLAN } from './helpers/outside-changes.mjs';
 
 const MONDAY = '2026/11/16';
 
@@ -140,6 +141,8 @@ test('全消去・一括転記・学級の操作も、ロックを残さずに�
   createTeacher(world, 'a@example.com');
   for (const [name, args] of [
     ['applyTimetableToWeek', [MONDAY]],
+    ['processBulkTransferWithExclusion', [{}]],
+    ['shiftSubjectLessons', ['国語', '2026-11-16', '2026-11-20', 'back', 1, {}]],
     ['setMultiClassEnabledFromWeb', [true]],
     ['addClassFromWeb', ['5年1組', 5]],
     ['clearDatabaseDataProtectedFromWeb', []],
@@ -150,6 +153,40 @@ test('全消去・一括転記・学級の操作も、ロックを残さずに�
     assert.deepEqual(res.leakedLocks, [], `${name} がロックを持ったまま終わっています`);
     assert.ok(world.lockLog.slice(mark).every(l => l.kind === 'user'), `${name} がスクリプト全体のロックに触れています`);
   }
+});
+
+test('ロックを待つあいだに年間カレンダーを作り直しても、固定時間割の転記や単元をずらす処理は、正しい日に書く', () => {
+  // 日付の並びをロックの前に読むと、作り直しで行が動いたあとも前の行番号のまま書き、
+  // 1週ずれた日へ転記していた。
+  const calendar = w => w.ok('generateAnnualCalendar', 2026, '2026-04-06', { allowDrop: true });
+  for (const [name, args] of [['applyTimetableToWeek', ['2027/01/11']], ['processBulkTransferWithExclusion', [{}]],
+    ['shiftSubjectLessons', ['国語', '2026-12-21', '2026-12-25', 'back', 1, {}]]]) {
+    const inTurn = outsideWorld();
+    const rowBefore = inTurn.rowOf('2027/01/11');
+    calendar(inTurn);
+    assert.notEqual(inTurn.rowOf('2027/01/11'), rowBefore, '足場の確かめ：作り直しで行が動いていない');
+    inTurn.call(name, ...args);
+
+    const waiting = outsideWorld();
+    waiting.world.beforeAcquire = () => calendar(waiting);
+    waiting.call(name, ...args);
+    assert.equal(waiting.world.beforeAcquire, null, '足場の確かめ：ロックを取っていない');
+    assert.deepEqual(waiting.texts(PLAN), inTurn.texts(PLAN), name);
+    assert.equal(waiting.check().count, 0);
+  }
+});
+
+test('ロックを待つあいだに年間カレンダーを作り直しても、復元ポイントは正しい日へ戻る', () => {
+  const w = outsideWorld();
+  w.saveWeek(days => { days[2].event = '集会'; });
+  const point = w.ok('createWeekRestorePointFromWeb', '2026/12/21', '手動');
+  w.saveWeek(days => { days[2].event = '集会をやめた'; days[4].homework = '音読'; });
+  const row = w.rowOf('2026/12/23');
+  w.world.beforeAcquire = () => w.ok('generateAnnualCalendar', 2026, '2026-04-13', { allowDrop: true });
+  w.ok('restoreWeekSnapshotFromWeb', point.snapshotId);
+  assert.notEqual(w.rowOf('2026/12/23'), row, '足場の確かめ：作り直しで行が動いていない');
+  assert.deepEqual([w.get('2026/12/23', '行事'), w.get('2026/12/25', '宿題')], ['集会', '']);
+  assert.equal(w.check().count, 0);
 });
 
 test('どの .gs も、LockService を直接は呼ばない（取っ手を通す）', () => {

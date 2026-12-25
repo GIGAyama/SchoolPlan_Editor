@@ -619,7 +619,8 @@
         doc.open();
 
         var weekNum = STATE.weekData.weekNum !== undefined && STATE.weekData.weekNum !== null ? STATE.weekData.weekNum : '?';
-        var days = STATE.weekData.days || [];
+        // 編集中に打った文字は、まだ入力欄にしかない。画面に見えているとおりに印刷する
+        var days = (STATE.editMode ? collectCurrentEditData() : STATE.weekData.days) || [];
 
         // 題は「PDFに保存」の既定のファイル名になる。どの週のものかが名前で分かるようにする
         var docTitle = buildPrintDocTitle_(weekNum, days);

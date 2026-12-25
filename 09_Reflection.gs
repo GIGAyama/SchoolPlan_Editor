@@ -205,12 +205,14 @@ function getTodayReflectionStatus() {
  * [Webアプリ API] 指定日の振り返りコンテキスト（当日の計画＋既存の振り返り）を返します。
  * 振り返りウィザードの参照表示に使用します。
  * @param {string} dateStr "yyyy/MM/dd"
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名
  */
-function getReflectionContext(dateStr) {
+function getReflectionContext(dateStr, shownSheetName) {
   try {
     validateParams_({ dateStr }, {
       dateStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ }
     });
+    requireShownClass_(shownSheetName);
     const cols = ensureReflectionColumns_();
     const ss = getSs_();
     const dbSheet = getDbSheet_(ss);
@@ -331,9 +333,10 @@ function computeWeekReflectionProgress_(dbData, cols, mondayStr) {
  * @param {string} dateStr "yyyy/MM/dd"
  * @param {string} reflectionText 振り返り本文
  * @param {string} status "完了" または "保留"
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  * @returns {Object} { success, weekComplete, mondayStr, summaryGenerated, summary, summaryError }
  */
-function saveDailyReflection(dateStr, reflectionText, status) {
+function saveDailyReflection(dateStr, reflectionText, status, shownSheetName) {
   try {
     validateParams_({ dateStr, reflectionText }, {
       dateStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ },
@@ -343,6 +346,7 @@ function saveDailyReflection(dateStr, reflectionText, status) {
       throw new Error('振り返り状態は「完了」または「保留」を指定してください。');
     }
 
+    requireShownClass_(shownSheetName);
     const cols = ensureReflectionColumns_();
     const ss = getSs_();
     const dbSheet = getDbSheet_(ss);
@@ -401,12 +405,14 @@ function saveDailyReflection(dateStr, reflectionText, status) {
 /**
  * [Webアプリ API] 指定日の振り返りを「保留」にします（あとで書く）。本文は変更しません。
  * @param {string} dateStr "yyyy/MM/dd"
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  */
-function deferReflection(dateStr) {
+function deferReflection(dateStr, shownSheetName) {
   try {
     validateParams_({ dateStr }, {
       dateStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ }
     });
+    requireShownClass_(shownSheetName);
     const cols = ensureReflectionColumns_();
     const ss = getSs_();
     const dbSheet = getDbSheet_(ss);
@@ -507,13 +513,15 @@ ${contextText}`;
  * [Webアプリ API] 指定週の週まとめをAIで生成（再生成）します。
  * @param {string} mondayStr "yyyy/MM/dd" 週の月曜日
  * @param {boolean} force true の場合、振り返りが揃っていなくても生成する
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  * @returns {Object} { success, summary, incomplete?, progress? }
  */
-function generateWeeklySummary(mondayStr, force) {
+function generateWeeklySummary(mondayStr, force, shownSheetName) {
   try {
     validateParams_({ mondayStr }, {
       mondayStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ }
     });
+    requireShownClass_(shownSheetName);
     const cols = ensureReflectionColumns_();
     const ss = getSs_();
     const dbSheet = getDbSheet_(ss);

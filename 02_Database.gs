@@ -101,14 +101,11 @@ function dbApplyTimetableEntries_(sheet, cols, entries) {
  * 指定週の月～金に固定時間割をデータベースに転記します（上書き）。
  * 週案の保存と同じロック（tDataLock_）で直列化する（転記中の保存が消えるのを防ぐ）。
  */
-function transferWeeklyTimetable(targetDate) {
-  const ss = getSs_();
-  const shData = getDbSheet_(ss);
-  if (!shData) throw new Error("データベースシートが見つかりません");
-
-  const dbCols = getDbColumns();
+function transferWeeklyTimetable(targetDate, shownSheetName) {
   const firstDayOfWeek = getMondayOfWeek(targetDate);
 
+  // 日付の並びや見出しは、ロックを取ってから読む。待つあいだに「年間カレンダー生成」などで
+  // 行が動くと、先に読んだ行番号のまま、ほかの日へ書いてしまう
   const lock = tDataLock_();
   let locked = false;
   try {
@@ -119,6 +116,10 @@ function transferWeeklyTimetable(targetDate) {
   }
 
   try {
+    requireShownClass_(shownSheetName);
+    const shData = getDbSheet_(getSs_());
+    if (!shData) throw new Error("データベースシートが見つかりません");
+    const dbCols = getDbColumns();
     const result = dbApplyTimetableEntries_(
       shData, dbCols,
       dbTimetableEntriesForWeek_(firstDayOfWeek, getTimetableData_(), getTimetableFreeData_()));
@@ -140,9 +141,21 @@ function transferWeeklyTimetable(targetDate) {
  * 書き込むのは時程・朝学習・各校時の列だけで、曜日・週番号などの数式列には触れない。
  * (以前はシート全体を読んで丸ごと setValues で書き戻していたため、数式列が
  *  静的な値に置き換わり、以降の行追加で再計算されなくなっていた)
+ *
+ * @param {Object} dates 長期休業の期間（summerStart, summerEnd, …）
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  */
-function processBulkTransferWithExclusion(dates) {
+function processBulkTransferWithExclusion(dates, shownSheetName) {
+  // 週案の保存と同じロック（tDataLock_）で直列化する（転記中の保存が消えるのを防ぐ）。
+  // 日付の並びを読むのも、ロックを取ってから（transferWeeklyTimetable と同じ理由）
+  const lock = tDataLock_();
   try {
+    try {
+      lock.waitLock(30000);
+    } catch (lockErr) {
+      throw new Error('他の保存処理が進行中です。少し待ってから再度お試しください。');
+    }
+
     const exclusionPeriodsInput = [
       { name: "夏休み", startStr: dates.summerStart, endStr: dates.summerEnd },
       { name: "冬休み", startStr: dates.winterStart, endStr: dates.winterEnd },
@@ -164,6 +177,7 @@ function processBulkTransferWithExclusion(dates) {
 
     validExclusionPeriods.forEach(p => Logger.log(`有効な除外期間: ${p.name} ${formatDate(p.start)} ～ ${formatDate(p.end)}`));
 
+    requireShownClass_(shownSheetName);
     const ss = getSs_();
     const shData = getDbSheet_(ss);
     if (!shData) throw new Error(`シート「${SHEET_NAME_DATABASE}」が見つかりません`);
@@ -171,7 +185,8 @@ function processBulkTransferWithExclusion(dates) {
     const dbCols = getDbColumns();
     const lastRow = shData.getLastRow();
     if (lastRow < 2) return "DBに有効な日付データがありません";
-    const dateColumnValues = shData.getRange(2, dbCols.DATE, lastRow - 1, 1).getValues();
+    const dateColumnValues = shData.getRange(2, dbCols.DATE, lastRow - 1, 1)
+      .getValues({ dateColumns: [dbCols.DATE] });
     let lastDbDate = null;
     for (let i = dateColumnValues.length - 1; i >= 0; i--) {
       if (dateColumnValues[i][0] instanceof Date) {
@@ -209,27 +224,15 @@ function processBulkTransferWithExclusion(dates) {
       return `一括転記の対象となる日がありませんでした (${skippedDayCount}日分スキップ)`;
     }
 
-    // 週案の保存と同じロック（tDataLock_）で直列化する（転記中の保存が消えるのを防ぐ）
-    const lock = tDataLock_();
-    let locked = false;
-    try {
-      lock.waitLock(30000);
-      locked = true;
-    } catch (lockErr) {
-      throw new Error('他の保存処理が進行中です。少し待ってから再度お試しください。');
-    }
-
-    try {
-      dbApplyTimetableEntries_(shData, dbCols, entries);
-    } finally {
-      if (locked) lock.releaseLock();
-    }
+    dbApplyTimetableEntries_(shData, dbCols, entries);
 
     const skipMessage = skippedDayCount > 0 ? ` (${skippedDayCount}日分スキップ)` : "";
     return `一括転記が完了しました${skipMessage}`;
   } catch (e) {
     logError("processBulkTransferWithExclusion", e);
     throw new Error(`一括転記処理中にエラーが発生しました: ${e.message}`);
+  } finally {
+    lock.releaseLock(); // 取れていなければ何もしない
   }
 }
 
