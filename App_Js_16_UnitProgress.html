@@ -87,7 +87,7 @@
             var isPast = !!day.date && String(day.date) <= todayStr;
             day.periods.forEach(function (p) {
                 if (!p || !p.subject || !p.unit) return;
-                var m = String(p.unit).match(/(.+?)\s*(\d+)\/(\d+)/);
+                var m = String(p.unit).replace(/[\r\n]+/g, ' ').match(/(.+?)\s*(\d+)\/(\d+)/);
                 if (!m) return;
                 entries.push({
                     // 分け合いのセル（"国語2/3 行事1/3"）も、単元マスタのある教科の進捗として数える
@@ -398,7 +398,7 @@
             + '</div>';
 
         Swal.fire({
-            title: '「' + subject + '」の単元を選択',
+            title: '「' + escHtml(subject) + '」の単元を選択',
             html: html,
             width: 560,
             showConfirmButton: false,
@@ -566,7 +566,7 @@
 
         Swal.fire({
             title: units.length === 1
-                ? '「' + units[0].unitName + '」を終了にしますか？'
+                ? '「' + escHtml(units[0].unitName) + '」を終了にしますか？'
                 : '選んだ' + units.length + '単元を終了にしますか？',
             html: '<ul class="up-close-list">' + rows + '</ul>'
                 + '<div class="up-close-note">'
@@ -590,7 +590,7 @@
     function confirmReopenUnit(dayIdx, pIdx, subject, u) {
         var hours = Math.max(u.masterRowHours || 0, u.plannedHour || 0, 1);
         Swal.fire({
-            title: '「' + u.unitName + '」の指導を再開しますか？',
+            title: '「' + escHtml(u.unitName) + '」の指導を再開しますか？',
             html: 'この単元は「指導しない（全0時間）」になっています。'
                 + '単元マスタの総時数を <strong>全' + hours + '時間</strong> に戻してから、時間目を選べるようにします。'
                 + '<div class="up-close-note">'

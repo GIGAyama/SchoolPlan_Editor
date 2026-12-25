@@ -19,12 +19,12 @@
         content.innerHTML = '<div class="loading-state"><div class="spinner-lg"></div><p>時数データを集計しています...</p></div>';
         google.script.run
             .withSuccessHandler(function (data) {
-                if (!data.success) { content.innerHTML = '<div class="hours-empty">取得失敗: ' + data.error + '</div>'; return; }
+                if (!data.success) { content.innerHTML = '<div class="hours-empty">取得失敗: ' + escHtml(data.error) + '</div>'; return; }
                 renderAnnualHoursTable(data.hoursData);
             })
             .withFailureHandler(function (e) {
                 // 失敗時にローディング表示が残らないよう、内容領域にエラーを表示する
-                content.innerHTML = '<div class="hours-empty">通信エラー: ' + (e && e.message ? e.message : '取得に失敗しました') + '</div>';
+                content.innerHTML = '<div class="hours-empty">通信エラー: ' + escHtml(e && e.message ? e.message : '取得に失敗しました') + '</div>';
             })
             .getAnnualHoursData(STATE.hoursYear);
         loadHoursSimulation();

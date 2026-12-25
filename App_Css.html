@@ -958,7 +958,7 @@
     }
 
     .edit-mode .grid-cell:not(.grid-label):not(.grid-header) {
-        background: white;
+        background: var(--surface);
         cursor: text;
         overflow: visible;
     }
@@ -1025,6 +1025,29 @@
         color: #b3261e;
     }
 
+    /* 教科の書きかたをアプリが読めないとき。理由の文（編集モード）と、印（閲覧モード） */
+    .grid-cell .subject-help {
+        margin: 0 0 4px;
+        font-size: 0.68rem;
+        line-height: 1.4;
+        color: var(--danger-text);
+        overflow-wrap: anywhere;
+    }
+
+    .grid-cell .period-subject-alert {
+        margin: 0 0 4px;
+        font-size: 0.68rem;
+        font-weight: 600;
+        line-height: 1.4;
+        color: var(--danger-text);
+    }
+
+    .grid-cell .period-subject-alert .material-symbols-outlined {
+        margin-right: 2px;
+        font-size: 14px;
+        vertical-align: text-bottom;
+    }
+
     /* 教科サジェスト。top は positionSuggestBox が教科欄の下端に合わせて書きこむ。
        ここの 100% は JS が動く前の保険で、実際に見えているときは必ず上書きされている */
     .grid-cell .suggest-box {
@@ -1032,7 +1055,7 @@
         top: 100%;
         left: 0;
         right: 0;
-        background: white;
+        background: var(--surface);
         border: 1px solid var(--border);
         border-radius: 0 0 var(--radius-sm) var(--radius-sm);
         box-shadow: var(--shadow-md);
@@ -1062,7 +1085,7 @@
     .grid-cell.selected {
         outline: 2px solid var(--primary);
         outline-offset: -2px;
-        background: #e8f0fe !important;
+        background: var(--primary-light) !important;
         z-index: 2;
         position: relative;
     }
@@ -1225,6 +1248,26 @@
         z-index: 100;
         pointer-events: none;
         animation: loadingFadeIn 0.25s ease both;
+    }
+
+    /* 週案を読み込めなかったとき（読み直すボタンを押せるように、通常の流れに置く） */
+    .week-load-failed {
+        grid-column: 1 / -1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+        padding: 48px 16px;
+        color: var(--text-sub);
+        text-align: center;
+    }
+
+    .week-load-failed p {
+        margin: 0;
+    }
+
+    .week-load-failed .btn {
+        min-height: 44px;
     }
 
     /* 時数タブは「集計中」と「シミュレーション計算中」の2つのローディング表示が

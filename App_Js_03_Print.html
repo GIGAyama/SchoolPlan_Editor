@@ -494,7 +494,7 @@
         if (STATE.showSun) visIdx.push(6);
 
         var html = '<div class="page page-grow">';
-        html += '<div class="doc-title">週間指導計画簿<div class="doc-week">第' + weekNum + '週</div></div>';
+        html += '<div class="doc-title">週間指導計画簿<div class="doc-week">第' + escHtml(String(weekNum)) + '週</div></div>';
         html += '<table class="grid1 compact-grid">';
 
         // ヘッダー行
@@ -679,7 +679,7 @@
 
         // ====== 1ページ目 ======
         html += '<div class="page page-grow">';
-        html += '<div class="doc-title">週間指導計画簿<div class="doc-week">第' + weekNum + '週</div></div>';
+        html += '<div class="doc-title">週間指導計画簿<div class="doc-week">第' + escHtml(String(weekNum)) + '週</div></div>';
         html += '<table class="grid1">';
 
         // ヘッダー行

@@ -126,6 +126,224 @@ for (const variant of [
     assert.equal(c.STATE.weekData.revision, 'r3');
   });
 
+  test(`編集を押したあとに届いた内容を、「キャンセル」で前の内容へ戻さない（${variant.label}）`, () => {
+    // 手元の控えを先に見せて、あとから届いた最新に差し替える（二段階描画）。そのあいだに
+    // 「編集」を押すと「編集を始めた時の内容」が古いまま残り、「キャンセル」で古い中身に
+    // 戻って、リビジョンだけが新しくなる。次の保存は競合にならず、ほかで直された内容を
+    // 黙って戻していた。
+    const c = bootClient(variant.options);
+    setWeek(c, '2026/08/17', makeDays({ tag: '前の' }), 'r1');
+    c.run('setEditMode(true)');
+    c.run(`p2ApplyWeekData(${JSON.stringify({
+      success: true, mondayDateStr: '2026/08/17', days: makeDays({ tag: '新しい' }), revision: 'r2'
+    })})`);
+    assert.equal(c.run('hasUnsavedChanges()'), false, '何も打っていないのに「変更あり」になっています');
+
+    // 「編集を始めた時の内容」は新しいほうで取り直してある（空だと、セル操作が変更と見なされない）
+    c.run(`handleContextAction('clearDay', 3, 0);`);
+    assert.equal(c.run('hasUnsavedChanges()'), true);
+    c.run('cancelEdit()');
+    assert.match(c.STATE.weekData.days[3].periods[0].subject, /新しい/);
+    assert.match(subjectsOf(c.STATE.weekData.days), /新しい/);
+    assert.doesNotMatch(subjectsOf(c.STATE.weekData.days), /前の/);
+    assert.equal(c.STATE.weekData.revision, 'r2');
+  });
+
+  test(`別の週を読み込んでいるあいだは、編集を始めない（${variant.label}）`, () => {
+    // 読み込み中の STATE.weekData はまだ前の週。編集を始めると前の週のグリッドが開き、
+    // 移動先の週のつもりで打った文字が前の週に入っていた。
+    const c = bootClient(variant.options);
+    setWeek(c, '2026/08/17', makeDays({ tag: 'A' }));
+    c.run('navigateWeek(1); toggleEditMode();');
+    assert.equal(c.STATE.editMode, false);
+    assert.match(c.toasts[c.toasts.length - 1][1], /読み込んでいます/);
+    // ダブルクリック・Enter からも始まらない（「編集モードにしました」とも言わない）
+    c.run('STATE.selectedCell = { day: 0, row: 0 }; startEditAtSelectedCell();');
+    assert.equal(c.STATE.editMode, false);
+    assert.match(c.toasts[c.toasts.length - 1][1], /読み込んでいます/);
+
+    const load = c.inflight.find(call => call.name === 'getWeeklyPlanDataV2');
+    load.handlers.ok({
+      success: true, mondayDateStr: '2026/08/24', days: makeDays({ tag: 'B', firstDay: 24 }), revision: 'r2'
+    });
+    c.run('toggleEditMode();');
+    assert.equal(c.STATE.editMode, true, '届いたあとは編集できること');
+    assert.match(subjectsOf(c.STATE.weekData.days), /B/);
+  });
+
+  test(`移動先を読み込めなかったら、画面に出ていた週へ戻る（${variant.label}）`, () => {
+    const c = bootClient(variant.options);
+    setWeek(c, '2026/08/17', makeDays({ tag: 'A' }));
+    c.run('__headers = []; updateWeekHeader = function (days) { __headers.push(days[0].date); };');
+    for (const fail of [
+      h => h.fail(new Error('つながりません')),
+      h => h.ok({ success: false, error: '読めません' })
+    ]) {
+      c.inflight.length = 0;
+      c.run('navigateWeek(1);');
+      const before = c.renders.length;
+      fail(c.inflight.find(call => call.name === 'getWeeklyPlanDataV2').handlers);
+      assert.equal(c.STATE.mondayStr, '2026/08/17');
+      assert.equal(c.renders.length, before + 1, '「読み込み中...」のまま残っています');
+      assert.equal(c.run('__headers.pop()'), '2026/08/17', '見出しが「読み込み中...」のまま残っています');
+      assert.equal(c.toasts[c.toasts.length - 1][0], 'error');
+      c.run('toggleEditMode(); toggleEditMode();');
+      assert.equal(c.STATE.weekLoading, false);
+    }
+  });
+
+  test(`戻る週が無い・もう古いときは、「読み込み中」で固まらず、読み直すボタンを出す（${variant.label}）`, () => {
+    // 転記や復元のあとは、画面に出ていた内容がもう古い。古い内容へ戻すと「転記できていない」
+    // ように見え、何も出さないと「読み込み中...」のまま止まって、待っても何も起きない。
+    const situations = {
+      起動直後: c => c.run('STATE.mondayStr = "2026/08/17"; doLoadWeeklyPlan();'),
+      転記のあと: c => {
+        setWeek(c, '2026/08/17', makeDays({ tag: '転記前' }));
+        c.run('p2InvalidateWeekCache(); doLoadWeeklyPlan();');
+      },
+      競合の読み直し: c => {
+        setWeek(c, '2026/08/17', makeDays({ tag: '古い' }));
+        c.run('doLoadWeeklyPlan({ force: true });');
+      }
+    };
+    for (const [name, start] of Object.entries(situations)) {
+      const c = bootClient(variant.options);
+      const nodes = {};
+      const getElementById = c.context.document.getElementById;
+      c.context.document.getElementById = id => (nodes[id] = nodes[id] || getElementById(id));
+      start(c);
+      const renders = c.renders.length;
+      c.inflight.pop().handlers.fail(new Error('つながりません'));
+
+      assert.equal(c.renders.length, renders, `${name}: 古い内容を描き直しています`);
+      assert.match(nodes.weekGrid.innerHTML, /onclick="retryLoadWeek\(\)">もう一度読み込む</, name);
+      c.run('toggleEditMode();');
+      assert.equal(c.STATE.editMode, false, name);
+      assert.match(c.toasts[c.toasts.length - 1][1], /もう一度読み込む/, name);
+
+      // ボタンを押して届けば、ふつうに編集できる
+      c.run('retryLoadWeek();');
+      const load = c.inflight.pop();
+      assert.equal(load.args[0], '2026/08/17', name);
+      load.handlers.ok({ success: true, mondayDateStr: '2026/08/17', days: makeDays({ tag: '新' }), revision: 'r2' });
+      c.run('toggleEditMode();');
+      assert.equal(c.STATE.editMode, true, name);
+    }
+  });
+
+  test(`保存の応答を待つあいだに打ち続けても、打った分はすべて保存される（${variant.label}）`, async () => {
+    // 1回だけ保存し直していたころは、2回目の往復のあいだに打った文字が、
+    // 「保存しました」と出たあとに消えていた。
+    for (const start of ['saveWeeklyPlan();', 'autoSaveAndThen(function () { __done = true; });',
+      'saveCurrentWeekOnce("test").then(function (ok) { __done = ok; });']) {
+      const c = bootClient(variant.options);
+      setWeek(c, '2026/08/17', makeDays());
+      c.run(`setEditMode(true);
+        __typed = ''; __done = false;
+        collectCurrentEditData = function () {
+          var days = JSON.parse(JSON.stringify(STATE.weekData.days));
+          days[0].homework = __typed;
+          return days;
+        };`);
+      const text = '音読と計算ドリル';
+      const type = n => c.run(`__typed = ${JSON.stringify(text.slice(0, n))};`);
+
+      type(2);
+      c.run(start);
+      let sent = '';
+      for (const n of [4, 6, 8, 8]) {
+        type(n);                                    // 応答が返る前に打ち足す（最後は打ち足さない）
+        assert.equal(c.STATE.editMode, true, `${start} 「${sent}」までで閉じています`);
+        sent = respondSave(c).args[1][0].homework;
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(sent, text, start);
+      assert.equal(c.STATE.weekData.days[0].homework, text);
+      assert.equal(c.STATE.editMode, false, start);
+      assert.equal(c.inflight.length, 0, `${start} 打ち終わっても保存を送り続けています`);
+    }
+  });
+
+  test(`保存を待つあいだにマスを動かし、そのあと打った誤りも、送る前に止める（${variant.label}）`, () => {
+    const c = bootClient(variant.options);
+    setWeek(c, '2026/08/17', makeDays());
+    c.run('setEditMode(true); STATE.weekData.days[0].event = "避難訓練"; saveWeeklyPlan();');
+    c.run(`handleContextAction('clearDay', 3, 0);`);
+    c.STATE.weekData.days[1].periods[0].subject = '国語 算数';
+    respondSave(c);
+
+    assert.equal(c.inflight.length, 0, '読めない教科をサーバーへ送っています');
+    assert.match(c.toasts[c.toasts.length - 1][1], /国語 算数/);
+    assert.equal(c.run('hasUnsavedChanges()'), true, '残っている変更が「保存済み」と見なされています');
+    c.run('cancelEdit()');
+    assert.equal(c.STATE.weekData.days[0].event, '避難訓練', '保存できた分まで戻しています');
+    assert.notEqual(c.STATE.weekData.days[1].periods[0].subject, '国語 算数');
+  });
+
+  test(`打ち足した分の保存に失敗しても、そのあとのセル操作で「保存済み」にならない（${variant.label}）`, () => {
+    const c = bootClient(variant.options);
+    setWeek(c, '2026/08/17', makeDays());
+    c.run('setEditMode(true); STATE.weekData.days[0].event = "避難訓練"; saveWeeklyPlan();');
+    // 応答を待つあいだに打った分（入力欄にだけある）。その保存し直しが、通信の失敗で終わる
+    c.run(`__typed = JSON.parse(JSON.stringify(STATE.weekData.days)); __typed[1].homework = '音読';
+      __plain = collectCurrentEditData;
+      collectCurrentEditData = function () { return JSON.parse(JSON.stringify(__typed)); };`);
+    respondSave(c);
+    c.inflight.shift().handlers.fail(new Error('つながりません'));
+    c.run('collectCurrentEditData = __plain; STATE.weekData.days = __typed; markWeekDaysMutated();'); // セル操作は、入力欄の内容を days へ取り込む
+
+    assert.equal(c.run('hasUnsavedChanges()'), true, 'まだ保存されていない「音読」が、保存済みと見なされています');
+    c.run('cancelEdit()');
+    assert.equal(c.STATE.weekData.days[1].homework, '');
+    assert.equal(c.STATE.weekData.days[0].event, '避難訓練');
+  });
+
+  test(`週の控えには、まだ保存されていない変更を入れない（${variant.label}）`, () => {
+    const c = bootClient(variant.options);
+    setWeek(c, '2026/08/17', makeDays());
+    c.run('setEditMode(true); STATE.weekData.days[0].event = "避難訓練"; saveWeeklyPlan();');
+    c.run(`handleContextAction('clearDay', 3, 0);`);
+    respondSave(c);
+    c.inflight.shift().handlers.fail(new Error('つながりません'));
+
+    const kept = c.run(`p2GetCachedWeek('2026/08/17')`);
+    assert.equal(kept.days[0].event, '避難訓練');
+    assert.notEqual(kept.days[3].periods[0].subject, '', '保存できていないクリアが、控えに入っています');
+  });
+
+  test(`「この内容で上書き」に失敗したら、次の保存も競合として確かめる（${variant.label}）`, async () => {
+    // 先に新しいリビジョンへ替えてしまうと、「キャンセル」で前の内容に戻したあとの保存が
+    // 競合と見なされず、ほかの端末で直された内容を黙って戻していた。
+    for (const start of ['saveWeeklyPlan();', 'autoSaveAndThen(function () {});']) {
+      const c = bootClient(variant.options);
+      c.context.Swal.fire = () => Promise.resolve({ isDenied: true });
+      setWeek(c, '2026/08/17', makeDays(), 'r1');
+      c.run(`setEditMode(true); STATE.weekData.days[0].homework = '漢字'; ${start}`);
+      const answer = result => { c.inflight.shift().handlers.ok(result); c.clock.advance(); };
+      const conflict = { success: false, conflict: true, current: { days: makeDays({ tag: '別' }), revision: 'r9' } };
+
+      answer(conflict);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(c.inflight[0].args[2], 'r9', '「上書き」は、シートの最新のリビジョンで送る');
+      c.inflight.shift().handlers.fail(new Error('つながりません'));
+      c.clock.advance();
+      c.run('cancelEdit(); setEditMode(true); STATE.weekData.days[1].homework = "音読"; saveWeeklyPlan();');
+      assert.equal(c.inflight.shift().args[2], 'r1', start);
+
+      // 上書きが通れば、そのリビジョンで続けられる
+      c.clock.advance();
+      const d = bootClient(variant.options);
+      d.context.Swal.fire = () => Promise.resolve({ isDenied: true });
+      setWeek(d, '2026/08/17', makeDays(), 'r1');
+      d.run(`setEditMode(true); STATE.weekData.days[0].homework = '漢字'; ${start}`);
+      d.inflight.shift().handlers.ok(conflict);
+      await new Promise(resolve => setImmediate(resolve));
+      respondSave(d, 'r10');
+      assert.equal(d.STATE.weekData.revision, 'r10');
+      assert.equal(d.STATE.editMode, false);
+    }
+  });
+
   test(`サーバ側を書き換えた直後の読み直しは手元の編集より優先される（${variant.label}）`, () => {
     const c = bootClient(variant.options);
     setWeek(c, '2026/08/17', makeDays({ tag: 'A' }));

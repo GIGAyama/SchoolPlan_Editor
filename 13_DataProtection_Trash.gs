@@ -43,15 +43,18 @@ function listTrashFromWeb(limit) {
     const sheet = p3EnsureInternalSheets_(ss).trash;
     if (sheet.getLastRow() < 2) return { success: true, items: [] };
     const max = Math.max(1, Math.min(parseInt(limit, 10) || 100, 300));
-    const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, P3_TRASH_HEADERS_.length).getValues();
-    const items = values.map(row => ({
+    const range = sheet.getRange(2, 1, sheet.getLastRow() - 1, P3_TRASH_HEADERS_.length);
+    const values = range.getValues({ dateColumns: P3_TRASH_DATE_COLUMNS_ });
+    // 「12/25」という名前のタスクなどは、ここのマスでも日付に変わっている。見えている文字で出す
+    const seen = range.getDisplayValues();
+    const items = values.map((row, index) => ({
       id: String(row[0]),
       deletedAt: row[1] instanceof Date ? Utilities.formatDate(row[1], 'JST', 'yyyy/MM/dd HH:mm:ss') : String(row[1]),
       expiresAt: row[2] instanceof Date ? Utilities.formatDate(row[2], 'JST', 'yyyy/MM/dd') : String(row[2]),
       actor: String(row[3] || ''),
       entityType: String(row[4] || ''),
-      entityId: String(row[5] || ''),
-      label: String(row[6] || '')
+      entityId: seen[index][5],
+      label: seen[index][6]
     })).reverse().slice(0, max);
     return { success: true, items };
   } catch (e) {
@@ -77,30 +80,26 @@ function trashTaskFromWebApp(taskId) {
   try {
     ensureDataProtectionReady_();
     validateParams_({ taskId }, { taskId: { type: 'string', required: true, maxLength: 100 } });
-    const ss = getSs_();
-    const sheet = initTaskSheet_(ss);
-    const data = sheet.getDataRange().getValues();
-    for (let i = 1; i < data.length; i++) {
-      if (!isSameTaskId_(data[i][0], taskId)) continue;
-      const row = data[i].slice(0, 8);
-      while (row.length < 8) row.push('');
-      const task = {
-        id: String(row[0]),
-        content: row[1] || '',
-        resource: row[2] || '',
-        dueDate: row[3] instanceof Date ? Utilities.formatDate(row[3], 'JST', 'yyyy-MM-dd') : row[3] || '',
-        source: row[4] || '',
-        status: row[5] || '未着手',
-        priority: row[6] || '中',
-        memo: row[7] || '',
-        originalRow: i + 1
-      };
-      const trashId = p3AppendTrash_('task', task.id, task.content, task);
-      sheet.deleteRow(i + 1);
-      p3RecordAudit_('TRASH', 'task', task.id, 'タスクをごみ箱へ移動', task, { trashId }, trashId);
-      return { success: true, trashId, message: 'タスクをごみ箱へ移動しました。30日以内は復元できます。' };
-    }
-    return { success: false, error: '対象のタスクが見つかりませんでした。' };
+    const sheet = initTaskSheet_(getSs_());
+    const found = findTaskRow_(sheet, taskId);
+    if (!found) return { success: false, error: '対象のタスクが見つかりませんでした。' };
+
+    const texts = found.texts;
+    const task = {
+      id: texts[0],
+      content: texts[1],
+      resource: texts[2],
+      dueDate: texts[3],
+      source: texts[4],
+      status: texts[5] || '未着手',
+      priority: texts[6] || '中',
+      memo: texts[7],
+      originalRow: found.rowNumber
+    };
+    const trashId = p3AppendTrash_('task', task.id, task.content, task);
+    sheet.deleteRow(found.rowNumber);
+    p3RecordAudit_('TRASH', 'task', task.id, 'タスクをごみ箱へ移動', task, { trashId }, trashId);
+    return { success: true, trashId, message: 'タスクをごみ箱へ移動しました。30日以内は復元できます。' };
   } catch (e) {
     logError('trashTaskFromWebApp', e);
     return { success: false, error: e.message };
@@ -128,7 +127,9 @@ function trashUnitMasterRowFromWeb(rowIndex, expected) {
     return p3WithUserLock_(10000, () => {
       const target = umResolveRow_(sheet, index, expected);
       if (target > sheet.getLastRow()) throw new Error('対象行が見つかりません。');
-      const row = sheet.getRange(target, 1, 1, 5).getValues()[0];
+      // 見えているとおりの文字で控える。日付のマスを値のまま控えると、JSON で世界標準時の
+      // 文字になり、復元したときに1日前の「2026-12-24T15:00:00.000Z」が入ってしまう
+      const row = sheet.getRange(target, 1, 1, 5).getDisplayValues()[0];
       const payload = {
         originalRow: target,
         values: row,
@@ -189,7 +190,7 @@ function trashNewsletterDataFromWeb(rowIndex, fileId) {
         throw new Error('保存済み学級通信が見つかりません。');
       }
 
-      const values = sheet.getRange(index, 1, 1, width).getValues()[0];
+      const values = sheet.getRange(index, 1, 1, width).getDisplayValues()[0]; // 日付を値のまま控えない（上と同じ）
       const payload = { originalRow: index, width, values, fileId: wanted };
       const label = String(values[1] || values[0] || '学級通信');
       const trashId = p3AppendTrash_('newsletter', String(fileId || index), label, payload);

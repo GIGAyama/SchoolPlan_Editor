@@ -6,6 +6,14 @@
         view: 'plan',
         mondayStr: null,
         weekData: null,
+        // 別の週を読み込んでいるあいだ true（グリッドは「読み込み中...」）。
+        // このあいだ weekData はまだ前の週のものなので、編集を始めさせない。
+        weekLoading: false,
+        // 週を読み込めず、「もう一度読み込む」を出しているあいだ true
+        weekLoadFailed: false,
+        // サーバ側の週を書きかえたので、手元の weekData がもう古いとき true
+        // （読み直しに失敗しても、古い内容へ戻して見せない）
+        weekDataStale: false,
         masterData: null,
         editMode: false,
         // 編集モードに入った時点の週データ（未保存判定とキャンセル時の復元に使う）。
@@ -874,13 +882,16 @@
             .withFailureHandler(function (e) {
                 if (isNoDbError_(e && e.message)) { handleNoDbError_(); return; }
                 showToast('error', '初期化エラー: ' + e.message);
+                if (!STATE.weekData) p2ReturnToDisplayedWeek();
             })
             .getTodaysMondayStr();
     }
 
     function navigateWeek(delta) {
         if (!STATE.mondayStr) return;
-        var parts = STATE.mondayStr.split('/');
+        // 自動保存を待っているあいだに続けて押されたら、待っている行き先から数える
+        // （STATE.mondayStr は移動が決まるまで動かないので、2回押しても1週しか進まなくなる）。
+        var parts = (pendingWeekMove_ || STATE.mondayStr).split('/');
         var d = new Date(+parts[0], +parts[1] - 1, +parts[2]);
         d.setDate(d.getDate() + delta * 7);
         STATE.mondayStr = formatDateLocal(d);
@@ -909,11 +920,12 @@
 
         google.script.run
             .withSuccessHandler(function (mondayStr) {
+                // 移動が始まれば「読み込み中...」に変わる。自動保存で止まったときのために先に戻しておく
+                document.getElementById('weekLabel').textContent = originalLabel;
                 if (mondayStr) {
                     STATE.mondayStr = mondayStr;
                     loadWeeklyPlan();
                 } else {
-                    document.getElementById('weekLabel').textContent = originalLabel;
                     showToast('error', '指定された週が見つかりませんでした');
                 }
                 document.getElementById('jumpWeekInput').value = '';
@@ -992,7 +1004,7 @@
 
         var html = '<div class="plan-search-results">';
         res.results.forEach(function (r) {
-            html += '<div class="plan-search-item" onclick="jumpToSearchResult(\'' + escAttr(r.date) + '\')">'
+            html += '<div class="plan-search-item" onclick="jumpToSearchResult(' + escJsArg(r.date) + ')">'
                 + '<div class="plan-search-item-head">'
                 + '<span class="plan-search-item-date">' + escHtml(r.date) + '（' + escHtml(r.dayLabel) + '）</span>'
                 + (r.weekNum ? '<span>第' + escHtml(String(r.weekNum)) + '週</span>' : '')
@@ -1032,9 +1044,40 @@
         loadWeeklyPlan();
     }
 
+    // 自動保存が済むのを待っている、移動先の週（月曜日）。navigateWeek と reloadWeeklyPlan が読む。
+    var pendingWeekMove_ = null;
+    // 週を開こうとした回数。待っているあいだに別の週が選ばれたら、先の移動はやめる。
+    var weekMoveSeq_ = 0;
+
+    /**
+     * サーバー側で週が書き換わったあと、表示中の週を読み直します（先に p2InvalidateWeekCache() を呼ぶこと）。
+     * 週の移動を待っているあいだは何もしません。移動先はこのあと新しい内容で読み込まれるので、
+     * ここで読み直しを始めると、待っている移動のほうが取り消されてしまいます。
+     */
+    function reloadWeeklyPlan() {
+        if (!pendingWeekMove_) loadWeeklyPlan();
+    }
+
     function loadWeeklyPlan() {
+        var seq = ++weekMoveSeq_;
         if (STATE.editMode) {
-            autoSaveAndThen(function () { doLoadWeeklyPlan(); });
+            // 移動できると決まるまで、STATE.mondayStr は画面に出ている週に戻しておく。
+            // 先に移動先へ変えたままにすると、教科名の誤りや通信の失敗で移動が止まった
+            // ときに「画面は移動元・STATE.mondayStr は移動先」という食いちがいが残り、
+            // 次の操作がとなりの週に効く（週まとめが、となりの週のまとめを上書きしていた）。
+            var target = STATE.mondayStr;
+            pendingWeekMove_ = target;
+            STATE.mondayStr = displayedWeekMondayStr();
+            autoSaveAndThen(function () {
+                if (seq !== weekMoveSeq_) return;
+                STATE.mondayStr = target;
+                doLoadWeeklyPlan();
+            });
+            // 移動できても、止まっても、保存が片づいたら待っている行き先は忘れる
+            (function forget() {
+                if (isSaveInFlight()) { whenSaveIdle(forget); return; }
+                if (pendingWeekMove_ === target) pendingWeekMove_ = null;
+            })();
             return;
         }
         // 送った保存の応答を待ってから読み込む。待たずに読むと、保存がシートへ入る前の

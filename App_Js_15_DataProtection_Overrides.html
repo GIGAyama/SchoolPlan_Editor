@@ -3,11 +3,14 @@
         // 保存はすべて beginSaveRequest/endSaveRequest で直列化する。
         // 進行中の保存があるうちに別経路の保存を投げると、後着の要求が古いリビジョンを
         // 持ったまま届き、自分の保存が競合として弾かれてしまうため。
-        // retrying: 保存の往復中に打たれた文字を拾うための、1回限りの再保存かどうか
-        window.autoSaveAndThen = function (callback, retrying) {
+        // overwriteRevision は、競合の画面で「この内容で上書き」を選んだときの、シートの最新リビジョン。
+        // 手元（STATE.weekData.revision）へは、保存が通ってから写す。先に写すと、上書きに失敗して
+        // 「キャンセル」したときに「前の内容・新しいリビジョン」になり、次の保存が競合と判定されず、
+        // ほかで直された内容を黙って戻してしまう。
+        window.autoSaveAndThen = function (callback, overwriteRevision) {
             if (isSaveInFlight()) {
                 // 進行中の保存の完了後に再判定する（多くはその保存で解消し、そのまま callback へ）
-                whenSaveIdle(function () { window.autoSaveAndThen(callback, retrying); });
+                whenSaveIdle(function () { window.autoSaveAndThen(callback, overwriteRevision); });
                 return;
             }
             if (!STATE.editMode || !hasUnsavedChanges()) {
@@ -18,7 +21,7 @@
             }
             var days = collectCurrentEditData();
             if (!days) { callback(); return; }
-            var errors = validateDaysSubjects(days);
+            var errors = validateDaysSubjects(days, savedWeekDays());
             if (errors.length) {
                 // ここで callback を呼ばないと画面の切り替えごと起きない。何が起きなかったのかを
                 // 言葉にしておかないと「押したのに何も反応しない」に見える。
@@ -26,7 +29,7 @@
                     + errors[0] + ' 直すか、「キャンセル」で変更を捨ててください。');
                 return;
             }
-            if (!beginSaveRequest()) { whenSaveIdle(function () { window.autoSaveAndThen(callback, retrying); }); return; }
+            if (!beginSaveRequest()) { whenSaveIdle(function () { window.autoSaveAndThen(callback, overwriteRevision); }); return; }
             google.script.run.withSuccessHandler(function (result) {
                 endSaveRequest();
                 if (typeof p2LogTiming === 'function') p2LogTiming('自動保存（週移動前）', result);
@@ -34,9 +37,9 @@
                     adoptSavedWeekDays(result, days, null, null);
                     STATE.weekData.revision = result.revision;
                     // 往復のあいだに打たれた文字は days に入っていない。ここで編集モードを
-                    // 抜けて描き直すとその分が消えるので、もう一度だけ保存してから進む。
-                    if (!retrying && gridDiffersFromSaved(days)) {
-                        window.autoSaveAndThen(callback, true);
+                    // 抜けて描き直すとその分が消えるので、保存し直してから進む。
+                    if (gridDiffersFromSaved(days)) {
+                        window.autoSaveAndThen(callback);
                         return;
                     }
                     exitEditMode();
@@ -46,8 +49,7 @@
                 } else if (result.conflict) {
                     markSaveOutcome('error', '保存の競合');
                     handleSaveConflict(result, days, function (revision) {
-                        STATE.weekData.revision = revision;
-                        window.autoSaveAndThen(callback);
+                        window.autoSaveAndThen(callback, revision);
                     });
                 } else {
                     markSaveOutcome('error', '自動保存できませんでした');
@@ -60,14 +62,14 @@
                 showToast('error', '自動保存エラー: ' + e.message
                     + ' 手動で保存してください。画面の切り替えは中止しました。');
             })
-                .saveWeeklyPlanDataProtected(displayedWeekMondayStr(), days, STATE.weekData.revision, 'auto-save', expectedClassSheetName());
+                .saveWeeklyPlanDataProtected(displayedWeekMondayStr(), days,
+                    overwriteRevision || STATE.weekData.revision, 'auto-save', expectedClassSheetName());
         };
 
-        // retrying: 保存の往復中に打たれた文字・セル操作を拾うための、1回限りの再保存かどうか
-        window.saveWeeklyPlan = function (retrying) {
+        window.saveWeeklyPlan = function (overwriteRevision) {
             var days = collectCurrentEditData();
             if (!days) return;
-            var errors = validateDaysSubjects(days);
+            var errors = validateDaysSubjects(days, savedWeekDays());
             if (errors.length) { showToast('error', '教科名の入力に誤りがあります: ' + errors[0]); return; }
             if (!beginSaveRequest()) { showToast('info', '保存中です。完了までお待ちください。'); return; }
             var btn = document.getElementById('saveBtn');
@@ -86,16 +88,14 @@
                     if (typeof p2UpdateCurrentWeekCache === 'function') p2UpdateCurrentWeekCache();
                     // 往復のあいだに打った文字とセル操作は、送った days に入っていない。
                     // ここで閲覧モードへ戻して描き直すとその分が消えるので、
-                    // もう一度だけ保存してから戻る（自動保存と同じ流儀）。
-                    if (!retrying && gridDiffersFromSaved(days)) { window.saveWeeklyPlan(true); return; }
+                    // 保存し直してから戻る（自動保存と同じ流儀）。
+                    if (gridDiffersFromSaved(days)) { window.saveWeeklyPlan(); return; }
                     cancelEdit();
                     markSaveOutcome('saved');
                     showToast('success', result.message);
                 } else if (result.conflict) {
                     markSaveOutcome('error', '保存の競合');
-                    handleSaveConflict(result, days, function (revision) {
-                        STATE.weekData.revision = revision; window.saveWeeklyPlan();
-                    });
+                    handleSaveConflict(result, days, function (revision) { window.saveWeeklyPlan(revision); });
                 } else {
                     markSaveOutcome('error');
                     showToast('error', '保存失敗: ' + result.error);
@@ -105,7 +105,8 @@
                 btn.disabled = false; btn.innerHTML = '<span class="material-symbols-outlined fs-6">save</span> 保存する';
                 markSaveOutcome('error', '保存できませんでした（通信エラー）');
                 showToast('error', '通信エラー: ' + e.message);
-            }).saveWeeklyPlanDataProtected(displayedWeekMondayStr(), days, STATE.weekData.revision, 'manual-save', expectedClassSheetName());
+            }).saveWeeklyPlanDataProtected(displayedWeekMondayStr(), days,
+                overwriteRevision || STATE.weekData.revision, 'manual-save', expectedClassSheetName());
         };
 
         window.deleteTaskById = async function (taskId) {
@@ -173,8 +174,8 @@
                         p3SetBusy(btn, false);
                         if (!res || !res.success) { showToast('error', (res && (res.error || res.message)) || '失敗'); return; }
                         showToast('success', res.message);
-                        p2InvalidateWeekCache();
-                        doLoadWeeklyPlan(); p3LoadProtectionStatus(false);
+                        p2InvalidateWeekCache(true);
+                        p3LoadProtectionStatus(false);
                     }).catch(function (e) { p3SetBusy(btn, false); _onCommError(e); });
                 });
         };

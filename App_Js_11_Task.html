@@ -122,7 +122,7 @@
                     STATE.taskDataLoaded = true;
                     refreshTaskViews();
                 } else {
-                    if (container) container.innerHTML = '<div style="color:var(--danger-text); padding:20px;">読込エラー: ' + res.error + '</div>';
+                    if (container) container.innerHTML = '<div style="color:var(--danger-text); padding:20px;">読込エラー: ' + escHtml(res.error) + '</div>';
                     showToast('error', 'タスク取得エラー: ' + res.error);
                 }
             })
@@ -153,14 +153,19 @@
     /** ステータス切替ボタンのHTMLを生成（クリックで 未着手→進行中→完了 を循環） */
     function taskStatusBtnHtml(t, small) {
         var s = taskStatusMeta(t.status || '未着手');
-        return `<button class="task-status-btn ${s.cls}${small ? ' sm' : ''}" onclick="cycleTaskStatus('${t.id}')" title="${s.label}（クリックで切替: 未着手→進行中→完了）"><span class="material-symbols-outlined">${s.icon}</span></button>`;
+        return `<button class="task-status-btn ${s.cls}${small ? ' sm' : ''}" onclick="cycleTaskStatus(${escJsArg(t.id)})" title="${s.label}（クリックで切替: 未着手→進行中→完了）"><span class="material-symbols-outlined">${s.icon}</span></button>`;
     }
 
     /** 優先度バッジのHTMLを生成 */
     function taskPriorityBadgeHtml(priority) {
         var p = priority || '中';
         var cls = p === '高' ? 'p-high' : (p === '低' ? 'p-low' : 'p-mid');
-        return `<span class="task-priority-badge ${cls}" title="優先度: ${p}">${p}</span>`;
+        return `<span class="task-priority-badge ${cls}" title="優先度: ${escAttr(p)}">${escHtml(p)}</span>`;
+    }
+
+    /** 期日（yyyy-MM-dd）を画面用の「月/日」にします。その形でない文字は、書いてあるまま返します。 */
+    function taskDueLabel(dueDate) {
+        return String(dueDate).replace(/^\d{4}-/, '').replace('-', '/');
     }
 
     /** タスク関連の全表示（一覧・サイドバー・ナビバッジ）をまとめて再描画 */
@@ -308,13 +313,13 @@
             var isOverdue = !isComp && t.dueDate && (t.dueDate < todayStr);
             var isUrgent = !isComp && t.dueDate && (t.dueDate <= todayStr);
             var dateBadgeClass = isUrgent ? 'task-date-badge urgent' : 'task-date-badge';
-            var dateDisplay = t.dueDate ? t.dueDate.replace(/^\d{4}-/, '').replace('-', '/') : '期日未設定';
+            var dateDisplay = t.dueDate ? taskDueLabel(t.dueDate) : '期日未設定';
             if (isOverdue) dateDisplay += ' 期限切れ';
             var postponeBtn = isOverdue
-                ? `<button class="task-postpone-btn" onclick="postponeTask('${t.id}', 1)" title="期日を明日に先送り"><span class="material-symbols-outlined">event_upcoming</span></button>`
+                ? `<button class="task-postpone-btn" onclick="postponeTask(${escJsArg(t.id)}, 1)" title="期日を明日に先送り"><span class="material-symbols-outlined">event_upcoming</span></button>`
                 : '';
             var memoIcon = t.memo
-                ? `<span class="task-memo-icon" title="${escHtmlAttr(t.memo)}"><i class="bi bi-sticky"></i></span>`
+                ? `<span class="task-memo-icon" title="${escAttr(t.memo)}"><i class="bi bi-sticky"></i></span>`
                 : '';
 
             if (STATE.taskViewMode === 'list') {
@@ -326,10 +331,10 @@
                         <span class="task-list-title">${escHtml(t.content)}</span>
                         ${memoIcon}
                         ${t.resource ? `<span class="task-list-resource"><i class="bi bi-box-seam"></i> ${escHtml(t.resource)}</span>` : ''}
-                        <span class="${dateBadgeClass}"><i class="bi bi-calendar-event"></i> ${dateDisplay}</span>
+                        <span class="${dateBadgeClass}"><i class="bi bi-calendar-event"></i> ${escHtml(dateDisplay)}</span>
                         ${postponeBtn}
-                        <button class="task-edit-btn" onclick="showEditTaskInput('${t.id}')" title="編集"><i class="bi bi-pencil"></i></button>
-                        <button class="task-del-btn" onclick="deleteTaskById('${t.id}')" title="削除"><i class="bi bi-trash3"></i></button>
+                        <button class="task-edit-btn" onclick="showEditTaskInput(${escJsArg(t.id)})" title="編集"><i class="bi bi-pencil"></i></button>
+                        <button class="task-del-btn" onclick="deleteTaskById(${escJsArg(t.id)})" title="削除"><i class="bi bi-trash3"></i></button>
                     </div>
                 `;
             } else {
@@ -346,13 +351,13 @@
                                 ${t.memo ? `<div class="task-meta-item"><i class="bi bi-sticky task-meta-icon"></i> ${escHtml(t.memo)}</div>` : ''}
                                 ${t.source ? `<div class="task-meta-item"><i class="bi bi-journal-text task-meta-icon"></i> ${escHtml(t.source)}</div>` : ''}
                                 <div class="task-meta-item mt-1">
-                                    <span class="${dateBadgeClass}"><i class="bi bi-calendar-event"></i> ${dateDisplay}</span>
+                                    <span class="${dateBadgeClass}"><i class="bi bi-calendar-event"></i> ${escHtml(dateDisplay)}</span>
                                 </div>
                             </div>
                             <div class="task-actions">
                                 ${postponeBtn}
-                                <button class="task-edit-btn" onclick="showEditTaskInput('${t.id}')" title="編集"><i class="bi bi-pencil"></i></button>
-                                <button class="task-del-btn" onclick="deleteTaskById('${t.id}')" title="削除"><i class="bi bi-trash3"></i></button>
+                                <button class="task-edit-btn" onclick="showEditTaskInput(${escJsArg(t.id)})" title="編集"><i class="bi bi-pencil"></i></button>
+                                <button class="task-del-btn" onclick="deleteTaskById(${escJsArg(t.id)})" title="削除"><i class="bi bi-trash3"></i></button>
                             </div>
                         </div>
                     </div>
@@ -414,13 +419,13 @@
             var isOverdue = !isComp && t.dueDate && t.dueDate < todayStr;
             var cardClass = (isComp ? ' completed' : '') + (isOverdue ? ' overdue' : '');
             var prioClass = t.priority === '高' ? ' prio-high' : (t.priority === '低' ? ' prio-low' : ' prio-mid');
-            var dateDisplay = t.dueDate ? t.dueDate.replace(/^\d{4}-/, '').replace('-', '/') : '未設定';
+            var dateDisplay = t.dueDate ? taskDueLabel(t.dueDate) : '未設定';
             var statusLabel = t.status === '進行中' ? ' <span class="st-inprogress-label">進行中</span>' : '';
             var overdueLabel = isOverdue ? ' <span class="st-overdue-label">期限切れ</span>' : '';
 
             return `
                 <div class="sidebar-task-card${cardClass}${prioClass}" draggable="true"
-                    data-task-id="${escHtmlAttr(t.id)}"
+                    data-task-id="${escAttr(t.id)}"
                     title="週案のセルへドラッグすると、そのセルに書き込めます">
                     <div class="st-checkbox-wrapper">
                         ${taskStatusBtnHtml(t, true)}
@@ -428,11 +433,11 @@
                     <div class="st-content">
                         <div class="st-title">${escHtml(t.content)}</div>
                         <div class="st-meta">
-                            期日: ${dateDisplay}${overdueLabel}${statusLabel}
+                            期日: ${escHtml(dateDisplay)}${overdueLabel}${statusLabel}
                         </div>
                     </div>
                     <button type="button" class="st-insert-btn"
-                        onclick="insertTaskIntoSelectedCell('${escHtmlAttr(t.id)}')"
+                        onclick="insertTaskIntoSelectedCell(${escJsArg(t.id)})"
                         title="選んでいる週案のセルへ書き込む" aria-label="選んでいる週案のセルへ書き込む">
                         <span class="material-symbols-outlined">note_add</span>
                     </button>
@@ -646,12 +651,12 @@
         const { value: formValues } = await Swal.fire({
             title: 'タスク編集',
             html: `
-                <input id="swal-edit1" class="swal2-input" placeholder="タスク内容 (必須)" style="width:80%" value="${escHtmlAttr(task.content)}">
-                <input id="swal-edit2" class="swal2-input" placeholder="準備物・リソース" style="width:80%" value="${escHtmlAttr(task.resource || '')}">
+                <input id="swal-edit1" class="swal2-input" placeholder="タスク内容 (必須)" style="width:80%" value="${escAttr(task.content)}">
+                <input id="swal-edit2" class="swal2-input" placeholder="準備物・リソース" style="width:80%" value="${escAttr(task.resource || '')}">
                 <div style="text-align:left;width:80%;margin:10px auto; display:flex; gap:12px;">
                     <div style="flex:1;">
                         <label style="font-size:0.8rem;color:var(--text-sub);">期日:</label>
-                        <input id="swal-edit3" type="date" class="form-control" style="font-family:inherit;" value="${task.dueDate || ''}">
+                        <input id="swal-edit3" type="date" class="form-control" style="font-family:inherit;" value="${escAttr(task.dueDate || '')}">
                     </div>
                     <div>
                         <label style="font-size:0.8rem;color:var(--text-sub);">優先度:</label>
@@ -704,11 +709,6 @@
                 })
                 .updateTaskFromWebApp(taskId, formValues);
         }
-    }
-
-    /** HTML属性値用エスケープ */
-    function escHtmlAttr(str) {
-        return String(str).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
     // ===== AI抽出とプレビュー操作 =====

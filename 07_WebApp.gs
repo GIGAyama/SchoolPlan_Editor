@@ -542,8 +542,11 @@ function formatRational_(num, den) {
 function validateSubjectCellValue_(cellValue) {
   const parsed = parseSubjectCell_(cellValue);
   const entries = parsed.entries;
+  // 「国語１／３　行事２／３」は、見た目では分数が付いている。全角だと言わないと直せない
+  const halfWidth = /[０-９／．]/.test(String(cellValue))
+    ? '数字と「/」は半角で入力してください（例: 国語1/3 行事2/3）。' : '';
   if (parsed.unparsedText) {
-    return { valid: false, message: '解釈できない文字「' + parsed.unparsedText + '」が含まれています。「国語」または「国語1/3行事2/3」の形式で入力してください。' };
+    return { valid: false, message: halfWidth || '解釈できない文字「' + parsed.unparsedText + '」が含まれています。「国語」または「国語1/3行事2/3」の形式で入力してください。' };
   }
   if (entries.length === 0) return { valid: true };
   // 単一教科名のみ（分数なし）は1時間として有効
@@ -552,7 +555,7 @@ function validateSubjectCellValue_(cellValue) {
   // ここからは「教科名+分数」形式: 全教科に分数が必要
   const noFraction = entries.filter(e => !e.explicit).map(e => e.subject);
   if (noFraction.length > 0) {
-    return { valid: false, message: '「' + noFraction.join('」「') + '」に分数がありません。複数教科を入力する場合は各教科に分数を付けてください（例: 国語1/3行事2/3）。' };
+    return { valid: false, message: halfWidth || '「' + noFraction.join('」「') + '」に分数がありません。複数教科を入力する場合は各教科に分数を付けてください（例: 国語1/3行事2/3）。' };
   }
   if (entries.some(e => e.den === 0)) {
     return { valid: false, message: '分母が0の分数は入力できません。' };
@@ -571,16 +574,32 @@ function validateSubjectCellValue_(cellValue) {
 
 /**
  * 週案データ（days配列）の全教科セルを検証し、エラーメッセージの配列を返します。
+ *
+ * currentDays（同じ週の、いまシートに入っている内容）を渡すと、そこに**もう書いてある**
+ * 文字は、読めない書きかたでも誤りとして返しません。教科の欄は、先生やAIが
+ * スプレッドシートへ直接書くこともある。そこに「道徳/学級活動」のような書きかたが
+ * 1つあるだけで、直すまでその週のどの日も保存できなくなっていた。
+ * 読めないマスは画面に印を出して知らせ、ほかの欄の保存は止めない。
+ * 週の中でコマを入れかえても止まらないよう、どのマスにあった文字かは問わない。
+ * クライアント側の validateDaysSubjects（App_Js_02_Plan.html）と対で直すこと。
  * @param {Array} days saveWeeklyPlanData に渡される週データ
+ * @param {Array} [currentDays] 同じ週の、いまシートに入っている内容
  * @returns {string[]} エラーメッセージ（問題なければ空配列）
  */
-function validateDaysSubjects_(days) {
+function validateDaysSubjects_(days, currentDays) {
+  const onSheet = new Set();
+  (currentDays || []).forEach(day => {
+    ((day && day.periods) || []).forEach(p => {
+      if (p && p.subject) onSheet.add(String(p.subject));
+    });
+  });
+
   const errors = [];
   for (const day of days) {
     if (!day || !Array.isArray(day.periods)) continue;
     day.periods.forEach((p, idx) => {
       const value = p && p.subject;
-      if (!value) return;
+      if (!value || onSheet.has(String(value))) return;
       const check = validateSubjectCellValue_(value);
       if (!check.valid) {
         errors.push((day.date || '') + ' ' + (idx + 1) + '校時「' + value + '」: ' + check.message);
@@ -976,7 +995,7 @@ function getNewsletterSaveList() {
         return {
           rowIndex: i + 2,
           title: String(row[1] || '無題'),
-          mondayStr: String(row[4] || ''),
+          mondayStr: cellText_(row[4]),
           savedAt: row[2] ? Utilities.formatDate(new Date(row[2]), 'JST', 'yyyy/MM/dd HH:mm') : '',
           fileId: String(row[3] || '')
         };
@@ -985,7 +1004,7 @@ function getNewsletterSaveList() {
         return {
           rowIndex: i + 2,
           title: String(row[0] || '無題'),
-          mondayStr: String(row[1] || ''),
+          mondayStr: cellText_(row[1]),
           savedAt: row[2] ? Utilities.formatDate(new Date(row[2]), 'JST', 'yyyy/MM/dd HH:mm') : '',
           fileId: String(row[3] || '')
         };
@@ -2044,7 +2063,7 @@ const TRIGGER_LABELS_ = {
   },
   postScheduleToClassroom: {
     label: 'Classroom への予定の自動投稿',
-    detail: '毎日1回、翌日の予定（時間割・宿題・持ち物）を連携中のクラスへ投稿します。'
+    detail: '毎日1回、次の登校日の時間割・持ち物と、投稿した日の宿題を、連携中のクラスへ投稿します。'
       + 'AI が書いた文章は含みません。'
   },
   createUnitMasterFromPdfs: {

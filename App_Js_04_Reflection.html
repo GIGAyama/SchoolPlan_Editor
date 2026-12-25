@@ -209,10 +209,15 @@
         runReflectionInterview(ctx, opts);
     }
 
+    /** 「12/25（金）の振り返り」。ダイアログの題は HTML として読まれる。 */
+    function reflectionTitleHtml(ctx) {
+        return escHtml(ctx.date.slice(5) + '（' + (ctx.dayLabel || '') + '）の振り返り');
+    }
+
     /** 既存の振り返りを直接編集するビュー。 */
     async function openReflectionEditor(ctx, opts) {
         var res = await Swal.fire({
-            title: ctx.date.slice(5) + '（' + (ctx.dayLabel || '') + '）の振り返り',
+            title: reflectionTitleHtml(ctx),
             html: buildReflectionPlanHtml(ctx)
                 + '<textarea id="reflPreview" class="swal2-textarea" style="width:100%;margin:8px 0 0;min-height:200px;font-size:0.85rem;line-height:1.5;">'
                 + escHtml(ctx.reflection) + '</textarea>'
@@ -258,7 +263,7 @@
                 html += speechMicHtml('reflAnswer');
 
                 var res = await Swal.fire({
-                    title: ctx.date.slice(5) + '（' + (ctx.dayLabel || '') + '）の振り返り',
+                    title: reflectionTitleHtml(ctx),
                     html: html,
                     width: 560,
                     progressSteps: ['1', '2', '3', '4'],
@@ -336,6 +341,7 @@
      * 振り返りを保存し、週の全授業日が完了した場合は自動生成された週まとめを表示します。
      */
     function saveReflectionAndFollowUp(dateStr, text, status) {
+        var sheetName = expectedClassSheetName();
         showToast('info', '振り返りを保存しています...');
         google.script.run
             .withSuccessHandler(function (res) {
@@ -346,7 +352,9 @@
 
                 if (!res.weekComplete) return;
                 if (res.summaryGenerated) {
-                    if (STATE.weekData && res.mondayStr === STATE.mondayStr) STATE.weekData.weekSummary = res.summary;
+                    // 保存はもう済んでいる。学級を切り替えたあとなら、いまの学級へ保存しないよう開かない
+                    if (sheetName !== expectedClassSheetName()) return;
+                    applyWeekSummaryLocally_(res.mondayStr, res.summary, sheetName);
                     showWeeklySummaryModal(res.mondayStr, res.summary, true);
                 } else if (res.summaryError) {
                     Swal.fire({
@@ -459,7 +467,9 @@
                 var sbtn = c.querySelector('#reflHubSummaryBtn');
                 if (sbtn) sbtn.addEventListener('click', function () {
                     Swal.close();
-                    var mondayStr = STATE.mondayStr;
+                    // 中身（STATE.weekData）と同じ週を送る。STATE.mondayStr は
+                    // 「これから開く週」なので、読み込み中や失敗のあとは中身と食いちがう。
+                    var mondayStr = displayedWeekMondayStr();
                     var wsNow = (STATE.weekData && STATE.weekData.weekSummary) ? STATE.weekData.weekSummary : '';
                     if (wsNow) showWeeklySummaryModal(mondayStr, wsNow, false);
                     else regenerateWeeklySummary(mondayStr, false);
@@ -468,8 +478,21 @@
         });
     }
 
+    /**
+     * 手元の週データにも週まとめを写します（表示中の週と、行き来のために控えてある週）。
+     * 控えを古いままにすると、その週へ戻ったときに書き直す前の文が出て、保存すると元に戻ってしまう。
+     * @param {string} sheetName 頼んだときの学級（expectedClassSheetName()）。切り替わっていたら写さない
+     */
+    function applyWeekSummaryLocally_(mondayStr, summary, sheetName) {
+        if (sheetName !== expectedClassSheetName()) return;
+        var kept = STATE.performance.weekCache[p2WeekCacheKey(mondayStr)];
+        if (kept) kept.data.weekSummary = summary;
+        if (STATE.weekData && displayedWeekMondayStr() === mondayStr) STATE.weekData.weekSummary = summary;
+    }
+
     /** 週まとめの表示・編集モーダル。 */
     async function showWeeklySummaryModal(mondayStr, summary, generatedNow) {
+        var sheetName = expectedClassSheetName();
         var res = await Swal.fire({
             icon: generatedNow ? 'success' : undefined,
             title: generatedNow ? '週の報告が完成しました' : '週のまとめ（報告）',
@@ -492,13 +515,13 @@
                 .withSuccessHandler(function (r) {
                     if (r.success) {
                         showToast('success', '週まとめを保存しました');
-                        if (STATE.weekData && mondayStr === STATE.mondayStr) STATE.weekData.weekSummary = res.value;
+                        applyWeekSummaryLocally_(mondayStr, res.value, sheetName);
                     } else {
                         showToast('error', '保存失敗: ' + r.error);
                     }
                 })
                 .withFailureHandler(function (e) { showToast('error', '通信エラー: ' + e.message); })
-                .saveWeeklySummary(mondayStr, res.value);
+                .saveWeeklySummary(mondayStr, res.value, sheetName);
         } else if (res.isDenied) {
             regenerateWeeklySummary(mondayStr, true);
         }
@@ -506,11 +529,17 @@
 
     /** 週まとめのAI生成（再生成）。振り返りが未完了の場合は確認のうえ force で生成します。 */
     function regenerateWeeklySummary(mondayStr, force) {
+        var sheetName = expectedClassSheetName();
         showToast('info', 'AIが週まとめを作成しています...');
         google.script.run
             .withSuccessHandler(function (res) {
+                if (sheetName !== expectedClassSheetName()) {
+                    // ここで開くと、前の学級のまとめを、いまの学級へ保存してしまう
+                    showToast('info', '学級を切り替えたため、作成した週まとめは開きませんでした。元の学級で、もう一度作成してください。');
+                    return;
+                }
                 if (res.success) {
-                    if (STATE.weekData && mondayStr === STATE.mondayStr) STATE.weekData.weekSummary = res.summary;
+                    applyWeekSummaryLocally_(mondayStr, res.summary, sheetName);
                     showWeeklySummaryModal(mondayStr, res.summary, true);
                 } else if (res.incomplete) {
                     Swal.fire({

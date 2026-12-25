@@ -77,6 +77,7 @@ function load(options = {}) {
   // 観測用
   const announcements = [];
   const aiCalls = [];
+  const hiraganaCalls = [];
 
   const globals = {
     Date: FakeDate,
@@ -109,7 +110,8 @@ function load(options = {}) {
     tSetProp_: (key, value) => { props[key] = value; },
     SCRIPT_PROP_GRADE: 'sp_grade',
     // 1年生向けのひらがな化。作用範囲を測れるよう、先頭に印を付けて返す。
-    convertTextToHiragana_: (text) => 'HIRA:' + text,
+    // 本物は Gemini へ文章を送る（08_Gemini.gs）ので、呼ばれたことも記録する。
+    convertTextToHiragana_: (text) => { hiraganaCalls.push(text); return 'HIRA:' + text; },
     // AI下書き生成。呼ばれたら記録する（自動投稿では 0 回であるべき）。
     generateTodaySituationDraft_: (...args) => {
       aiCalls.push(args);
@@ -128,10 +130,11 @@ function load(options = {}) {
     ${SOURCE}
     return { postScheduleToClassroom, postScheduleToClassroomFromWeb, postScheduleToClassroom_core_,
              proposeTodaySituationFromWeb,
-             findTodayRowWithPeriod1_, buildLessonContext_, listifyCellText_ };
+             findTodayRowWithPeriod1_, buildLessonContext_, listifyCellText_,
+             CLASSROOM_SUBJECT_HIRAGANA_, subjectNamesToHiragana_ };
   `);
   const api = factory(...names.map(name => globals[name]));
-  return { api, announcements, aiCalls, props, FakeDate };
+  return { api, announcements, aiCalls, hiraganaCalls, props, FakeDate };
 }
 
 /** 「本日=6/17(水)が登校日、翌日=6/18(木)にも予定あり」という標準のDBを作る。 */
@@ -230,6 +233,107 @@ test('1年生のひらがな化は予定だけに効き、「今日の様子」�
   assert.ok(situationIndex > text.indexOf('あしたのよてい'),
     'ひらがな化の対象範囲に「今日の様子」が入っています');
   assert.match(text, /【今日の様子】\n漢字のままの文章/);
+});
+
+test('1年生の自動投稿は、AI（Gemini）へ何も送らず、教科名と見出しをひらがなにする', () => {
+  // 以前は自動投稿でも毎日 Gemini へ予定の文を送っていた。プライバシーポリシーの
+  // 「いずれもボタンを押さなければ動きません」に反するので、呼び出し 0 回を固定する。
+  const seed = load();
+  const rows = standardRows(seed.FakeDate);
+  rows[2][COLS.EVENT - 1] = '避難訓練';
+  rows[2][COLS.MORNING - 1] = '算数';
+  rows[2][COLS.PERIOD2 - 1] = '国語1/3 行事2/3';
+  rows[2][COLS.PERIOD3 - 1] = '図工';
+  rows[2][COLS.PERIOD4 - 1] = 'わくわくタイム';
+  rows[2][COLS.UNIT4 - 1] = '生活 図工'; // 教科名と同じ言葉でも、単元名は入力したとおりに出す
+
+  for (const run of [api => api.postScheduleToClassroom_core_(), api => api.postScheduleToClassroom()]) {
+    const { api, announcements, hiraganaCalls, aiCalls } = load({
+      rows, props: { sp_grade: '1', sp_geminiApiKey: 'test-key' }
+    });
+    run(api);
+
+    assert.equal(hiraganaCalls.length, 0, '自動投稿から Gemini のひらがな化が呼ばれています');
+    assert.equal(aiCalls.length, 0);
+    assert.equal(announcements.length, 1);
+    assert.equal(announcements[0].announcement.text, [
+      'あしたのよてい📅（2026/06/18（もく））', '',
+      'ぎょうじ：避難訓練',
+      'あさがくしゅう：さんすう',
+      '１じかんめ：たいいく「水泳運動」',
+      '２じかんめ：こくご1/3 ぎょうじ2/3',
+      '３じかんめ：ずこう',
+      '４じかんめ：わくわくタイム「生活 図工」', '',
+      'きょうのかだい🏚️', '・音読', '・漢字ドリル14', '',
+      'もちもの✏️', '・水泳セット', '・ぼうし'
+    ].join('\n'));
+  }
+});
+
+test('1年生の自動投稿は、どの曜日の見出しもひらがなになる', () => {
+  // 2026/06/15 は月曜。きょうを1日ずつずらし、あした（火〜月）の見出しを見る
+  const expected = ['か', 'すい', 'もく', 'きん', 'ど', 'にち', 'げつ'];
+  expected.forEach((label, i) => {
+    const now = `2026-06-${15 + i}T01:00:00Z`;
+    const { FakeDate } = load({ now });
+    const rows = [row({ DATE: 'ヘッダ' }),
+      row({ DATE: new FakeDate(`2026-06-${15 + i}T00:00:00+09:00`), PERIOD1: '国語' }),
+      row({ DATE: new FakeDate(`2026-06-${16 + i}T00:00:00+09:00`), PERIOD1: '算数' })];
+    const { api, announcements } = load({ now, rows, props: { sp_grade: '1' } });
+    api.postScheduleToClassroom_core_();
+    assert.match(announcements[0].announcement.text, new RegExp(`^あしたのよてい📅（2026/06/${16 + i}（${label}））`));
+  });
+});
+
+test('教科名のひらがなは、区切りやかっこをはさんでも効き、ほかの言葉は変えない', () => {
+  const { subjectNamesToHiragana_ } = load().api;
+  for (const [typed, expected] of [
+    ['国語、算数', 'こくご、さんすう'],
+    ['国語・算数', 'こくご・さんすう'],
+    ['音楽（専科）', 'おんがく（専科）'],
+    ['国語→算数', 'こくご→さんすう'],
+    ['国語１／３　行事２／３', 'こくご１／３　ぎょうじ２／３'],
+    ['国語0.5 図工0.5', 'こくご0.5 ずこう0.5'],
+    ['国語プリント', '国語プリント'],
+    ['学年体育', '学年体育'],
+    ['constructor', 'constructor'],
+    ['', '']
+  ]) assert.equal(subjectNamesToHiragana_(typed), expected);
+});
+
+test('1年生でも、ボタンからの投稿は残りの漢字のひらがな化を1回だけ頼む', () => {
+  const seed = load();
+  const { api, announcements, hiraganaCalls } = load({
+    rows: standardRows(seed.FakeDate), props: { sp_grade: '1' }
+  });
+  api.postScheduleToClassroomFromWeb();
+  assert.equal(hiraganaCalls.length, 1);
+  assert.match(hiraganaCalls[0], /１じかんめ：たいいく「水泳運動」/);
+  assert.match(announcements[0].announcement.text, /^HIRA:/);
+});
+
+test('2年生以上の投稿は、自動でもボタンからでもひらがなにしない', () => {
+  const seed = load();
+  for (const grade of ['2', '6', undefined]) {
+    for (const options of [undefined, { manual: true }]) {
+      const { api, announcements, hiraganaCalls } = load({
+        rows: standardRows(seed.FakeDate), props: grade ? { sp_grade: grade } : {}
+      });
+      api.postScheduleToClassroom_core_(options);
+      assert.equal(hiraganaCalls.length, 0);
+      assert.match(announcements[0].announcement.text, /（2026\/06\/18（木））[\s\S]*１時間目：体育「水泳運動」/);
+    }
+  }
+});
+
+test('教科名の読みは、学級通信の表と同じ', () => {
+  // 画面とサーバーの2か所に同じ表がある。片方だけ足すと、通信と投稿で表記がずれる
+  const newsletter = fs.readFileSync('App_Js_06_Newsletter.html', 'utf8');
+  const start = newsletter.indexOf('var SUBJECT_HIRAGANA_MAP = {');
+  assert.notEqual(start, -1);
+  const source = newsletter.slice(start, newsletter.indexOf('\n    };', start) + 7);
+  const onScreen = new Function(`${source}\nreturn SUBJECT_HIRAGANA_MAP;`)();
+  assert.deepEqual(load().api.CLASSROOM_SUBJECT_HIRAGANA_, onScreen);
 });
 
 // ---------------------------------------------------------------- 既存の分岐が壊れていないこと

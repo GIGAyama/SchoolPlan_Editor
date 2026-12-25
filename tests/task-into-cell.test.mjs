@@ -166,7 +166,7 @@ test('タスクカードは、つかんで週案セルへ運べる', () => {
   assert.match(task, /document\.addEventListener\('dragstart'/);
   assert.match(task, /STATE\.dragTaskId = card\.getAttribute\('data-task-id'\)/);
   // タッチ端末にはドラッグが無いので、選択中のセルへ入れるボタンも要る
-  assert.match(task, /insertTaskIntoSelectedCell\('\$\{escHtmlAttr\(t\.id\)\}'\)/);
+  assert.match(task, /onclick="insertTaskIntoSelectedCell\(\$\{escJsArg\(t\.id\)\}\)"/);
   // アイコンは焼き込んだサブセットに入っているものだけ使う（無いと英単語がそのまま出る）
   assert.match(task, /class="material-symbols-outlined">note_add</);
   // 運び終わり（ドロップしなかったときも含む）に必ず持ち越しを消す

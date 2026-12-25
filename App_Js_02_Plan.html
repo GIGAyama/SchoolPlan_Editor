@@ -229,6 +229,13 @@
         if (p.subject) {
             html += '<div class="period-subject">' + escHtml(p.subject)
                 + (free ? '<span class="period-free-badge">空き</span>' : '') + '</div>';
+            // スプレッドシートへ直接書かれた教科には、アプリが読めない書きかたもある。
+            // 保存は止めないかわりに、ここで知らせる（そのままだと時数に正しく入らない）。
+            var subjectCheck = validateSubjectCellValue(p.subject);
+            if (!subjectCheck.valid) {
+                html += '<div class="period-subject-alert" title="' + escAttr(subjectCheck.message) + '">'
+                    + '<span class="material-symbols-outlined" aria-hidden="true">error</span>教科の書きかたを確認</div>';
+            }
         }
         if (p.unit) html += '<div class="period-unit">' + linkify(escHtml(p.unit)) + '</div>';
         if (p.content) {
@@ -247,16 +254,27 @@
         return html;
     }
 
+    /**
+     * 1行の入力欄に出す文字にします。改行は空白1つにします。
+     * そのまま入れるとブラウザが改行をだまって捨て、「国語⏎算数」が「国語算数」に見えてしまう。
+     */
+    function singleLineText_(value) {
+        return (value === null || value === undefined) ? '' : String(value).replace(/[\r\n]+/g, ' ');
+    }
+
     function renderPeriodEdit(pIdx, dayIdx, p) {
-        return '<input type="text" class="period-subject-input" placeholder="教科" value="' + escAttr(p.subject) + '" '
+        return '<input type="text" class="period-subject-input" placeholder="教科" value="' + escAttr(singleLineText_(p.subject)) + '" '
             + 'data-field="subject" data-day="' + dayIdx + '" data-period="' + pIdx + '" '
+            + 'aria-describedby="subject-help-' + dayIdx + '-' + pIdx + '" '
             + 'oninput="onSubjectInput(this)" onfocus="showSuggest(this)" onblur="hideSuggest(this)">'
-            + '<input type="text" placeholder="単元名" value="' + escAttr(p.unit) + '" '
+            + '<div class="subject-help" id="subject-help-' + dayIdx + '-' + pIdx + '" hidden></div>'
+            + '<input type="text" placeholder="単元名" value="' + escAttr(singleLineText_(p.unit)) + '" '
             + 'data-field="unit" data-day="' + dayIdx + '" data-period="' + pIdx + '">'
             + '<textarea rows="2" placeholder="学習内容" style="font-size:0.72rem;min-height:36px;height:auto;" '
             + 'data-field="content" data-day="' + dayIdx + '" data-period="' + pIdx + '" '
             + 'id="content-' + dayIdx + '-' + pIdx + '" '
-            + 'oninput="autoResizeTextarea(this)">' + escHtml(p.content) + '</textarea>'
+            // <textarea> の直後の改行は1つだけ捨てられる決まりなので、捨てられる分を先に足しておく
+            + 'oninput="autoResizeTextarea(this)">\n' + escHtml(p.content) + '</textarea>'
             + '<div class="suggest-box" id="suggest-' + dayIdx + '-' + pIdx + '" style="display:none;"></div>';
     }
 
@@ -305,14 +323,17 @@
     function validateSubjectCellValue(value) {
         var parsed = parseSubjectCellEntries(value);
         var entries = parsed.entries;
+        // 「国語１／３　行事２／３」は、見た目では分数が付いている。全角だと言わないと直せない
+        var halfWidth = /[０-９／．]/.test(String(value))
+            ? '数字と「/」は半角で入力してください（例: 国語1/3 行事2/3）。' : '';
         if (parsed.unparsedText) {
-            return { valid: false, message: '解釈できない文字「' + parsed.unparsedText + '」が含まれています。「国語」または「国語1/3行事2/3」の形式で入力してください。' };
+            return { valid: false, message: halfWidth || '解釈できない文字「' + parsed.unparsedText + '」が含まれています。「国語」または「国語1/3行事2/3」の形式で入力してください。' };
         }
         if (entries.length === 0) return { valid: true };
         if (entries.length === 1 && !entries[0].explicit) return { valid: true };
         var noFraction = entries.filter(function (en) { return !en.explicit; }).map(function (en) { return en.subject; });
         if (noFraction.length > 0) {
-            return { valid: false, message: '「' + noFraction.join('」「') + '」に分数がありません。複数教科を入力する場合は各教科に分数を付けてください（例: 国語1/3行事2/3）。' };
+            return { valid: false, message: halfWidth || '「' + noFraction.join('」「') + '」に分数がありません。複数教科を入力する場合は各教科に分数を付けてください（例: 国語1/3行事2/3）。' };
         }
         for (var i = 0; i < entries.length; i++) {
             if (entries[i].den === 0) return { valid: false, message: '分母が0の分数は入力できません。' };
@@ -332,27 +353,57 @@
         return { valid: true };
     }
 
-    /** 入力欄の検証状態（赤枠+ツールチップ）を更新します。 */
-    function updateSubjectInputValidity(input) {
+    /**
+     * 入力欄の検証状態（赤枠・ツールチップ・週案では理由の文）を更新します。
+     * @param {boolean} [typing] 打っている途中なら true
+     */
+    function updateSubjectInputValidity(input, typing) {
         var check = validateSubjectCellValue(input.value);
         if (check.valid) {
             input.classList.remove('subject-input-invalid');
             input.removeAttribute('title');
+            input.removeAttribute('aria-invalid');
         } else {
             input.classList.add('subject-input-invalid');
             input.title = check.message;
+            input.setAttribute('aria-invalid', 'true');
+        }
+
+        // 理由は、マスの中にも文で出す（title はタッチ端末では読めない）。
+        // 打っている途中に出し入れすると行の高さが動いて打ちにくいので、
+        // 新しく出すのは欄を離れたとき。すでに出ている文は、打つたびに合わせる。
+        var helpId = input.getAttribute('aria-describedby');
+        var help = helpId ? document.getElementById(helpId) : null;
+        if (help) {
+            if (check.valid) {
+                help.hidden = true;
+                help.textContent = '';
+            } else if (!typing || !help.hidden) {
+                help.textContent = check.message;
+                help.hidden = false;
+            }
         }
         return check;
     }
 
-    /** 週データ全体の教科セルを検証し、エラーメッセージ配列を返します。 */
-    function validateDaysSubjects(days) {
+    /**
+     * 週データ全体の教科セルを検証し、エラーメッセージ配列を返します。
+     * currentDays（読み込んだ・保存した時の同じ週）にもう書いてある文字は、誤りとして返しません。
+     * サーバー側 validateDaysSubjects_（07_WebApp.gs）と対で直すこと。理由もそちらに書いてある。
+     */
+    function validateDaysSubjects(days, currentDays) {
+        var onSheet = {};
+        (currentDays || []).forEach(function (day) {
+            ((day && day.periods) || []).forEach(function (p) {
+                if (p && p.subject) onSheet['=' + p.subject] = true;
+            });
+        });
         var errors = [];
         (days || []).forEach(function (day) {
             if (!day || !day.periods) return;
             day.periods.forEach(function (p, idx) {
                 var value = p && p.subject;
-                if (!value) return;
+                if (!value || onSheet['=' + value]) return;
                 var check = validateSubjectCellValue(value);
                 if (!check.valid) {
                     errors.push((day.dayLabel || day.date || '') + ' ' + (idx + 1) + '校時「' + value + '」: ' + check.message);
@@ -446,21 +497,21 @@
 
     // ===== 教科サジェスト =====
     function onSubjectInput(input) {
-        updateSubjectInputValidity(input);
+        updateSubjectInputValidity(input, true);
         if (!STATE.masterData) return;
         var val = input.value;
         var dayIdx = input.dataset.day;
         var pIdx = input.dataset.period;
         var box = document.getElementById('suggest-' + dayIdx + '-' + pIdx);
         if (!box) return;
-        var subjects = STATE.masterData.subjects || [];
+        var subjects = (STATE.masterData.subjects || []).map(String);
         var matches = val ? subjects.filter(function (s) {
             // 表記ゆれ（図工/図画工作）も候補に含める
             return s.indexOf(val) >= 0 || normalizeSubjectName(s).indexOf(normalizeSubjectName(val)) >= 0;
         }) : subjects.slice(0, 8);
         if (matches.length === 0) { box.style.display = 'none'; return; }
         box.innerHTML = matches.map(function (s) {
-            return '<div class="suggest-item" onmousedown="selectSubject(this,\'' + escAttr(s) + '\',\'' + dayIdx + '\',\'' + pIdx + '\')">' + escHtml(s) + '</div>';
+            return '<div class="suggest-item" onmousedown="selectSubject(this,' + escJsArg(s) + ',\'' + dayIdx + '\',\'' + pIdx + '\')">' + escHtml(s) + '</div>';
         }).join('');
         box.style.display = 'block';
         positionSuggestBox(input, box);
@@ -492,6 +543,7 @@
 
     function showSuggest(input) { onSubjectInput(input); }
     function hideSuggest(input) {
+        updateSubjectInputValidity(input);
         setTimeout(function () {
             var dayIdx = input.dataset.day;
             var pIdx = input.dataset.period;
@@ -542,12 +594,12 @@
                 + 'style="padding:8px 12px;border-bottom:1px solid var(--border);cursor:pointer;transition:background 0.15s;" '
                 + 'onmouseover="this.style.background=\'var(--bg-hover, var(--surface-hover))\'" onmouseout="this.style.background=\'transparent\'">'
                 + '<strong>' + escHtml(name) + '</strong>'
-                + '<span style="color:var(--text-sub);margin-left:8px;font-size:0.8rem;">（' + hours + '時間）</span>'
+                + '<span style="color:var(--text-sub);margin-left:8px;font-size:0.8rem;">（' + escHtml(String(hours)) + '時間）</span>'
                 + '</div>';
         }).join('');
 
         Swal.fire({
-            title: '「' + subject + '」の単元を選択',
+            title: '「' + escHtml(subject) + '」の単元を選択',
             html: '<div style="max-height:300px;overflow-y:auto;text-align:left;border:1px solid var(--border);border-radius:6px;">'
                 + unitListHtml + '</div>',
             showConfirmButton: false,
@@ -583,7 +635,7 @@
         var defaultHour = Math.min(Math.max(parseInt(nextHour, 10) || 1, 1), maxHour);
 
         Swal.fire({
-            title: unitName,
+            title: escHtml(unitName),
             text: '何時間目を入力しますか？',
             input: 'select',
             inputOptions: options,
@@ -635,7 +687,7 @@
     var FREE_TASK_DIVIDER = '─── タスク ───';
     /** 内容テキストが空き時間（区切りマーカーを含む）かどうかを判定します。 */
     function isFreeContent(text) {
-        return !!text && text.indexOf(FREE_TASK_DIVIDER) !== -1;
+        return !!text && String(text).indexOf(FREE_TASK_DIVIDER) !== -1;
     }
     /** 空き時間の内容を「授業内容」と「タスク」に分割します。 */
     function splitFreeContent(text) {
@@ -746,15 +798,15 @@
 
         var listHtml = tasks.map(function (t, i) {
             var statusMeta = taskStatusMeta(t.status || '未着手');
-            var due = t.dueDate ? t.dueDate.replace(/^\d{4}-/, '').replace('-', '/') : '期日なし';
+            var due = t.dueDate ? taskDueLabel(t.dueDate) : '期日なし';
             // 検索用テキスト（内容・準備物・メモ・出典を小文字で連結）
             var haystack = [t.content || '', t.resource || '', t.memo || '', t.source || ''].join(' ').toLowerCase();
-            return '<label class="task-pick-item" data-status="' + escHtmlAttr(t.status || '未着手') + '" data-search="' + escHtmlAttr(haystack) + '" style="display:flex;align-items:flex-start;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border);cursor:pointer;">'
+            return '<label class="task-pick-item" data-status="' + escAttr(t.status || '未着手') + '" data-search="' + escAttr(haystack) + '" style="display:flex;align-items:flex-start;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border);cursor:pointer;">'
                 + '<input type="checkbox" class="task-pick-cb" value="' + i + '" style="margin-top:3px;flex-shrink:0;">'
                 + '<span style="text-align:left;line-height:1.4;">'
                 + '<span style="font-weight:600;">☐' + escHtml(t.content) + '</span>'
                 + (t.resource ? '<br><span style="font-size:0.8rem;color:var(--text-sub);">・' + escHtml(t.resource) + '</span>' : '')
-                + '<br><span style="font-size:0.72rem;color:var(--text-hint);">' + statusMeta.label + ' / ' + due + '</span>'
+                + '<br><span style="font-size:0.72rem;color:var(--text-hint);">' + statusMeta.label + ' / ' + escHtml(due) + '</span>'
                 + '</span></label>';
         }).join('');
 
@@ -1013,6 +1065,16 @@
 
     function toggleEditMode() {
         if (STATE.editMode) { exitEditMode(); return; }
+        // 読み込み中に編集を始めると、STATE.weekData に残っている前の週のグリッドが開き、
+        // 移動先の週のつもりで打った文字が前の週に入ってしまう。
+        if (STATE.weekLoadFailed) {
+            showToast('info', '週案を読み込めていません。「もう一度読み込む」を押してください。');
+            return;
+        }
+        if (STATE.weekLoading) {
+            showToast('info', '週案を読み込んでいます。表示されてから「編集」を押してください。');
+            return;
+        }
         setEditMode(true);
         // 編集モードに入った時点で単元の進捗を先読みしておく（ピッカーを開いた時の待ちを消す）
         if (typeof prefetchUnitProgress === 'function') prefetchUnitProgress();
@@ -1105,7 +1167,9 @@
      * グリッドの入力欄には blur/change の書き戻しが無く、値は DOM にしかありません。
      * 保存のサーバ往復（1〜3秒）のあいだに打たれた文字は送信済みのスナップショットに
      * 入っていないため、そのまま編集モードを抜けて描き直すと消えてしまいます。
-     * 保存の成功時にこれで確かめて、食い違っていればもう一度だけ保存し直します。
+     * 保存の成功時にこれで確かめて、食い違っていれば保存し直します。保存し直しているあいだも
+     * 打てるので、食い違いが無くなるまで続けます（1回で打ち切ると、2回目の往復のあいだに
+     * 打った文字が、「保存しました」と出たあとに消える）。
      */
     function gridDiffersFromSaved(days) {
         if (!days) return false;
@@ -1114,23 +1178,39 @@
         return JSON.stringify(now) !== JSON.stringify(days);
     }
 
+    /**
+     * 入力欄の値を返します。先生がさわっていなければ、元の値のまま返します。
+     *
+     * 1行の欄では改行を空白にして見せ（singleLineText_）、複数行の欄ではブラウザが改行の種類を
+     * そろえる。el.value をそのまま使うと、開いただけで「変わった」ことになり、さわっていない
+     * マスまで書きかわる（スプレッドシートへ直接書かれた教科・単元には、改行の入ったものがある）。
+     */
+    function editedValueOf_(el, original) {
+        var before = (original === null || original === undefined) ? '' : String(original);
+        var shown = (el.tagName === 'TEXTAREA')
+            ? before.replace(/\r\n?/g, '\n')
+            : singleLineText_(before);
+        return el.value === shown ? before : (el.value || '');
+    }
+
     function collectCurrentEditData() {
         if (!STATE.weekData) return null;
         return STATE.weekData.days.map(function (day, dayIdx) {
             var newDay = JSON.parse(JSON.stringify(day));
             ['event', 'preclass', 'morning', 'recess1', 'recess2', 'afterschool', 'homework', 'items'].forEach(function (field) {
                 var el = document.querySelector('[data-field="' + field + '"][data-day="' + dayIdx + '"]');
-                if (el) newDay[field] = el.value;
+                if (el) newDay[field] = editedValueOf_(el, newDay[field]);
             });
             for (var pIdx = 0; pIdx < 6; pIdx++) {
                 var subject = document.querySelector('[data-field="subject"][data-day="' + dayIdx + '"][data-period="' + pIdx + '"]');
                 var unit = document.querySelector('[data-field="unit"][data-day="' + dayIdx + '"][data-period="' + pIdx + '"]');
                 var content = document.querySelector('[data-field="content"][data-day="' + dayIdx + '"][data-period="' + pIdx + '"]');
                 if (subject) {
+                    var before = newDay.periods[pIdx] || {};
                     newDay.periods[pIdx] = {
-                        subject: subject.value || '',
-                        unit: unit ? unit.value || '' : '',
-                        content: content ? content.value || '' : '',
+                        subject: editedValueOf_(subject, before.subject),
+                        unit: unit ? editedValueOf_(unit, before.unit) : '',
+                        content: content ? editedValueOf_(content, before.content) : '',
                     };
                 }
             }
@@ -1145,8 +1225,13 @@
     function hasUnsavedChanges() {
         if (!STATE.editMode || !STATE.weekData) return false;
         var current = collectCurrentEditData();
-        var baseline = STATE.editBaseline || STATE.weekData.days;
-        return JSON.stringify(current) !== JSON.stringify(baseline);
+        return JSON.stringify(current) !== JSON.stringify(savedWeekDays());
+    }
+
+    /** 編集を始めた時の週の内容（＝いまシートに入っているはずの内容）を返します。 */
+    function savedWeekDays() {
+        if (!STATE.weekData) return null;
+        return STATE.editBaseline || STATE.weekData.days;
     }
 
     /**
@@ -1319,12 +1404,17 @@
     function adoptSavedWeekDays(result, fallbackDays, weekData, mutationSeq) {
         var target = weekData || STATE.weekData;
         if (!target) return false;
-        // 保存が通った時点で「編集を始めた時の内容」は保存済みの内容に置き換わる。
-        // ここで捨てておかないと、直後の cancelEdit() が保存前の状態へ巻き戻してしまう。
-        if (target === STATE.weekData) STATE.editBaseline = null;
         var stale = (mutationSeq !== undefined && mutationSeq !== null
             && mutationSeq !== weekDaysMutationSeq());
         var saved = (result && result.days && result.days.length) ? result.days : fallbackDays;
+        // 保存が通った時点で「編集を始めた時の内容」は保存された内容に置き換わる。前のまま残すと、
+        // 直後の cancelEdit() が保存前の状態へ巻き戻してしまう。空にもしない。空のまま編集が続くと
+        // （待つあいだに打った分の保存に失敗したときなど）、次のセル操作で画面の内容が
+        // そのまま「保存済み」と見なされ、週を移ったときに黙って消える。
+        if (target === STATE.weekData) {
+            STATE.editBaseline = (stale || STATE.editMode) ? JSON.parse(JSON.stringify(saved)) : null;
+            STATE.weekDataStale = false;
+        }
         if (stale) return false;
         var normalized = JSON.stringify(saved) !== JSON.stringify(target.days);
         target.days = saved;
@@ -1332,7 +1422,7 @@
     }
 
     /**
-     * 現在の編集内容を1回だけ保存し、成否を Promise で返します。
+     * 現在の編集内容を保存し、成否を Promise で返します。
      * 「保存してから実行する」系の操作（一括自動入力・コマ移動）の前処理で使い、
      * 他の保存と重ならないよう保存ゲートを通します。
      */
@@ -1350,6 +1440,12 @@
                             adoptSavedWeekDays(result, days, null, null);
                             STATE.weekData.revision = result.revision;
                             if (typeof p2UpdateCurrentWeekCache === 'function') p2UpdateCurrentWeekCache();
+                            // 往復のあいだに打たれた文字があれば、その分も保存してから閉じる
+                            if (gridDiffersFromSaved(days)) {
+                                days = collectCurrentEditData();
+                                run();
+                                return;
+                            }
                             cancelEdit();
                             markSaveOutcome('saved');
                             showToast('success', result.message);
@@ -1466,6 +1562,7 @@
     function startEditAtSelectedCell() {
         if (!STATE.selectedCell || STATE.editMode) return;
         toggleEditMode();
+        if (!STATE.editMode) return;
         // 自分でボタンを押したわけではないので、モードが変わったことを言葉にしておく
         // （ツールバーの「編集」ボタンからの切替では出さない。押した本人は分かっている）。
         showToast('info', '編集モードにしました。終わったら「保存する」を押してください。');
@@ -2432,11 +2529,15 @@
             if (!saved) return;
         }
 
+        // 確認に出した週を基準にする。確認を開いているあいだに読み込みが失敗すると、
+        // STATE.mondayStr はほかの週に変わり、上書きしないと言った週まで書き換えてしまう。
+        var mondayStr = STATE.mondayStr;
+
         // 確認ダイアログ
         var result = await Swal.fire({
             title: '翌週以降を一括自動入力',
             html: '<div style="text-align:left;font-size:0.85rem;">'
-                + '<p>現在表示中の週（<strong>' + STATE.mondayStr + '〜</strong>）の進捗を基準に、'
+                + '<p>現在表示中の週（<strong>' + escHtml(mondayStr) + '〜</strong>）の進捗を基準に、'
                 + '<strong>翌週以降のすべての週</strong>の単元名と学習内容を自動入力し直します。</p>'
                 + '<p style="color:var(--danger-text);margin-top:8px;">⚠ 翌週以降の単元名・学習内容は上書きされます。<br>教科名（時間割）は変更されません。</p>'
                 + '<p style="color:var(--text-sub);margin-top:8px;font-size:0.8rem;">※ 先に「固定時間割の転記」で教科名を入れておく必要があります。<br>'
@@ -2463,7 +2564,7 @@
                     showAutoFillWarnings(res.warnings);
                     // 翌週以降が書き換わっているため、他週のクライアントキャッシュを破棄する
                     p2InvalidateWeekCache();
-                    loadWeeklyPlan(); // 現在の週をリロード
+                    reloadWeeklyPlan();
                 } else {
                     showToast('error', 'エラー: ' + res.error);
                 }
@@ -2472,7 +2573,7 @@
                 if (btn) { btn.disabled = false; btn.innerHTML = '<span class="material-symbols-outlined fs-6">fast_forward</span> 以降を一括自動入力'; }
                 showToast('error', '通信エラー: ' + e.message);
             })
-            .batchAutoFillFromWeek(STATE.mondayStr);
+            .batchAutoFillFromWeek(mondayStr);
     }
 
     // ===== 教科単位で単元・学習内容を前後にずらす =====
@@ -2512,7 +2613,7 @@
 
         var subjects = collectShiftSubjects();
         var datalistOpts = subjects.map(function (s) {
-            return '<option value="' + String(s).replace(/"/g, '&quot;') + '">';
+            return '<option value="' + escAttr(s) + '">';
         }).join('');
 
         // 既定の期間: 表示中の週の月曜〜金曜
@@ -2614,7 +2715,7 @@
                     }
                     // ずらしは週をまたいで書き換えるため、他週のクライアントキャッシュを破棄する
                     p2InvalidateWeekCache();
-                    loadWeeklyPlan(); // 現在の週をリロード
+                    reloadWeeklyPlan();
                 } else {
                     showToast('error', 'ずらし処理エラー: ' + (result ? result.error : '不明なエラー'));
                 }

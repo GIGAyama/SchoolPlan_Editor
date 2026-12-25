@@ -738,8 +738,8 @@
                 // 週を移動したときに反映前の内容が出てしまうため全て捨てる。
                 if (typeof p2InvalidateWeekCache === 'function') p2InvalidateWeekCache();
                 // 表示中の週案に反映結果を反映
-                if (STATE.mondayStr && typeof loadWeeklyPlan === 'function') {
-                    try { loadWeeklyPlan(); } catch (e) { }
+                if (STATE.mondayStr && typeof reloadWeeklyPlan === 'function') {
+                    try { reloadWeeklyPlan(); } catch (e) { }
                 }
             } catch (e) {
                 showToast('error', 'エラー: ' + e.message);

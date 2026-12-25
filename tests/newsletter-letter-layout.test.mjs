@@ -249,6 +249,13 @@ test('AI の文章は文字として入れる（HTMLとして解釈しない）'
   assert.match(nl, /title: escHtml\(a\.title \|\| ''\)/);
   assert.match(nl, /content: escHtml\(a\.body \|\| ''\)/);
   assert.doesNotMatch(nl, /content: res\.text\.replace\(/, 'AI の出力をそのまま innerHTML に入れている');
+  assert.match(nl, /var newContent = escHtml\(res\.text\)\.replace\(\/\\n\/g, '<br>'\);/, 'AI のリライトをそのまま innerHTML に入れている');
+});
+
+test('保存した通信の「削除」は、一覧を閉じてから確認を出す', () => {
+  // 逆の順だと、出したばかりの確認まで閉じてしまい、何度押しても削除できない
+  assert.match(nl, /onclick="Swal\.close\(\);NW\.doDeleteFromSheet\(/);
+  assert.doesNotMatch(nl, /NW\.doDeleteFromSheet\([^"]*Swal\.close\(\)/);
 });
 
 // ===== AI のプロンプト（08_Gemini.gs） =====

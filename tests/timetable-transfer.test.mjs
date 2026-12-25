@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { bootClient, setWeek, makeDays } from './helpers/webapp-sandbox.mjs';
 
 // 固定時間割の転記で「変更前の時間割が入る」不具合の回帰防止(静的検査)。
 // 原因は2つあり、どちらも再発すると気づきにくい:
@@ -17,6 +18,8 @@ const multiClass = read('App_Js_14_MultiClass.html');
 const plan = read('App_Js_02_Plan.html');
 const pdfImport = read('App_Js_07_PdfImport.html');
 const reflection = read('App_Js_04_Reflection.html');
+const protectionCore = read('App_Js_15_DataProtection_Core.html');
+const protectionOverrides = read('App_Js_15_DataProtection_Overrides.html');
 const app = read('App.html');
 
 /** ソースから関数 1 つ分の本文を取り出す（次の同インデントの宣言まで）。 */
@@ -44,13 +47,46 @@ test('週キャッシュの破棄は共通関数に集約されている', () =>
 
 test('画面を経由せずDBを書き換える操作は必ず週キャッシュを捨てる', () => {
   // 固定時間割の転記（今の週 / 年間一括）
-  assert.match(fnBody(settings, 'applyTimetableToCurrentWeek'), /p2InvalidateWeekCache\(\)/);
+  assert.match(fnBody(settings, 'applyTimetableToCurrentWeek'), /p2InvalidateWeekCache\(true\)/);
   assert.match(fnBody(settings, 'runBulkTransfer'), /p2InvalidateWeekCache\(true\)/);
   // 一括自動入力・単元のずらし（従来からの経路）
   const clears = plan.match(/p2InvalidateWeekCache\(\)/g) || [];
   assert.ok(clears.length >= 2, `expected weekCache clears in plan, got ${clears.length}`);
+  // 復元とデータベースのクリアも、手元の週はもう古い（true＝手元の内容へは戻さず、読み直す）
+  assert.match(fnBody(protectionCore, 'p3RestoreWeekUI'), /p2InvalidateWeekCache\(true\)/);
+  assert.match(protectionOverrides, /clearDatabaseDataProtectedFromWeb[\s\S]{0,400}p2InvalidateWeekCache\(true\)/);
   // 行事PDFの反映は年間の複数週へ書き込む
   assert.match(pdfImport, /p2InvalidateWeekCache\(\)/);
+});
+
+test('書き込む週は、確認の画面に出した週と同じになる', async () => {
+  // 確認を開いているあいだに、自動保存が済む・読み込みが失敗する、などで表示する週が変わると、
+  // 「12/21 の週に転記します」と出したまま、となりの週を上書きしていた。
+  const c = bootClient({
+    extraFiles: ['App_Js_10_Settings.html'],
+    serverMethods: ['applyTimetableToWeek', 'batchAutoFillFromWeek']
+  });
+  setWeek(c, '2026/08/17', makeDays());
+  c.run(`
+    __shown = [];
+    confirmTimetableBeforeTransfer = function (title, html) {
+      __shown.push(html); STATE.mondayStr = '2026/08/24'; return Promise.resolve({});
+    };
+    Swal.fire = function (opts) {
+      __shown.push(opts.html); STATE.mondayStr = '2026/08/24'; return Promise.resolve({ isConfirmed: true });
+    };`);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+
+  c.run('applyTimetableToCurrentWeek();');
+  await settle();
+  c.STATE.mondayStr = '2026/08/17';
+  c.run('runBatchAutoFill();');
+  await settle();
+
+  const calls = c.inflight.filter(call => /applyTimetable|batchAutoFill/.test(call.name));
+  assert.deepEqual(calls.map(call => [call.name, call.args[0]]),
+    [['applyTimetableToWeek', '2026/08/17'], ['batchAutoFillFromWeek', '2026/08/17']]);
+  c.run('__shown').forEach(html => assert.match(html, /2026\/08\/17/));
 });
 
 test('転記は保存済みの内容を書くことをユーザーに示す', () => {

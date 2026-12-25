@@ -16,7 +16,9 @@
  */
 function parseUnitProgress_(unitText) {
   if (!unitText || typeof unitText !== 'string') return null;
-  const match = unitText.match(/(.+?)\s*(\d+)\/(\d+)/);
+  // 単元名の途中の改行は空白として読む。「.」は改行に当たらないので、そのままだと
+  // 「大造じいさんと⏎ガン 1/5」が「ガン」の1時間目と読まれ、次の週から「ガン 2/5」が入る。
+  const match = unitText.replace(/[\r\n]+/g, ' ').match(/(.+?)\s*(\d+)\/(\d+)/);
   if (!match) return null;
   return {
     unitName: match[1].trim(),

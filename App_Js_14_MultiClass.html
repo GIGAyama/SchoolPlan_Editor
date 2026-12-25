@@ -26,6 +26,10 @@
         };
         renderClassSwitcher();
         renderMultiClassSettingsUI();
+        // 担当学年は学級ごとにちがう。前の学級の学年のままだと、1年生だけに出す断り書き
+        // （AIへ送ります）や学級通信のひらがな表記が、いまの学級と合わなくなる。
+        var active = STATE.multiClass.classes.filter(function (c) { return c.sheetName === STATE.multiClass.activeSheet; })[0];
+        if (STATE.multiClass.enabled && active && typeof NW !== 'undefined' && NW.onGradeKnown_) NW.onGradeKnown_(active.grade);
     }
 
     function renderClassSwitcher() {
@@ -68,12 +72,12 @@
                 + (isActive ? '<span class="mc-active-badge">表示中</span>' : '')
                 + '<span class="mc-row-actions">'
                 + (!isActive
-                    ? '<button class="btn btn-outline btn-sm" onclick="switchMultiClass(\'' + escAttr(c.sheetName) + '\')">この学級を表示</button>'
+                    ? '<button class="btn btn-outline btn-sm" onclick="switchMultiClass(' + escJsArg(c.sheetName) + ')">この学級を表示</button>'
                     : '')
-                + '<button class="btn btn-outline btn-sm" onclick="renameMultiClass(\'' + escAttr(c.sheetName) + '\', \'' + escAttr(c.name) + '\')">名前変更</button>'
+                + '<button class="btn btn-outline btn-sm" onclick="renameMultiClass(' + escJsArg(c.sheetName) + ', ' + escJsArg(c.name) + ')">名前変更</button>'
                 + (!c.isDefault
                     ? '<button class="btn btn-outline btn-sm" style="color:var(--danger-text);border-color:var(--danger-text);" '
-                    + 'onclick="deleteMultiClass(\'' + escAttr(c.sheetName) + '\', \'' + escAttr(c.name) + '\')">削除</button>'
+                    + 'onclick="deleteMultiClass(' + escJsArg(c.sheetName) + ', ' + escJsArg(c.name) + ')">削除</button>'
                     : '')
                 + '</span></div>';
         });
@@ -335,6 +339,14 @@
         if (!force && STATE.editMode && hasUnsavedChanges()) return true;
 
         STATE.weekData = data;
+        STATE.weekLoading = false;
+        STATE.weekLoadFailed = false;
+        STATE.weekDataStale = false;
+        // 編集モードのまま中身が差し替わったら、「編集を始めた時の内容」も新しいほうで取り直す。
+        // 前の内容を残すと、「キャンセル」で前の中身に戻り、リビジョンだけが新しくなる。
+        // その状態の保存は競合と判定されず、ほかで直された内容を黙って戻してしまう。
+        STATE.editBaseline = null;
+        syncEditBaseline();
         // 別の週・学級を表示したら、セル操作の履歴は引き継がない
         if (typeof ensureHistoryScope === 'function') ensureHistoryScope();
         renderWeekGrid(data.days);
@@ -347,6 +359,8 @@
     }
 
     function p2ShowWeekLoading() {
+        STATE.weekLoading = true;
+        STATE.weekLoadFailed = false;
         var grid = document.getElementById('weekGrid');
         if (!grid) return;
         grid.style.minWidth = '';
@@ -354,6 +368,39 @@
         grid.innerHTML = '<div class="loading-state"><div class="spinner-lg"></div><p>読み込み中...</p></div>';
         var label = document.getElementById('weekLabel');
         if (label) label.textContent = '読み込み中...';
+    }
+
+    /**
+     * 週を読み込めなかったとき、それまで表示していた週へ戻します。
+     * 戻さないと「読み込み中...」のまま固まり、STATE.mondayStr だけが移動先を指し続ける。
+     * 戻る週が無い（起動直後）・もう古い（転記や復元の直後）ときは、読み直すボタンを出す。
+     * @param {boolean} [outdated] 手元の週がもう古いと分かっているなら true
+     */
+    function p2ReturnToDisplayedWeek(outdated) {
+        STATE.weekLoading = false;
+        if (outdated || STATE.weekDataStale || !STATE.weekData || !STATE.weekData.days) {
+            STATE.weekData = null;
+            STATE.weekLoadFailed = true;
+            if (STATE.editMode) p2DiscardLocalEdits();
+            var grid = document.getElementById('weekGrid');
+            if (grid) {
+                grid.innerHTML = '<div class="week-load-failed" role="alert"><p>週案を読み込めませんでした。</p>'
+                    + '<button type="button" class="btn btn-primary" onclick="retryLoadWeek()">もう一度読み込む</button></div>';
+            }
+            var label = document.getElementById('weekLabel');
+            if (label) label.textContent = '読み込めませんでした';
+            return;
+        }
+        STATE.mondayStr = displayedWeekMondayStr();
+        renderWeekGrid(STATE.weekData.days);
+        updateWeekHeader(STATE.weekData.days, STATE.weekData.weekNum);
+    }
+
+    /** 「もう一度読み込む」ボタン。起動時から何も届いていなければ、今週を調べるところからやり直す。 */
+    function retryLoadWeek() {
+        if (STATE.mondayStr) { doLoadWeeklyPlan(); return; }
+        p2ShowWeekLoading();
+        goToToday();
     }
 
     function p2ShowDeferredRetryUI() {
@@ -537,17 +584,26 @@
     function doLoadWeeklyPlan(opts) {
         var mondayStr = STATE.mondayStr;
         if (!mondayStr) return;
-        if (opts && opts.force) p2DiscardLocalEdits();
+        var force = !!(opts && opts.force);
+        if (force) p2DiscardLocalEdits();
         var requestSeq = ++STATE.performance.weekRequestSeq;
-        var cached = p2GetCachedWeek(mondayStr);
+        // force は「手元の内容はもう古い」と分かっているとき。控えも同じ古さなので見せない
+        // （読み直しに失敗したとき、古い内容が「最新」のような顔で残ってしまう）。
+        var cached = force ? null : p2GetCachedWeek(mondayStr);
         if (cached) p2ApplyWeekData(cached, opts);
         else p2ShowWeekLoading();
+
+        var failed = function (message) {
+            if (cached) return;
+            showToast('error', message);
+            p2ReturnToDisplayedWeek(force);
+        };
 
         google.script.run
             .withSuccessHandler(function (data) {
                 if (requestSeq !== STATE.performance.weekRequestSeq || STATE.mondayStr !== mondayStr) return;
                 if (!data || !data.success) {
-                    if (!cached) showToast('error', 'データ取得エラー: ' + (data && data.error ? data.error : '取得できませんでした'));
+                    failed('データ取得エラー: ' + (data && data.error ? data.error : '取得できませんでした'));
                     return;
                 }
                 p2LogTiming('週の読み込み', data);
@@ -556,7 +612,7 @@
             .withFailureHandler(function (e) {
                 if (requestSeq !== STATE.performance.weekRequestSeq || STATE.mondayStr !== mondayStr) return;
                 if (isNoDbError_(e && e.message)) { handleNoDbError_(); return; }
-                if (!cached) showToast('error', '通信エラー: ' + e.message);
+                failed('通信エラー: ' + e.message);
             })
             .getWeeklyPlanDataV2(mondayStr);
     }
@@ -574,6 +630,7 @@
     function p2InvalidateWeekCache(reloadCurrentWeek) {
         if (STATE.performance && STATE.performance.weekCache) STATE.performance.weekCache = {};
         // サーバ側を直接書き換えたあとなので、控えている「サーバが持っている内容」も捨てる
+        STATE.weekDataStale = true;
         // 週の内容が変われば単元の進捗も変わる（p2UpdateCurrentWeekCache と同じ理由）
         STATE.unitProgress = null;
         STATE.unitProgressLoading = false;
@@ -603,7 +660,8 @@
         // 読み込み直すまで保存できなくなる。
         if (!STATE.weekData.mondayDateStr) STATE.weekData.mondayDateStr = STATE.mondayStr;
         if (!STATE.weekData.mondayDateStr) return;
-        p2CacheWeek(STATE.weekData);
+        // 控えるのは、保存された内容のほう。編集中の画面には、まだ保存されていない変更が残っていることがある
+        p2CacheWeek(Object.assign({}, STATE.weekData, { days: savedWeekDays() }));
         // 週案を保存すると単元の進捗も変わる。ここは全ての保存経路が通る合流点なので、
         // クライアント側にキャッシュした進捗インデックスもここで捨てる。
         // (捨てないと、保存した時数がピッカーに反映されず同じ時間を二重に入力してしまう)
@@ -614,10 +672,11 @@
     // 保存は beginSaveRequest/endSaveRequest で直列化する（App_Js_02_Plan で定義）。
     // 進行中の保存があるうちに別経路の保存を投げると、後着の要求が保存前のリビジョンを
     // 持ったまま届き、自分の保存が「競合」として弾かれてしまう。
-    // retrying: 保存の往復中に打たれた文字を拾うための、1回限りの再保存かどうか
-    function autoSaveAndThen(callback, retrying) {
+    // overwriteRevision は、競合の画面で「この内容で上書き」を選んだときの、シートの最新リビジョン。
+    // 手元（STATE.weekData.revision）へは、保存が通ってから写す（理由は保護版の同じ関数を参照）。
+    function autoSaveAndThen(callback, overwriteRevision) {
         if (isSaveInFlight()) {
-            whenSaveIdle(function () { autoSaveAndThen(callback, retrying); });
+            whenSaveIdle(function () { autoSaveAndThen(callback, overwriteRevision); });
             return;
         }
         if (!STATE.editMode || !hasUnsavedChanges()) {
@@ -630,7 +689,7 @@
         var days = collectCurrentEditData();
         if (!days) { callback(); return; }
 
-        var subjectErrors = validateDaysSubjects(days);
+        var subjectErrors = validateDaysSubjects(days, savedWeekDays());
         if (subjectErrors.length > 0) {
             // ここで callback を呼ばないと画面の切り替えごと起きない。何が起きなかったのかを
             // 言葉にしておかないと「押したのに何も反応しない」に見える。
@@ -641,7 +700,7 @@
             return;
         }
 
-        if (!beginSaveRequest()) { whenSaveIdle(function () { autoSaveAndThen(callback, retrying); }); return; }
+        if (!beginSaveRequest()) { whenSaveIdle(function () { autoSaveAndThen(callback, overwriteRevision); }); return; }
         google.script.run
             .withSuccessHandler(function (result) {
                 endSaveRequest();
@@ -650,9 +709,9 @@
                     adoptSavedWeekDays(result, days, null, null);
                     STATE.weekData.revision = result.revision;
                     // 往復のあいだに打たれた文字は days に入っていない。ここで編集モードを
-                    // 抜けて描き直すとその分が消えるので、もう一度だけ保存してから進む。
-                    if (!retrying && gridDiffersFromSaved(days)) {
-                        autoSaveAndThen(callback, true);
+                    // 抜けて描き直すとその分が消えるので、保存し直してから進む。
+                    if (gridDiffersFromSaved(days)) {
+                        autoSaveAndThen(callback);
                         return;
                     }
                     exitEditMode();
@@ -663,8 +722,7 @@
                 } else if (result.conflict) {
                     markSaveOutcome('error', '保存の競合');
                     handleSaveConflict(result, days, function (revision) {
-                        STATE.weekData.revision = revision;
-                        autoSaveAndThen(callback);
+                        autoSaveAndThen(callback, revision);
                     });
                 } else {
                     markSaveOutcome('error', '自動保存できませんでした');
@@ -680,15 +738,14 @@
             })
             // 保存先はサーバ側の「アクティブな学級」で決まる。切替と行き違うと
             // 別の学級のシートへ書かれてしまうので、意図した学級名を添えて照合させる。
-            .saveWeeklyPlanDataV2(displayedWeekMondayStr(), days, STATE.weekData.revision,
+            .saveWeeklyPlanDataV2(displayedWeekMondayStr(), days, overwriteRevision || STATE.weekData.revision,
                 expectedClassSheetName());
     }
 
-    // retrying: 保存の往復中に打たれた文字・セル操作を拾うための、1回限りの再保存かどうか
-    function saveWeeklyPlan(retrying) {
+    function saveWeeklyPlan(overwriteRevision) {
         var days = collectCurrentEditData();
         if (!days) return;
-        var subjectErrors = validateDaysSubjects(days);
+        var subjectErrors = validateDaysSubjects(days, savedWeekDays());
         if (subjectErrors.length > 0) {
             showToast('error', '教科名の入力に誤りがあります: ' + subjectErrors[0]
                 + (subjectErrors.length > 1 ? '（他' + (subjectErrors.length - 1) + '件）' : ''));
@@ -715,17 +772,14 @@
                     p2UpdateCurrentWeekCache();
                     // 往復のあいだに打った文字とセル操作は、送った days に入っていない。
                     // ここで閲覧モードへ戻して描き直すとその分が消えるので、
-                    // もう一度だけ保存してから戻る（自動保存と同じ流儀）。
-                    if (!retrying && gridDiffersFromSaved(days)) { saveWeeklyPlan(true); return; }
+                    // 保存し直してから戻る（自動保存と同じ流儀）。
+                    if (gridDiffersFromSaved(days)) { saveWeeklyPlan(); return; }
                     cancelEdit();
                     markSaveOutcome('saved');
                     showToast('success', result.message);
                 } else if (result.conflict) {
                     markSaveOutcome('error', '保存の競合');
-                    handleSaveConflict(result, days, function (revision) {
-                        STATE.weekData.revision = revision;
-                        saveWeeklyPlan();
-                    });
+                    handleSaveConflict(result, days, function (revision) { saveWeeklyPlan(revision); });
                 } else {
                     markSaveOutcome('error');
                     showToast('error', '保存失敗: ' + result.error);
@@ -740,7 +794,7 @@
             })
             // 保存先はサーバ側の「アクティブな学級」で決まる。切替と行き違うと
             // 別の学級のシートへ書かれてしまうので、意図した学級名を添えて照合させる。
-            .saveWeeklyPlanDataV2(displayedWeekMondayStr(), days, STATE.weekData.revision,
+            .saveWeeklyPlanDataV2(displayedWeekMondayStr(), days, overwriteRevision || STATE.weekData.revision,
                 expectedClassSheetName());
     }
 
