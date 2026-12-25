@@ -69,18 +69,22 @@ export class FakeGoogle {
 
   newId(prefix) { return `${prefix}_${String(this.seq++).padStart(4, '0')}_fakefakefakefakefakefakefakefake`; }
 
-  createSpreadsheet(title, id) {
-    const ss = { id: id || this.newId('ss'), title, sheets: [], nextSheetId: 1 };
+  /** 時間帯を渡さずに API で作ると、日本からでも世界標準時になる（画面から作ったときとはちがう） */
+  createSpreadsheet(title, id, timeZone = 'Etc/GMT') {
+    const ss = { id: id || this.newId('ss'), title, timeZone, sheets: [], nextSheetId: 1 };
     this.addSheet(ss, 'シート1');
     this.spreadsheets.set(ss.id, ss);
     this.files.set(ss.id, { id: ss.id, name: title, mimeType: 'application/vnd.google-apps.spreadsheet', trashed: false, createdTime: new Date().toISOString() });
     return ss;
   }
   addSheet(ss, title, props = {}) {
-    const sheet = { sheetId: ss.nextSheetId++, title, hidden: !!props.hidden, grid: [], formats: {},
+    const sheet = { sheetId: ss.nextSheetId++, title, hidden: !!props.hidden, grid: [], formats: {}, formulas: {},
       rowCount: (props.gridProperties && props.gridProperties.rowCount) || 1000,
       columnCount: (props.gridProperties && props.gridProperties.columnCount) || 26 };
-    ss.sheets.push(sheet);
+    // 本物と同じく、index を渡されたらその位置へ入れる（省略時は末尾）
+    const at = props.index;
+    if (typeof at === 'number' && at >= 0 && at < ss.sheets.length) ss.sheets.splice(at, 0, sheet);
+    else ss.sheets.push(sheet);
     return sheet;
   }
   sheetByTitle(ss, title) { return ss.sheets.find((s) => s.title === title) || null; }
@@ -97,10 +101,12 @@ export class FakeGoogle {
    * 行・列を入れる・消すとき、マスごとに持っている表示形式も一緒に動かす。
    * 入れた行・列は、となりの形式を引きつぐ（inheritFromBefore なら前、そうでなければ後ろ）。
    * @param {Object} map 'r,c' → 形式（列まるごとの 'col,c' も混ざる）
+   * @param {?boolean} inheritFromBefore null なら何も引きつがない（数式を動かすとき）
    */
   shiftCells(map, isRow, startIndex, count, inserting, inheritFromBefore) {
     const moved = {};
-    const source = inheritFromBefore ? startIndex : startIndex + 1; // 引きつぐもと（動かす前の1始まり）
+    // 引きつぐもと（動かす前の1始まり）
+    const source = inheritFromBefore === null ? -1 : inheritFromBefore ? startIndex : startIndex + 1;
     const put = (r, c, value) => { moved[`${r},${c}`] = value; };
     for (const [key, value] of Object.entries(map)) {
       const [first, second] = key.split(',');
@@ -147,6 +153,11 @@ export class FakeGoogle {
     if (/^-?\d+(\.\d+)?%$/.test(t)) return { value: parseFloat(t) / 100, format: { type: 'PERCENT' } };
     let m = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(t);
     if (m) return { value: serialFromYmd(+m[1], +m[2], +m[3]), format: { type: 'DATE', shown: t.includes('-') ? 'ymd-dash' : 'ymd-slash' } };
+    m = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2}) (\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(t);
+    if (m && +m[4] < 24 && +m[5] < 60) {
+      return { value: serialFromYmd(+m[1], +m[2], +m[3]) + (+m[4] * 3600 + +m[5] * 60 + (+m[6] || 0)) / 86400,
+        format: { type: 'DATE_TIME' } };
+    }
     m = /^(\d{1,2})[/-](\d{1,2})$/.exec(t);
     if (m && +m[1] >= 1 && +m[1] <= 12 && +m[2] >= 1 && +m[2] <= 31) {
       return { value: serialFromYmd(new Date(Date.now() + JST).getUTCFullYear(), +m[1], +m[2]), format: { type: 'DATE', shown: 'md' } };
@@ -165,15 +176,36 @@ export class FakeGoogle {
         const c = c1 + j;
         while (target.length < c) target.push('');
         if (raw === null || raw === undefined) return; // null は「触らない」
+        if (sheet.formulas) delete sheet.formulas[`${r},${c}`];
         if (inputOption === 'USER_ENTERED') {
           const res = this.interpretUserEntered(raw, this.cellFormat(sheet, r, c));
           target[c - 1] = res.value;
           if (res.format) this.setCellFormat(sheet, r, c, res.format);
+          if (res.formula) (sheet.formulas = sheet.formulas || {})[`${r},${c}`] = res.formula;
         } else {
           target[c - 1] = raw;
         }
       });
     });
+  }
+
+  /**
+   * 書きこむ矩形がシートの大きさに収まっているか。収まらなければ文言を返す。
+   * まとめ書き（values:batchUpdate）だけが使う。本物が自動で広げるかどうかに頼らず、
+   * 「先に広げてから書く」ことを確かめるため、こちらは断る側に倒してある。
+   */
+  gridLimitError(ss, sheet, rangeText, r1, c1, values) {
+    const props = this.sheetProps(ss, sheet).gridProperties;
+    const r2 = r1 + Math.max(1, values.length) - 1;
+    const c2 = c1 + Math.max(1, ...values.map((row) => (row || []).length)) - 1;
+    if (r2 <= props.rowCount && c2 <= props.columnCount) return '';
+    return `Range (${rangeText}) exceeds grid limits. Max rows: ${props.rowCount}, max columns: ${props.columnCount}`;
+  }
+
+  /** 読み出しの形。FORMATTED_VALUE は見えている文字、FORMULA は数式 */
+  renderOf(query, key = 'valueRenderOption') {
+    const option = query.get(key);
+    return option === 'FORMATTED_VALUE' ? true : option === 'FORMULA' ? 'FORMULA' : false;
   }
 
   readValues(sheet, rect, formatted) {
@@ -187,7 +219,8 @@ export class FakeGoogle {
       for (let c = rect.c1; c <= c2; c++) {
         let v = row[c - 1];
         if (v === undefined || v === null) v = '';
-        if (formatted) v = this.formatValue(v, this.cellFormat(sheet, r, c));
+        if (formatted === 'FORMULA') v = (sheet.formulas || {})[`${r},${c}`] || v;
+        else if (formatted) v = this.formatValue(v, this.cellFormat(sheet, r, c));
         line.push(v);
       }
       while (line.length && line[line.length - 1] === '') line.pop();
@@ -201,7 +234,8 @@ export class FakeGoogle {
     if (typeof v === 'number' && fmt && (fmt.type === 'DATE' || fmt.type === 'DATE_TIME')) {
       const p = ymdFromSerial(v);
       // 本物のシートは、入力された形（2026-11-18 / 2026/11/18 / 11/18）に近い表示形式を自動で付ける
-      const date = fmt.shown === 'ymd-dash' ? `${p.y}-${pad(p.m)}-${pad(p.d)}` : fmt.shown === 'md' ? `${p.m}/${p.d}` : `${p.y}/${pad(p.m)}/${pad(p.d)}`;
+      const dashed = fmt.shown === 'ymd-dash' || fmt.pattern === 'yyyy-mm-dd';
+      const date = dashed ? `${p.y}-${pad(p.m)}-${pad(p.d)}` : fmt.shown === 'md' ? `${p.m}/${p.d}` : `${p.y}/${pad(p.m)}/${pad(p.d)}`;
       return fmt.type === 'DATE_TIME' ? `${date} ${pad(p.hh)}:${pad(p.mm)}:${pad(p.ss)}` : date;
     }
     if (typeof v === 'number' && fmt && fmt.type === 'TIME') { const sec = Math.round(v * 86400); return `${Math.floor(sec / 3600)}:${pad(Math.floor(sec % 3600 / 60))}`; }
@@ -230,13 +264,13 @@ export class FakeGoogle {
       res = { code: 500, body: { error: { message: 'fake-google crashed: ' + (e && e.stack || e) } } };
     }
     const text = res.text !== undefined ? res.text : (res.raw !== undefined ? '' : JSON.stringify(res.body === undefined ? {} : res.body));
-    this.log.push({ method, url: decodeURIComponent(u).slice(0, 200), code: res.code, bytes: Buffer.byteLength(text), ms: Date.now() - started });
+    this.log.push({ method, url: decodeURIComponent(u).slice(0, 200), payload: String(opt.payload || '').slice(0, 2000), code: res.code, bytes: Buffer.byteLength(text), ms: Date.now() - started });
     const raw = res.raw;
     return {
       getResponseCode: () => res.code,
       getContentText: () => (raw !== undefined ? Buffer.from(raw).toString('utf8') : text),
       getHeaders: () => ({}),
-      getBlob: () => ({ getBytes: () => Array.from(raw !== undefined ? Buffer.from(raw) : Buffer.from(text)), getDataAsString: () => (raw !== undefined ? Buffer.from(raw).toString('utf8') : text), getContentType: () => res.contentType || 'application/json' }),
+      getBlob: () => { let name = ''; const blob = { getBytes: () => Array.from(raw !== undefined ? Buffer.from(raw) : Buffer.from(text)), getDataAsString: () => (raw !== undefined ? Buffer.from(raw).toString('utf8') : text), getContentType: () => res.contentType || 'application/json', getName: () => name, setName: (n) => { name = n; return blob; } }; return blob; },
       getContent: () => Array.from(raw !== undefined ? Buffer.from(raw) : Buffer.from(text)),
     };
   }
@@ -252,7 +286,8 @@ export class FakeGoogle {
 
     if (pathPart === '' || pathPart === '/') {
       if (method !== 'post') return notFound('root');
-      const ss = this.createSpreadsheet((payload.properties && payload.properties.title) || '無題のスプレッドシート');
+      const wanted = payload.properties || {};
+      const ss = this.createSpreadsheet(wanted.title || '無題のスプレッドシート', undefined, wanted.timeZone);
       return { code: 200, body: { spreadsheetId: ss.id } };
     }
     const m = /^\/([^/:]+)(.*)$/.exec(pathPart);
@@ -279,12 +314,34 @@ export class FakeGoogle {
         }
         return { code: 200, body: { sheets: [{ data: [{ rowData }] }] } };
       }
-      return { code: 200, body: { spreadsheetId: ss.id, properties: { title: ss.title, timeZone: 'Asia/Tokyo' },
+      return { code: 200, body: { spreadsheetId: ss.id, properties: { title: ss.title, timeZone: ss.timeZone },
         sheets: ss.sheets.map((s) => ({ properties: this.sheetProps(ss, s) })) } };
     }
     if (tail === ':batchUpdate') return this.sheetsBatchUpdate(ss, payload.requests || []);
+    if (tail === '/values:batchUpdate') {
+      // 1つでも書けない範囲があれば、全体を書かない（本物と同じ）
+      const blocks = [];
+      for (const d of payload.data || []) {
+        const rect = parseRange(d.range);
+        const sheet = this.sheetByTitle(ss, rect.title);
+        if (!sheet) return { code: 400, body: { error: { message: 'Unable to parse range: ' + d.range } } };
+        const over = this.gridLimitError(ss, sheet, d.range, rect.r1, rect.c1, d.values || []);
+        if (over) return { code: 400, body: { error: { message: over } } };
+        blocks.push({ sheet, rect, range: d.range, values: d.values || [] });
+      }
+      const responses = blocks.map((b) => {
+        this.writeValues(b.sheet, b.rect.r1, b.rect.c1, b.values, payload.valueInputOption || 'RAW');
+        const one = { spreadsheetId: ss.id, updatedRange: b.range };
+        if (payload.includeValuesInResponse) {
+          const w = Math.max(0, ...b.values.map((r) => r.length));
+          one.updatedData = { range: b.range, values: this.readValues(b.sheet, { r1: b.rect.r1, c1: b.rect.c1, r2: b.rect.r1 + b.values.length - 1, c2: b.rect.c1 + w - 1 }, false) };
+        }
+        return one;
+      });
+      return { code: 200, body: { spreadsheetId: ss.id, responses } };
+    }
     if (tail === '/values:batchGet') {
-      const formatted = query.get('valueRenderOption') === 'FORMATTED_VALUE';
+      const formatted = this.renderOf(query);
       const valueRanges = [];
       for (const r of query.getAll('ranges')) {
         const rect = parseRange(r);
@@ -304,6 +361,7 @@ export class FakeGoogle {
       const copy = this.addSheet(dest, title);
       copy.grid = src.grid.map((r) => r.slice());
       copy.formats = { ...src.formats };
+      copy.formulas = { ...(src.formulas || {}) };
       copy.rowCount = src.rowCount; copy.columnCount = src.columnCount;
       return { code: 200, body: this.sheetProps(dest, copy) };
     }
@@ -343,18 +401,59 @@ export class FakeGoogle {
         }
         return { code: 200, body };
       }
-      return { code: 200, body: { range: rangeText, majorDimension: 'ROWS', values: this.readValues(sheet, rect, query.get('valueRenderOption') === 'FORMATTED_VALUE') } };
+      return { code: 200, body: { range: rangeText, majorDimension: 'ROWS', values: this.readValues(sheet, rect, this.renderOf(query)) } };
     }
     return notFound('sheets path ' + tail);
   }
 
+  /**
+   * シート操作の命令が、シートの大きさに合っているか。合わなければ、本物と同じように断る文言を返す。
+   * - 範囲は、いまの行の数を超えられない
+   * - 行を入れるとき、下に行が無ければ、下から書式を引きつぐ（inheritFromBefore: false）とは言えない
+   * - 見出し（固定した行）の下を、ぜんぶ消すことはできない
+   */
+  dimensionError(ss, sheet, kind, body) {
+    const rows = this.sheetProps(ss, sheet).gridProperties.rowCount;
+    if (kind === 'repeatCell') {
+      const rg = body.range;
+      if ((rg.startRowIndex || 0) >= rows) return `range.startRowIndex[${rg.startRowIndex}] is after last row in grid[${rows}]`;
+      if (rg.endRowIndex > rows) return `range.endRowIndex[${rg.endRowIndex}] is after last row in grid[${rows}]`;
+      return '';
+    }
+    const rg = body.range || body.source;
+    if (rg.dimension !== 'ROWS') return '';
+    if (kind === 'insertDimension') {
+      if (rg.startIndex > rows) return `range.startIndex[${rg.startIndex}] must be less than or equal to the grid size (${rows})`;
+      if (!body.inheritFromBefore && rg.startIndex === rows) return `range.startIndex[${rows}] must be less than the grid size (${rows}) if inheritFromBefore is false.`;
+      if (body.inheritFromBefore && rg.startIndex === 0) return 'inheritFromBefore cannot be true if inserting at index 0';
+      return '';
+    }
+    if (rg.endIndex > rows) return `range.endIndex[${rg.endIndex}] is after last row in grid[${rows}]`;
+    if (kind === 'moveDimension') return body.destinationIndex > rows ? `destinationIndex[${body.destinationIndex}] is after last row in grid[${rows}]` : '';
+    return rg.startIndex <= 1 && rg.endIndex - rg.startIndex >= rows - rg.startIndex ? "You can't delete all the rows on the sheet." : '';
+  }
+
+  /** シートの構成・書式・行の操作。まとめて送った命令は、1つでも断られると、どれも行われない。 */
   sheetsBatchUpdate(ss, requests) {
+    const before = requests.length > 1 ? { sheets: ss.sheets.slice(), copies: ss.sheets.map((sheet) => (
+      { ...sheet, grid: sheet.grid.map((row) => row.slice()), formats: { ...sheet.formats }, formulas: { ...(sheet.formulas || {}) } })) } : null;
+    const result = this.applySheetsRequests(ss, requests);
+    if (result.code !== 200 && before) ss.sheets = before.sheets.map((sheet, index) => Object.assign(sheet, before.copies[index]));
+    return result;
+  }
+
+  applySheetsRequests(ss, requests) {
     const replies = [];
     const bySheetId = (id) => ss.sheets.find((s) => s.sheetId === id);
     for (const req of requests) {
       const kind = Object.keys(req)[0];
       const body = req[kind];
       let reply = {};
+      if (/^(repeatCell|insertDimension|deleteDimension|moveDimension)$/.test(kind)) {
+        const sheet = bySheetId((body.range || body.source).sheetId);
+        const message = sheet ? this.dimensionError(ss, sheet, kind, body) : `No grid with id: ${(body.range || body.source).sheetId}`;
+        if (message) return { code: 400, body: { error: { message: `Invalid requests[${replies.length}].${kind}: ${message}` } } };
+      }
       if (kind === 'addSheet') {
         const title = (body.properties && body.properties.title) || `シート${ss.sheets.length + 1}`;
         if (this.sheetByTitle(ss, title)) return { code: 400, body: { error: { message: `A sheet with the name "${title}" already exists.` } } };
@@ -374,7 +473,7 @@ export class FakeGoogle {
         const sheet = bySheetId(rg.sheetId);
         const nf = body.cell && body.cell.userEnteredFormat && body.cell.userEnteredFormat.numberFormat;
         if (sheet && nf) {
-          const r1 = (rg.startRowIndex || 0) + 1, r2 = rg.endRowIndex || Math.max(sheet.grid.length, 400);
+          const r1 = (rg.startRowIndex || 0) + 1, r2 = rg.endRowIndex || this.sheetProps(ss, sheet).gridProperties.rowCount;
           const c1 = (rg.startColumnIndex || 0) + 1, c2 = rg.endColumnIndex || c1;
           for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) this.setCellFormat(sheet, r, c, { type: nf.type, pattern: nf.pattern });
         }
@@ -386,6 +485,7 @@ export class FakeGoogle {
           const inserting = kind === 'insertDimension';
           const isRow = rg.dimension === 'ROWS';
           sheet.formats = this.shiftCells(sheet.formats, isRow, rg.startIndex, count, inserting, body.inheritFromBefore);
+          sheet.formulas = this.shiftCells(sheet.formulas || {}, isRow, rg.startIndex, count, inserting, null);
           sheet[isRow ? 'rowCount' : 'columnCount'] += inserting ? count : -count;
           if (rg.dimension === 'ROWS') {
             if (kind === 'insertDimension') sheet.grid.splice(rg.startIndex, 0, ...Array.from({ length: count }, () => []));
@@ -393,6 +493,25 @@ export class FakeGoogle {
           } else {
             sheet.grid.forEach((row) => { if (kind === 'insertDimension') row.splice(rg.startIndex, 0, ...new Array(count).fill('')); else row.splice(rg.startIndex, count); });
           }
+        }
+      } else if (kind === 'moveDimension') {
+        // 行き先は「動かす前」の番号。もとの場所より下なら、抜けた分だけ上にずれて入る
+        const rg = body.source;
+        const sheet = bySheetId(rg.sheetId);
+        if (sheet && rg.dimension === 'ROWS') {
+          const count = rg.endIndex - rg.startIndex;
+          const to = body.destinationIndex > rg.startIndex ? body.destinationIndex - count : body.destinationIndex;
+          while (sheet.grid.length < Math.max(rg.endIndex, body.destinationIndex)) sheet.grid.push([]);
+          const order = sheet.grid.map((_, index) => index);
+          order.splice(to, 0, ...order.splice(rg.startIndex, count));
+          const newRowOf = new Map(order.map((from, index) => [from + 1, index + 1]));
+          const carry = (map) => Object.fromEntries(Object.entries(map || {}).map(([key, value]) => {
+            const [first, second] = key.split(',');
+            return [first === 'col' ? key : `${newRowOf.get(Number(first)) || first},${second}`, value];
+          }));
+          sheet.formats = carry(sheet.formats);
+          sheet.formulas = carry(sheet.formulas);
+          sheet.grid = order.map((from) => sheet.grid[from]);
         }
       } else if (kind === 'appendDimension') {
         const sheet = bySheetId(body.sheetId);
@@ -460,7 +579,7 @@ export class FakeGoogle {
       let id;
       if (this.spreadsheets.has(src.id)) {
         const from = this.spreadsheets.get(src.id);
-        const copy = { id: this.newId('ss'), title: body.name || from.title + ' のコピー', nextSheetId: from.nextSheetId,
+        const copy = { id: this.newId('ss'), title: body.name || from.title + ' のコピー', timeZone: from.timeZone, nextSheetId: from.nextSheetId,
           sheets: from.sheets.map((s) => ({ ...s, grid: s.grid.map((r) => r.slice()), formats: { ...s.formats } })) };
         this.spreadsheets.set(copy.id, copy);
         id = copy.id;

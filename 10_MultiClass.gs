@@ -142,6 +142,7 @@ function setMultiClassEnabledFromWeb(enabled) {
       if (baseEntry) applyClassSettings_(baseEntry);
       tSetProp_(SCRIPT_PROP_ACTIVE_CLASS, SHEET_NAME_DATABASE);
       tSetProp_(SCRIPT_PROP_MULTICLASS_ENABLED, 'false');
+      dropOrphanHeldPost_();
       logInfo('複数学級モードを無効にしました（学級シートは残っています）。');
     }
     return getMultiClassSettings();
@@ -240,6 +241,8 @@ function deleteClassFromWeb(sheetName) {
     const ss = getSs_();
     const sheet = ss.getSheetByName(sheetName);
     if (sheet) ss.deleteSheet(sheet);
+    ocForgetSheet_(ss, sheetName);
+    dropOrphanHeldPost_();
 
     // 削除したシートの列キャッシュを掃除
     CacheService.getScriptCache().remove('dbColumnsMap_v4::' + sheetName);

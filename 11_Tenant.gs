@@ -176,6 +176,19 @@ function tGetProp_(key) {
 }
 
 /**
+ * ユーザー別プロパティを1件だけ、いま保存されている内容で読み直します。
+ * この実行が始まったあとに、ほかの実行が書いたかもしれないときだけ使います。
+ * 1件ごとに Google への呼び出しになるので、ふだんは tGetProp_ を使うこと。
+ * @param {string} key
+ * @returns {string|null} 未設定時は null
+ */
+function tReadPropAgain_(key) {
+  const value = PropertiesService.getUserProperties().getProperty(key);
+  if (value !== null) tUserProps_()[key] = value;
+  return value;
+}
+
+/**
  * 1つのURLを多数の先生に配る「共有デプロイ」かどうかを返します。
  *
  * ScriptProperties はスクリプト全体で1つしかないため、共有デプロイでは

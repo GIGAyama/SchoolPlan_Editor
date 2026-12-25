@@ -120,7 +120,7 @@ function bootClient(options) {
     matchMedia: () => ({ matches: false, addEventListener: noop, addListener: noop }),
     navigator: {},
     localStorage: { getItem: () => null, setItem: noop },
-    Swal: { fire: () => Promise.resolve({}), close: noop, getHtmlContainer: () => makeElement() },
+    Swal: { fire: () => Promise.resolve({}), close: noop, isVisible: () => false, getHtmlContainer: () => makeElement() },
     document: {
       addEventListener: noop, body: makeElement(), activeElement: null,
       getElementById: element,

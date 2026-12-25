@@ -78,16 +78,18 @@ export function makeDays(opts = {}) {
  *   （編集モードのグリッドの入力欄に書き込んだ結果を読み取るために使う）。
  *   options.serverMethods に google.script.run のメソッド名を足すと、その呼び出しも
  *   inflight に積む（既定の一覧に無いものは呼ぶと TypeError になる）。
+ *   options.document に tiny-dom.mjs の document を渡すと、画面の部品も本当に組み立てる。
  */
 export function bootClient(options = {}) {
   const clock = makeClock();
   const toasts = [];
   const renders = [];
   const inflight = [];
+  const windowListeners = new Map(); // window.addEventListener で頼まれたもの
 
   const noop = () => {};
   const elementStub = {
-    style: {}, classList: { add: noop, remove: noop, toggle: noop },
+    style: {}, classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
     setAttribute: noop, removeAttribute: noop, appendChild: noop, remove: noop,
     addEventListener: noop, focus: noop, blur: noop, contains: () => false,
     querySelector: () => null, querySelectorAll: () => [], closest: () => null,
@@ -113,7 +115,8 @@ export function bootClient(options = {}) {
     console,
     JSON, Math, Date, Promise, Array, Object, String, Number, Boolean, RegExp, Error, Set, Map,
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
-    requestAnimationFrame: noop, addEventListener: noop, removeEventListener: noop,
+    requestAnimationFrame: noop, removeEventListener: noop,
+    addEventListener: (type, fn) => { windowListeners.set(type, [...(windowListeners.get(type) || []), fn]); },
     navigator: {},
     localStorage: { getItem: () => null, setItem: noop },
     Swal: {
@@ -121,7 +124,7 @@ export function bootClient(options = {}) {
       // App_Js_09_Utils がトースト用に Swal.mixin() を呼ぶ
       mixin: () => ({ fire: () => Promise.resolve({}) })
     },
-    document: {
+    document: options.document || {
       addEventListener: noop, body: elementStub, activeElement: null,
       getElementById: () => Object.create(elementStub),
       querySelector: (selector) => queryOne(selector),
@@ -198,7 +201,7 @@ export function bootClient(options = {}) {
   /** options.gridInputs=true のとき、そのセレクタが指す入力欄の実体。 */
   const gridInput = (selector) => queryOne(selector);
 
-  return { STATE, clock, inflight, toasts, renders, run, context, gridInput };
+  return { STATE, clock, inflight, toasts, renders, run, context, gridInput, windowListeners };
 }
 
 /** 表示中の週を1つ設定します（サーバから読み込んだ直後の状態）。 */

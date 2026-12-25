@@ -32,19 +32,38 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const GS_FILES = fs.readdirSync(ROOT).filter((f) => f.endsWith('.gs')).sort();
 const SCRIPTS = GS_FILES.map((f) => new vm.Script(fs.readFileSync(path.join(ROOT, f), 'utf8'), { filename: f }));
 
-const TZ_OFFSET = { JST: 9, 'Asia/Tokyo': 9, GMT: 0, UTC: 0 };
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 const DAY_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
+const zoneClocks = new Map();
+/** その瞬間の、時間帯のずれ（分）。知らない名前は、本物（Java の TimeZone）と同じく世界標準時とみなす。 */
+function zoneOffsetMinutes(tz, time) {
+  if (tz === 'JST' || tz === 'Asia/Tokyo') return 540; // ほとんどがこれ。毎回計算しない
+  if (!zoneClocks.has(tz)) {
+    let clock = null;
+    try {
+      clock = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric',
+        day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+    } catch (e) { /* 知らない名前 */ }
+    zoneClocks.set(tz, clock);
+  }
+  const clock = zoneClocks.get(tz);
+  if (!clock) return 0;
+  const part = Object.fromEntries(clock.formatToParts(new Date(time)).map((x) => [x.type, Number(x.value)]));
+  const wall = Date.UTC(part.year, part.month - 1, part.day, part.hour, part.minute, part.second);
+  return Math.round((wall - time) / 60000);
+}
+
 /** Utilities.formatDate の必要な範囲（SimpleDateFormat の一部） */
 export function formatDate(date, tz, pattern) {
-  const off = TZ_OFFSET[tz] !== undefined ? TZ_OFFSET[tz] : 9;
-  const d = new Date(new Date(date).getTime() + off * 3600000);
+  const time = new Date(date).getTime();
+  const off = zoneOffsetMinutes(tz, time);
+  const d = new Date(time + off * 60000);
   const map = {
     yyyy: d.getUTCFullYear(), yy: pad(d.getUTCFullYear() % 100), MM: pad(d.getUTCMonth() + 1), M: d.getUTCMonth() + 1,
     dd: pad(d.getUTCDate()), d: d.getUTCDate(), HH: pad(d.getUTCHours()), H: d.getUTCHours(), mm: pad(d.getUTCMinutes()),
     ss: pad(d.getUTCSeconds()), SSS: pad(d.getUTCMilliseconds(), 3), u: d.getUTCDay() === 0 ? 7 : d.getUTCDay(),
-    E: DAY_EN[d.getUTCDay()], EEE: DAY_EN[d.getUTCDay()], Z: (off >= 0 ? '+' : '-') + pad(Math.abs(off)) + '00',
+    E: DAY_EN[d.getUTCDay()], EEE: DAY_EN[d.getUTCDay()], Z: (off >= 0 ? '+' : '-') + pad(Math.floor(Math.abs(off) / 60)) + pad(Math.abs(off) % 60),
   };
   return String(pattern).replace(/'([^']*)'|yyyy|yy|MM|M|dd|d|HH|H|mm|ss|SSS|EEE|E|u|Z/g, (tok, lit) => (lit !== undefined ? lit : String(map[tok])));
 }

@@ -111,8 +111,10 @@ test('週データを書き換える関数は、閲覧モードで素通りし�
 test('閲覧モードでは、書き込みの配線そのものを作らない', () => {
   const body = fnBody('renderWeekGrid');
   // D&Dの受け取りも、コマの持ち出しも、編集モードのときだけ取り付ける
-  assert.match(body, /if \(isEdit\) \{\s*\n\s*cell\.addEventListener\('dragover'/);
-  assert.match(body, /if \(isEdit\) \{[\s\S]{0,240}cell\.setAttribute\('draggable', 'true'\)/);
+  // （editable は、編集モードで、しかもシートに行のある日）
+  assert.match(body, /var editable = isEdit && !dayHasNoRow_\(day\);/);
+  assert.match(body, /if \(editable\) \{\s*\n\s*cell\.addEventListener\('dragover'/);
+  assert.match(body, /if \(editable\) \{[\s\S]{0,240}cell\.setAttribute\('draggable', 'true'\)/);
 });
 
 test('セル操作後の再描画は編集中のフォーカスとカーソル位置を保つ', () => {
@@ -151,8 +153,10 @@ test('コピーしたコマの貼り付けだけがセル単位のペースト�
 });
 
 test('セル操作メニューは編集モードでだけ、校時以外の行からも開ける', () => {
-  // 閲覧モードは読むだけ。メニューの取り付けごと編集モードの中に閉じる。
-  assert.match(plan, /if \(isEdit\) \{\s*\n\s*cell\.addEventListener\('contextmenu'/);
+  // 閲覧モードは読むだけ。メニューの取り付けごと編集モードの中に閉じる
+  // （editable は、編集モードで、しかもシートに行のある日）。
+  assert.match(plan, /var editable = isEdit && !dayHasNoRow_\(day\);/);
+  assert.match(plan, /if \(editable\) \{\s*\n\s*cell\.addEventListener\('contextmenu'/);
   // 別経路から呼ばれたときのために、メニュー自体も閲覧モードでは開かない
   assert.match(fnBody('showContextMenu'), /if \(!STATE\.editMode\) return;/);
   const menu = fnBody('showContextMenu');
@@ -170,7 +174,8 @@ test('セル操作メニューは編集モードでだけ、校時以外の行�
 
 test('編集モードのタッチ操作用に選択セルのハンドルを1つだけ出す', () => {
   const handle = fnBody('updateCellActionHandle');
-  assert.match(handle, /if \(!STATE\.editMode \|\| !cell\) return;/);
+  // シートに行の無い日のセルには出さない（選んでも、入れる所が無い）
+  assert.match(handle, /if \(!STATE\.editMode \|\| !cell \|\| cell\.classList\.contains\('no-row'\)\) return;/);
   assert.match(handle, /cellActionHandle/);
   // 入力中のフォーカスとカーソル位置を奪わない
   assert.match(handle, /mousedown[\s\S]*preventDefault/);

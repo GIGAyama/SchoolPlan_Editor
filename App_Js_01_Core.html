@@ -160,6 +160,8 @@
         initAiTaskPdfUI(); // タスク抽出コンソールのPDFドロップゾーン配線
         maybeOfferSetupWizard(); // 初回起動時（設定が不十分な場合のみ）に初期設定ウィザードを表示
         loadMultiClassState(); // 複数学級モードの状態を読込（無効時はUI非表示のまま）
+        // 週案が、アプリの外で変わっていないか（App_Js_19_OutsideChanges）。ほかの読み込みを先に通す
+        setTimeout(function () { if (typeof ocCheckOutside === 'function') ocCheckOutside(); }, 5000);
     }
 
     // ===================================================
@@ -778,7 +780,7 @@
                 loadTaskReminderSettings(); // リマインダー設定を初回のみ読込
             }
             if (viewName === 'unitmaster' && !STATE.umDataLoaded) {
-                loadUnitMasterData();
+                umReloadWhenFree();
             }
             if (viewName === 'events' && !STATE.eventLibraryLoaded) {
                 loadEventPdfLibrary();
@@ -1053,12 +1055,13 @@
      * サーバー側で週が書き換わったあと、表示中の週を読み直します（先に p2InvalidateWeekCache() を呼ぶこと）。
      * 週の移動を待っているあいだは何もしません。移動先はこのあと新しい内容で読み込まれるので、
      * ここで読み直しを始めると、待っている移動のほうが取り消されてしまいます。
+     * @param {Object} [opts] { quiet: true } なら、届くまで、いまの週を画面に出しておく
      */
-    function reloadWeeklyPlan() {
-        if (!pendingWeekMove_) loadWeeklyPlan();
+    function reloadWeeklyPlan(opts) {
+        if (!pendingWeekMove_) loadWeeklyPlan(opts);
     }
 
-    function loadWeeklyPlan() {
+    function loadWeeklyPlan(opts) {
         var seq = ++weekMoveSeq_;
         if (STATE.editMode) {
             // 移動できると決まるまで、STATE.mondayStr は画面に出ている週に戻しておく。
@@ -1084,11 +1087,11 @@
         // 内容を読み込んでキャッシュに残してしまい、その週へ戻ったときに変更が消えて見える。
         // 保存が飛んでいるのは直前まで編集していたときだけなので、通常の週移動は待たされない。
         if (typeof isSaveInFlight === 'function' && isSaveInFlight()) {
-            if (typeof p2ShowWeekLoading === 'function') p2ShowWeekLoading();
-            whenSaveIdle(function () { loadWeeklyPlan(); });
+            if (typeof p2ShowWeekLoading === 'function') p2ShowWeekLoading(opts);
+            whenSaveIdle(function () { loadWeeklyPlan(opts); });
             return;
         }
-        doLoadWeeklyPlan();
+        doLoadWeeklyPlan(opts);
     }
 
     // doLoadWeeklyPlan は App_Js_14_MultiClass の V2 版が正規実装

@@ -1,0 +1,257 @@
+<style>
+    /* ===== アプリの外で変わった所（App_Js_19_OutsideChanges） ===== */
+
+    /* 週案の上に出す帯 */
+    .outside-notice {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 20px;
+        background: var(--warning-light);
+        color: var(--text-main);
+        border-bottom: 1px solid var(--border);
+        font-size: 0.85rem;
+        line-height: 1.6;
+    }
+
+    .outside-notice[hidden] {
+        display: none;
+    }
+
+    .outside-notice > .material-symbols-outlined {
+        flex: none;
+        color: var(--warning-text);
+    }
+
+    .outside-notice-text {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .outside-notice .btn {
+        flex: none;
+        min-height: 44px;
+    }
+
+    .outside-notice .btn[hidden] {
+        display: none;
+    }
+
+    /* 低い画面（スマホ、とくに横向き）では、帯の分だけ週案の表がつぶれて見えなくなる。
+       表の高さを残して、画面ごと縦に送れるようにする（送るのは #view-plan）。 */
+    @media screen {
+        .outside-notice:not([hidden]) ~ .plan-layout {
+            min-height: 340px;
+        }
+    }
+
+    /* 確かめる画面。SweetAlert2 の箱は、暗い画面でも白いまま（Vendor_Sweetalert）。
+       色のトークンを明るい画面の値にそろえておかないと、暗い画面で文字が読めなくなる。 */
+    .oc-body {
+        --surface: #ffffff;
+        --surface-2: #f8f9fa;
+        --border: #dadce0;
+        --text-main: #202124;
+        --text-sub: #5f6368;
+        --danger-text: #c5221f;
+        --secondary-text: #137333;
+        --warning-light: #fef7e0;
+        color: var(--text-main);
+        font-size: 0.88rem;
+        line-height: 1.7;
+        text-align: left;
+    }
+
+    /* 中身だけを縦に送る。何十日ぶんあっても、題と「閉じる」がいつも見えるように。
+       低い画面（スマホの横向き）では中身がのぞき窓になってしまうので、箱ごと送る（SweetAlert2 のいつもの動き）。 */
+    @media (min-height: 480px) {
+        .oc-body {
+            max-height: calc(100vh - 240px);
+            max-height: calc(100dvh - 240px);
+            padding: 2px 6px 2px 2px;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+        }
+    }
+
+    .oc-status {
+        min-height: 1.7em;
+        margin: 0;
+        color: #5f6368;
+        font-size: 0.85rem;
+        font-weight: 700;
+        line-height: 1.7;
+    }
+
+    .swal2-title.oc-title {
+        font-size: 1.35rem;
+    }
+
+    .oc-body.oc-acting {
+        opacity: 0.6;
+    }
+
+    .oc-body h2 {
+        margin: 20px 0 8px;
+        font-size: 1rem;
+        font-weight: 700;
+    }
+
+    .oc-body h3 {
+        margin: 0 0 6px;
+        font-size: 0.95rem;
+        font-weight: 700;
+    }
+
+    .oc-body p {
+        margin: 0 0 8px;
+    }
+
+    .oc-card p:last-child {
+        margin-bottom: 0;
+    }
+
+    .oc-body ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+    }
+
+    .oc-card {
+        margin-bottom: 10px;
+        padding: 12px 14px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+    }
+
+    .oc-post,
+    .oc-gaps {
+        background: var(--warning-light);
+    }
+
+    .oc-body .oc-gaps ul {
+        padding-left: 1.2em;
+        list-style: disc;
+    }
+
+    .oc-lines > li {
+        display: flex;
+        gap: 10px;
+        padding: 5px 0;
+        border-top: 1px solid var(--border);
+    }
+
+    .oc-label {
+        flex: 0 0 9.5em;
+        color: var(--text-sub);
+    }
+
+    .oc-change {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    /* 色だけに頼らない。前の内容には取り消し線、いまの内容は太字 */
+    .oc-before {
+        color: var(--danger-text);
+        text-decoration: line-through;
+    }
+
+    .oc-after {
+        color: var(--secondary-text);
+        font-weight: 700;
+    }
+
+    .oc-empty {
+        color: var(--text-sub);
+    }
+
+    .oc-arrow {
+        margin: 0 6px;
+        color: var(--text-sub);
+    }
+
+    .oc-items > li {
+        padding: 6px 0;
+        overflow-wrap: anywhere;
+    }
+
+    .oc-items > li + li {
+        border-top: 1px solid var(--border);
+    }
+
+    .oc-items .oc-lines {
+        margin: 4px 0 0 1em;
+    }
+
+    .oc-kind {
+        display: inline-block;
+        margin-right: 8px;
+        padding: 0 8px;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        font-size: 0.78rem;
+    }
+
+    .oc-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+    }
+
+    .oc-body h2 + .oc-actions {
+        margin: 0 0 10px;
+    }
+
+    .oc-actions .btn {
+        min-height: 44px;
+    }
+
+    .oc-actions .btn-outline {
+        border: 1px solid var(--text-sub);
+    }
+
+    /* シートに行が無く、打っても保存できない日 */
+    .no-row-note {
+        margin-top: 3px;
+        font-size: 0.68rem;
+        font-weight: 600;
+        line-height: 1.4;
+        color: var(--danger-text);
+    }
+
+    .grid-cell.no-row {
+        background: var(--surface-2);
+    }
+
+    @media print {
+        .outside-notice {
+            display: none;
+        }
+    }
+
+    @media (max-width: 600px) {
+        .outside-notice {
+            flex-wrap: wrap;
+            padding: 8px 12px;
+        }
+
+        .outside-notice .btn {
+            width: 100%;
+        }
+
+        .oc-lines > li {
+            flex-direction: column;
+            gap: 0;
+        }
+
+        .oc-label {
+            flex: none;
+        }
+    }
+</style>

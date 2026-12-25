@@ -65,15 +65,32 @@
         loadUnitMasterData();
     }
 
+    /**
+     * 一覧が古くなったとき（スプレッドシートの方が変わったときなど）に読み直します。
+     * 行を直している最中に読み直すと、打った文字が消え、行番号がずれて別の行を直すことになる。
+     * 直し終わるまで待つ（cancelUmEdit・saveUmEdit が、ここをもう一度呼ぶ）。
+     */
+    function umReloadWhenFree() {
+        STATE.umDataLoaded = false;
+        if (STATE.view !== 'unitmaster' || STATE.umEditingRowIndex !== null || umBusy) return;
+        loadUnitMasterData();
+    }
+
+    var umLoadSeq = 0; // 一覧を読みに行った回数
+
+    /** 一覧を読み直します。重ねて頼んだときは、あとに頼んだ分の答えだけを使います（前の答えで直しはじめた行を消さない）。 */
     function loadUnitMasterData() {
+        var seq = ++umLoadSeq;
         var tbody = document.getElementById('umTableBody');
         tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:40px;"><div class="spinner-lg"></div><p>単元マスタを読み込み中...</p></td></tr>';
 
         google.script.run
             .withSuccessHandler(function (res) {
+                if (seq !== umLoadSeq) return;
                 if (res.success) {
                     STATE.umAllRows = res.rows || [];
                     STATE.umDataLoaded = true;
+                    STATE.umEditingRowIndex = null; // 行番号がずれているかもしれない。別の行を開かない
                     // 教科フィルタのプルダウンを更新
                     var sel = document.getElementById('umFilterSubject');
                     var currentVal = sel.value;
@@ -92,6 +109,7 @@
                 umSetBusy(false);
             })
             .withFailureHandler(function (e) {
+                if (seq !== umLoadSeq) return;
                 tbody.innerHTML = '<tr><td colspan="6" style="color:var(--danger-text);padding:20px;">通信エラー: ' + escHtml(e.message) + '</td></tr>';
                 umSetBusy(false);
             })
@@ -136,7 +154,7 @@
                     + '<td><input class="um-input" id="umEditUnitName" value="' + escAttr(r.unitName) + '"></td>'
                     + '<td class="um-cell-center"><input class="um-input um-input-sm" id="umEditTotal" type="number" min="0" value="' + escAttr(String(r.totalHours)) + '"></td>'
                     + '<td class="um-cell-center"><input class="um-input um-input-sm" id="umEditHour" type="number" min="0" value="' + escAttr(String(r.hourNum)) + '"></td>'
-                    + '<td><input class="um-input" id="umEditActivity" value="' + escAttr(r.activity) + '"></td>'
+                    + '<td><textarea class="um-input" id="umEditActivity" rows="2">\n' + escHtml(r.activity) + '</textarea></td>'
                     + '<td><div class="um-btn-group">'
                     + '<button class="um-btn um-btn-save" onclick="saveUmEdit(' + r.rowIndex + ')" title="保存"><span class="material-symbols-outlined" style="font-size:18px;">check</span></button>'
                     + '<button class="um-btn um-btn-cancel" onclick="cancelUmEdit()" title="キャンセル"><span class="material-symbols-outlined" style="font-size:18px;">close</span></button>'
@@ -181,6 +199,7 @@
     function cancelUmEdit() {
         STATE.umEditingRowIndex = null;
         renderUnitMasterTable();
+        if (!STATE.umDataLoaded) umReloadWhenFree();
     }
 
     function saveUmEdit(rowIndex) {
@@ -217,6 +236,7 @@
                     showToast('success', '保存しました');
                     invalidateMasterData(); // 週案サジェストへ反映
                     umSetBusy(false);
+                    if (!STATE.umDataLoaded) umReloadWhenFree();
                     return;
                 }
                 // 行がずれていた（別の行として保存された）か、保存できなかった。一覧を取り直す

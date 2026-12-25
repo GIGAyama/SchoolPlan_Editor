@@ -130,8 +130,9 @@
             method: 'postScheduleToClassroomFromWeb',
             busyLabel: '投稿中...',
             confirmTitle: '明日の予定を投稿',
-            confirmText: '次の登校日の予定をGoogle Classroomへ投稿します。' + _firstGradeAiNote() + 'よろしいですか？',
-            confirmButton: '投稿する'
+            confirmText: '次の登校日の予定をGoogle Classroomへ投稿します。' + _firstGradeAiNote() + ocPostCaution_() + 'よろしいですか？',
+            confirmButton: '投稿する',
+            onDone: ocCheckOutside // 「まだ投稿していません」の知らせを消す
         });
     }
 
@@ -162,6 +163,7 @@
                     ? 'AIが「今日の予定」から作った<strong>下書き</strong>です。実際に見ていない出来事が混ざっていないか確認し、事実と違うところは必ず直してから投稿してください。'
                     : escHtml(res.message || '下書きは作れませんでした。') + '<br>ご自分で入力するか、「今日の様子なしで投稿」を選んでください。';
                 if (_firstGradeAiNote()) note += '<br>' + _firstGradeAiNote();
+                if (ocPostCaution_()) note += '<br>' + ocPostCaution_();
 
                 return Swal.fire({
                     title: '今日の様子をつけて投稿',
@@ -198,13 +200,15 @@
                     _runToolAction(btn, {
                         method: 'postScheduleToClassroomFromWeb',
                         args: [result.value],
-                        busyLabel: '投稿中...'
+                        busyLabel: '投稿中...',
+                        onDone: ocCheckOutside
                     });
                 } else if (result.isDenied) {
                     _runToolAction(btn, {
                         method: 'postScheduleToClassroomFromWeb',
                         args: [''],
-                        busyLabel: '投稿中...'
+                        busyLabel: '投稿中...',
+                        onDone: ocCheckOutside
                     });
                 }
             })

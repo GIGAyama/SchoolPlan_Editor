@@ -1,22 +1,28 @@
 function p3AppendTrash_(entityType, entityId, label, payload) {
-  const ss = getSs_();
-  const sheet = p3EnsureInternalSheets_(ss).trash;
+  return p3AppendTrashItems_([{ type: entityType, id: entityId, label: label, payload: payload }])[0];
+}
+
+/**
+ * ごみ箱へ、まとめて控えます（何件あっても1回の通信）。
+ * @param {Array<{type: string, id: string, label: string, payload: Object}>} items
+ * @returns {string[]} ごみ箱での番号
+ */
+function p3AppendTrashItems_(items) {
+  if (items.length === 0) return [];
+  const sheet = p3EnsureInternalSheets_(getSs_()).trash;
   const deletedAt = new Date();
   const expiresAt = new Date(deletedAt.getTime() + P3_TRASH_RETENTION_DAYS_ * 86400000);
-  const trashId = 'trash_' + Utilities.getUuid();
-  const json = JSON.stringify(p3Redact_(payload));
-  if (json.length > P3_CHUNK_SIZE_) throw new Error('削除対象が大きすぎるため、ごみ箱へ移動できません。');
-  sheet.appendRow([
-    trashId,
-    deletedAt,
-    expiresAt,
-    p3Actor_(),
-    entityType,
-    String(entityId || ''),
-    String(label || '').substring(0, 500),
-    json
-  ], { knownDateColumns: P3_TRASH_DATE_COLUMNS_ });
-  return trashId;
+  const actor = p3Actor_();
+  const rows = items.map(item => {
+    const json = JSON.stringify(p3Redact_(item.payload));
+    if (json.length > P3_CHUNK_SIZE_) throw new Error('削除対象が大きすぎるため、ごみ箱へ移動できません。');
+    return [
+      'trash_' + Utilities.getUuid(), deletedAt, expiresAt, actor, item.type,
+      String(item.id || ''), String(item.label || '').substring(0, 500), json
+    ];
+  });
+  sheet.appendRows(rows, { knownDateColumns: P3_TRASH_DATE_COLUMNS_ });
+  return rows.map(row => row[0]);
 }
 
 function p3CleanupExpiredTrash_(ss) {
@@ -81,25 +87,27 @@ function trashTaskFromWebApp(taskId) {
     ensureDataProtectionReady_();
     validateParams_({ taskId }, { taskId: { type: 'string', required: true, maxLength: 100 } });
     const sheet = initTaskSheet_(getSs_());
-    const found = findTaskRow_(sheet, taskId);
-    if (!found) return { success: false, error: '対象のタスクが見つかりませんでした。' };
+    return ocTracked_(SHEET_NAME_TASK, () => {
+      const found = findTaskRow_(sheet, taskId);
+      if (!found) return { success: false, error: '対象のタスクが見つかりませんでした。' };
 
-    const texts = found.texts;
-    const task = {
-      id: texts[0],
-      content: texts[1],
-      resource: texts[2],
-      dueDate: texts[3],
-      source: texts[4],
-      status: texts[5] || '未着手',
-      priority: texts[6] || '中',
-      memo: texts[7],
-      originalRow: found.rowNumber
-    };
-    const trashId = p3AppendTrash_('task', task.id, task.content, task);
-    sheet.deleteRow(found.rowNumber);
-    p3RecordAudit_('TRASH', 'task', task.id, 'タスクをごみ箱へ移動', task, { trashId }, trashId);
-    return { success: true, trashId, message: 'タスクをごみ箱へ移動しました。30日以内は復元できます。' };
+      const texts = found.texts;
+      const task = {
+        id: texts[0],
+        content: texts[1],
+        resource: texts[2],
+        dueDate: texts[3],
+        source: texts[4],
+        status: texts[5] || '未着手',
+        priority: texts[6] || '中',
+        memo: texts[7],
+        originalRow: found.rowNumber
+      };
+      const trashId = p3AppendTrash_('task', task.id, task.content, task);
+      sheet.deleteRow(found.rowNumber);
+      p3RecordAudit_('TRASH', 'task', task.id, 'タスクをごみ箱へ移動', task, { trashId }, trashId);
+      return { success: true, trashId, message: 'タスクをごみ箱へ移動しました。30日以内は復元できます。' };
+    });
   } catch (e) {
     logError('trashTaskFromWebApp', e);
     return { success: false, error: e.message };
@@ -124,7 +132,7 @@ function trashUnitMasterRowFromWeb(rowIndex, expected) {
 
     // 「中身を読む → ごみ箱へ控える → 行を消す」を、同じ先生のほかの操作と重ねない。
     // 重なると、控えた中身と実際に消えた行が食い違い、ごみ箱から戻せない行ができる。
-    return p3WithUserLock_(10000, () => {
+    return ocWithUnitMaster_(10000, () => {
       const target = umResolveRow_(sheet, index, expected);
       if (target > sheet.getLastRow()) throw new Error('対象行が見つかりません。');
       // 見えているとおりの文字で控える。日付のマスを値のまま控えると、JSON で世界標準時の
@@ -215,28 +223,30 @@ function restoreTrashItemFromWeb(trashId) {
 
     if (type === 'task') {
       const sheet = initTaskSheet_(ss);
-      const existingIds = sheet.getLastRow() >= 2
-        ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getDisplayValues().map(r => r[0])
-        : [];
-      let id = String(payload.id || 'tsk_' + Utilities.getUuid().split('-')[0]);
-      if (existingIds.some(existing => isSameTaskId_(existing, id))) {
-        id = id + '_restored_' + Utilities.formatDate(new Date(), 'JST', 'yyyyMMddHHmmss');
-      }
-      const row = [
-        id, payload.content || '', payload.resource || '', payload.dueDate || '',
-        payload.source || '', payload.status || '未着手', payload.priority || '中', payload.memo || ''
-      ];
-      sheet.getRange(sheet.getLastRow() + 1, 1, 1, 8).setValues([row]);
+      ocTracked_(SHEET_NAME_TASK, () => {
+        const existingIds = readTaskRows_(sheet).map(texts => texts[0]);
+        let id = String(payload.id || 'tsk_' + Utilities.getUuid().split('-')[0]);
+        if (existingIds.some(existing => isSameTaskId_(existing, id))) {
+          id = id + '_restored_' + Utilities.formatDate(new Date(), 'JST', 'yyyyMMddHHmmss');
+        }
+        const row = [
+          id, payload.content || '', payload.resource || '', payload.dueDate || '',
+          payload.source || '', payload.status || '未着手', payload.priority || '中', payload.memo || ''
+        ];
+        sheet.getRange(sheet.getLastRow() + 1, 1, 1, 8).setValues([row]);
+      });
     } else if (type === 'unitMaster') {
       const sheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
       if (!sheet) throw new Error('単元マスタシートが見つかりません。');
-      const appendRow = sheet.getLastRow() + 1;
-      const desiredRow = parseInt(payload.originalRow, 10);
-      const targetRow = Number.isFinite(desiredRow)
-        ? Math.max(2, Math.min(desiredRow, appendRow))
-        : appendRow;
-      if (targetRow < appendRow) sheet.insertRowBefore(targetRow);
-      sheet.getRange(targetRow, 1, 1, 5).setValues([payload.values || ['', '', '', '', '']]);
+      ocWithUnitMaster_(10000, () => {
+        const appendRow = sheet.getLastRow() + 1;
+        const desiredRow = parseInt(payload.originalRow, 10);
+        const targetRow = Number.isFinite(desiredRow)
+          ? Math.max(2, Math.min(desiredRow, appendRow))
+          : appendRow;
+        if (targetRow < appendRow) sheet.insertRowBefore(targetRow);
+        sheet.getRange(targetRow, 1, 1, 5).setValues([payload.values || ['', '', '', '', '']]);
+      });
       invalidateUnitProgressCache_();
     } else if (type === 'newsletter') {
       // シートごと消えていても戻せるように、無ければ作る（07_WebApp.gs 参照）。

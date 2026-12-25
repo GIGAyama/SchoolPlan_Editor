@@ -346,6 +346,7 @@ function clearDatabaseInputsForSheet_(dbSheet, dbCols, includeReflection) {
     range.clearContent();
     cleared.push(range.getA1Notation());
   }
+  ocClearPlanKeys_(dbSheet, keys);
 
   logInfo(`データベースクリア完了 (${dbSheet.getName()}): ${cleared.join(', ')}`);
   return { cleared: true, message: `「${dbSheet.getName()}」の入力内容をクリアしました。` };
@@ -464,9 +465,8 @@ function getTaskData() {
  * @param {Object[]} tasks
  * @returns {boolean}
  *
- * 既知事項: タスク系の書込(saveTasksBulk/updateTaskStatus/deleteTask/ごみ箱移動)は
- * ロック無しの read-modify-write のため、同一ユーザーが複数端末から同時に操作すると
- * 行ズレの可能性がある。単一操作者前提の運用では実害が小さいため現状は許容している。
+ * タスクのシートへ書く処理は、どれも ocTracked_（21_OutsideChanges.gs）で包む。ロックの中で
+ * 動くので同時に操作しても行がずれず、書いた内容が「アプリの外で変わった所」にも数えられない。
  */
 function saveTasksBulk(tasks) {
   try {
@@ -496,7 +496,9 @@ function saveTasksBulk(tasks) {
       String(t.memo || '').substring(0, 5000)
     ]);
 
-    sheet.getRange(sheet.getLastRow() + 1, 1, newRows.length, 8).setValues(newRows);
+    ocTracked_(SHEET_NAME_TASK, () => {
+      sheet.getRange(sheet.getLastRow() + 1, 1, newRows.length, 8).setValues(newRows);
+    });
     return true;
   } catch (e) {
     logError('saveTasksBulk', e);
@@ -525,24 +527,26 @@ function isSameTaskId_(a, b) {
 function updateTask(taskId, updates) {
   try {
     const sheet = initTaskSheet_(getSs_());
-    const found = findTaskRow_(sheet, taskId);
-    if (!found) return false;
+    return ocTracked_(SHEET_NAME_TASK, () => {
+      const found = findTaskRow_(sheet, taskId);
+      if (!found) return false;
 
-    const next = found.texts.slice();
-    if (updates.content !== undefined) next[1] = p2Text_(updates.content);
-    if (updates.resource !== undefined) next[2] = p2Text_(updates.resource);
-    if (updates.dueDate !== undefined) next[3] = p2Text_(updates.dueDate);
-    if (updates.priority !== undefined && ['高', '中', '低'].indexOf(updates.priority) >= 0) next[6] = updates.priority;
-    if (updates.memo !== undefined) next[7] = p2Text_(updates.memo);
+      const next = found.texts.slice();
+      if (updates.content !== undefined) next[1] = p2Text_(updates.content);
+      if (updates.resource !== undefined) next[2] = p2Text_(updates.resource);
+      if (updates.dueDate !== undefined) next[3] = p2Text_(updates.dueDate);
+      if (updates.priority !== undefined && ['高', '中', '低'].indexOf(updates.priority) >= 0) next[6] = updates.priority;
+      if (updates.memo !== undefined) next[7] = p2Text_(updates.memo);
 
-    // 書くのは、変えた欄だけ。行ごと書くと、さわっていない欄まで見えている文字で置きかわる
-    // （時刻まで持っている日付のマスから、時刻が消えるなど）。
-    const changed = next.map((text, index) => (text === found.texts[index] ? 0 : index + 1)).filter(Boolean);
-    for (const group of p2GroupConsecutiveNumbers_(changed)) {
-      sheet.getRange(found.rowNumber, group[0], 1, group.length)
-        .setValues([next.slice(group[0] - 1, group[0] - 1 + group.length)]);
-    }
-    return true;
+      // 書くのは、変えた欄だけ。行ごと書くと、さわっていない欄まで見えている文字で置きかわる
+      // （時刻まで持っている日付のマスから、時刻が消えるなど）。
+      const changed = next.map((text, index) => (text === found.texts[index] ? 0 : index + 1)).filter(Boolean);
+      for (const group of p2GroupConsecutiveNumbers_(changed)) {
+        sheet.getRange(found.rowNumber, group[0], 1, group.length)
+          .setValues([next.slice(group[0] - 1, group[0] - 1 + group.length)]);
+      }
+      return true;
+    });
   } catch (e) {
     logError('updateTask', e);
     return false;
@@ -558,10 +562,12 @@ function updateTask(taskId, updates) {
 function updateTaskStatus(taskId, newStatus) {
   try {
     const sheet = initTaskSheet_(getSs_());
-    const found = findTaskRow_(sheet, taskId);
-    if (!found) return false;
-    sheet.getRange(found.rowNumber, 6).setValue(newStatus);
-    return true;
+    return ocTracked_(SHEET_NAME_TASK, () => {
+      const found = findTaskRow_(sheet, taskId);
+      if (!found) return false;
+      sheet.getRange(found.rowNumber, 6).setValue(newStatus);
+      return true;
+    });
   } catch (e) {
     logError('updateTaskStatus', e);
     return false;
@@ -576,10 +582,12 @@ function updateTaskStatus(taskId, newStatus) {
 function deleteTask(taskId) {
   try {
     const sheet = initTaskSheet_(getSs_());
-    const found = findTaskRow_(sheet, taskId);
-    if (!found) return false;
-    sheet.deleteRow(found.rowNumber);
-    return true;
+    return ocTracked_(SHEET_NAME_TASK, () => {
+      const found = findTaskRow_(sheet, taskId);
+      if (!found) return false;
+      sheet.deleteRow(found.rowNumber);
+      return true;
+    });
   } catch (e) {
     logError('deleteTask', e);
     return false;

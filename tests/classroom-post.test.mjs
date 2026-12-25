@@ -99,14 +99,15 @@ function load(options = {}) {
         }
       }
     },
-    getSs_: () => ({}),
+    getSs_: () => ({ refresh_: () => {}, readSheets_: () => [] }),
     getDbSheet_: () => {
       if (options.brokenDb) throw new Error('データベースが壊れています');
-      return { getDataRange: () => ({ getValues: () => dbRows }) };
+      return { getName: () => 'データベース', getDataRange: () => ({ getValues: () => dbRows }) };
     },
     getDbColumns: () => COLS,
     getCourseNameSafe_: () => '3年2組',
     tGetProp_: (key) => (key in props ? props[key] : null),
+    tReadPropAgain_: (key) => (key in props ? props[key] : null),
     tSetProp_: (key, value) => { props[key] = value; },
     SCRIPT_PROP_GRADE: 'sp_grade',
     // 1年生向けのひらがな化。作用範囲を測れるよう、先頭に印を付けて返す。
@@ -122,7 +123,10 @@ function load(options = {}) {
     logInfo: () => {},
     logError: () => {},
     describeAuthError_: (e) => (e && e.message) ? e.message : String(e),
-    validateParams_: () => {}
+    validateParams_: () => {},
+    // アプリの外で変わった予定を待つか（22_OutsideReview.gs。tests/outside-changes-post.test.mjs で確かめる）
+    ocReadWithMirror_: () => null,
+    ocHoldPost_: () => null
   };
 
   const names = Object.keys(globals);

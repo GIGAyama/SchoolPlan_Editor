@@ -34,6 +34,9 @@
             if (day.holiday) {
                 headerHtml += '<div class="holiday-name" title="' + escAttr(day.holiday) + '">' + escHtml(day.holiday) + '</div>';
             }
+            if (dayHasNoRow_(day)) {
+                headerHtml += '<div class="no-row-note">シートに行が無く、入力できません</div>';
+            }
             h.innerHTML = headerHtml;
 
             // 振り返り状態チップ（授業がある過去〜今日の日に表示。クリックで振り返りを開く）
@@ -98,6 +101,9 @@
                 if (day.holiday) cls += ' holiday-col';
                 if (rowDef.section) cls += ' section-top';
                 if (rowDef.key === 'event') cls += ' event-row';
+                // 打っても保存できない日は、はじめから打てないようにしておく
+                var editable = isEdit && !dayHasNoRow_(day);
+                if (isEdit && !editable) cls += ' no-row';
 
                 // UX: セル識別用 data 属性
                 cell.setAttribute('data-day', i);
@@ -114,7 +120,7 @@
                 // UX: D&Dの受け取り（編集モードのみ）。コマ同士の入れ替えのほか、
                 // サイドパネルのタスクカードを運んできたときの受け皿にもなるので、
                 // 編集モードでは全部の行のセルに付ける。
-                if (isEdit) {
+                if (editable) {
                     cell.addEventListener('dragover', handleDragOver);
                     cell.addEventListener('dragenter', handleDragEnter);
                     cell.addEventListener('dragleave', handleDragLeave);
@@ -125,7 +131,7 @@
                     var pIdx = parseInt(rowDef.key.replace('period', ''));
                     var p = day.periods[pIdx] || { subject: '', unit: '', content: '' };
                     cell.setAttribute('data-period', pIdx);
-                    if (isEdit) {
+                    if (editable) {
                         // UX: コマの持ち出し（編集モードのみ）。閲覧モードで draggable を
                         // 付けたままだと、文字を選ぼうとしただけでセルごと動いてしまう。
                         cell.setAttribute('draggable', 'true');
@@ -139,7 +145,7 @@
                     }
                 } else {
                     var val = day[rowDef.key] || '';
-                    if (isEdit) {
+                    if (editable) {
                         var ta = document.createElement('textarea');
                         ta.rows = (rowDef.key === 'homework' || rowDef.key === 'items') ? 3 : 1;
                         ta.value = val;
@@ -185,7 +191,7 @@
                 // 編集モードでも、文字を選択している時は標準のテキストメニューを優先する。
                 // タッチ端末の入口は、選択中セルに出る「セル操作」ハンドル（⋮）。
                 var ctxPeriod = rowDef.multi ? parseInt(rowDef.key.replace('period', '')) : null;
-                if (isEdit) {
+                if (editable) {
                     cell.addEventListener('contextmenu', function (e) {
                         // セル内のリンクは「新しいタブで開く」等が必要なのでブラウザ標準に任せる
                         if (e.target.closest && e.target.closest('a')) return;
@@ -208,12 +214,29 @@
         }
 
         // 閲覧モード時: グリッドにフォーカスを当ててキーボードショートカットを有効化
-        if (!isEdit) {
-            grid.focus({ preventScroll: true });
-        }
+        if (!isEdit) focusWeekGrid();
 
         // 再描画でセルごと作り直されるため、選択中セルの「セル操作」ハンドルを付け直す
         refreshCellActionHandle();
+    }
+
+    /**
+     * グリッドへフォーカスを移します。ダイアログを開いているあいだは移しません。
+     * 週案は、あとから届いた内容で描き直されることがあり、ダイアログで打っている途中の文字が
+     * うしろの週案へ行ってしまうためです。
+     */
+    function focusWeekGrid() {
+        var grid = document.getElementById('weekGrid');
+        if (!grid || (typeof Swal !== 'undefined' && Swal.isVisible())) return;
+        grid.focus({ preventScroll: true });
+    }
+
+    /**
+     * 週案のシートに、その日の行が無いかを返します（年度の外の週、アプリの外で行が消された日）。
+     * 行が無い日に打った文字は、入れる所が無いので保存できません。
+     */
+    function dayHasNoRow_(day) {
+        return !!day && day.found === false;
     }
 
     // UX: textarea の自動リサイズ
@@ -1065,6 +1088,12 @@
 
     function toggleEditMode() {
         if (STATE.editMode) { exitEditMode(); return; }
+        // 「元に戻す」などを送っている途中に編集を始めると、戻す前の中身を直すことになり、保存で競合する
+        if (STATE.outside && STATE.outside.acting) {
+            showToast('info', '選んだことを送っています。終わってから「編集」を押してください。');
+            return;
+        }
+        if (typeof ocRenewWeek_ === 'function') ocRenewWeek_(); // 画面の週が古いと分かっていれば、先に読み直す
         // 読み込み中に編集を始めると、STATE.weekData に残っている前の週のグリッドが開き、
         // 移動先の週のつもりで打った文字が前の週に入ってしまう。
         if (STATE.weekLoadFailed) {
@@ -1073,6 +1102,10 @@
         }
         if (STATE.weekLoading) {
             showToast('info', '週案を読み込んでいます。表示されてから「編集」を押してください。');
+            return;
+        }
+        if (STATE.weekData && STATE.weekData.days && STATE.weekData.days.length && STATE.weekData.days.every(dayHasNoRow_)) {
+            showToast('info', 'この週は、まだ週案のシートにありません。「設定」タブの「年間カレンダー生成機能」で、この週をふくむ年度を作ると書けます。');
             return;
         }
         setEditMode(true);
@@ -1155,8 +1188,7 @@
             saveBtn.style.display = 'none';
             cancelBtn.style.display = 'none';
             // 閲覧モード切替時にグリッドへフォーカスを移してキーボードショートカットを有効化
-            var grid = document.getElementById('weekGrid');
-            if (grid) grid.focus({ preventScroll: true });
+            focusWeekGrid();
         }
     }
 
@@ -1707,7 +1739,8 @@
     function updateCellActionHandle(cell) {
         var existing = document.getElementById('cellActionHandle');
         if (existing) existing.remove();
-        if (!STATE.editMode || !cell) return;
+        // 行の無い日のセルは書きこめないので、メニューも出さない（選んでも何も起きない）
+        if (!STATE.editMode || !cell || cell.classList.contains('no-row')) return;
         var btn = document.createElement('button');
         btn.type = 'button';
         btn.id = 'cellActionHandle';
@@ -1896,6 +1929,10 @@
         var asText = (STATE.clipboard.type === 'text' && !rowDef.multi);
         if (!asPeriod && !asText) {
             if (!(opts && opts.silent)) showToast('error', '異なる種類のセルにはペーストできません');
+            return false;
+        }
+        if (dayHasNoRow_(STATE.weekData.days[s.day])) {
+            showToast('warning', 'この日は、週案のシートに行が無いので貼り付けられません。');
             return false;
         }
         // pushUndo() が入力欄の内容を取り込み、days を差し替える。day はその後に取り直す

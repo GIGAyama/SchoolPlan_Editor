@@ -400,7 +400,12 @@ function computeWeekRevision_(dbData, dbCols, weekDateStrs) {
       parts.push(v == null ? '' : String(v));
     }
   }
-  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, parts.join(''), Utilities.Charset.UTF_8);
+  return md5Hex_(parts.join(''));
+}
+
+/** 文字の MD5 を16進で返します。中身が同じかどうかを見分ける印に使います。 */
+function md5Hex_(text) {
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, text, Utilities.Charset.UTF_8);
   return digest.map(b => {
     const h = (b < 0 ? b + 256 : b).toString(16);
     return h.length === 1 ? '0' + h : h;
@@ -668,6 +673,13 @@ function describeApiDisabledError_(apiName, code, message) {
       + `\n\n元のメッセージ: ${text}`;
   }
 
+  // 5xx は、Google の側の一時的な不調。「画面を開き直して」とは言わない（まだ保存していない文字が消える）
+  if (code >= 500) {
+    return `${apiName} が、いま応えられないようです（Google の側の、一時的な不調です）。`
+      + '少し待ってから、もう一度お試しください。'
+      + `\n\n元のメッセージ: ${text}`;
+  }
+
   const disabled = code === 403
     && (/has not been used in project/i.test(text) || /it is disabled/i.test(text));
   if (!disabled) return `${apiName} (${code}): ${text}`;
@@ -729,6 +741,9 @@ function checkDeploymentIntegrity_() {
   if (typeof p5LoadUnitContext_ !== 'function') outdated.push('16_UnitRecompose.gs');
   if (typeof driveCreateFile_ !== 'function') outdated.push('17_DriveApi.gs');
   if (typeof sheetsOpenById_ !== 'function') outdated.push('18_SheetsApi.gs');
+  if (typeof ocWithUnitMaster_ !== 'function') outdated.push('21_OutsideChanges.gs');
+  if (typeof getOutsideChangesFromWeb !== 'function') outdated.push('22_OutsideReview.gs');
+  if (typeof writeGuideSheet_ !== 'function') outdated.push('23_GuideSheet.gs');
   if (typeof describeApiDisabledError_ !== 'function') outdated.push('99_Utils.gs');
   // 正本コピー（GIGAyama.github.io/standards/gas/Gemini.gs）。
   // 貼り忘れると AI 機能が丸ごと動かないので、ここでも見る。

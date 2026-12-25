@@ -326,7 +326,7 @@ function p4WriteUnitRows_(subject, unitName, hours, options) {
   options = options || {};
   ensureDataProtectionReady_();
 
-  return p3WithUserLock_(20000, function () {
+  return ocWithUnitMaster_(20000, function () {
     const ss = getSs_();
     const sheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
     if (!sheet) throw new Error('単元マスタシートが見つかりません。');
@@ -512,7 +512,7 @@ function repairUnitMasterConsistency(targets) {
     if (targets.length === 0) return { success: true, repaired: [], message: '対象がありません。' };
     ensureDataProtectionReady_();
 
-    return p3WithUserLock_(20000, function () {
+    return ocWithUnitMaster_(20000, function () {
       const ss = getSs_();
       const sheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
       if (!sheet || sheet.getLastRow() < 2) throw new Error('単元マスタにデータがありません。');
@@ -778,7 +778,7 @@ function p4ApplyUnitClosures_(subject, unitNames, mode) {
     if (unitNames.length === 0) throw new Error('単元が選択されていません。');
     ensureDataProtectionReady_();
 
-    return p3WithUserLock_(20000, function () {
+    return ocWithUnitMaster_(20000, function () {
       const ss = getSs_();
       const sheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
       if (!sheet || sheet.getLastRow() < 2) throw new Error('単元マスタにデータがありません。');

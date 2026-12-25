@@ -221,7 +221,7 @@ function getUnitProgressIndexFromWeb(forceRefresh) {
     // 進捗判定に学習活動の本文は不要なので、最も重い5列目は読まない。
     let masterData = [];
     if (masterSheet && masterSheet.getLastRow() >= 2) {
-      masterData = masterSheet.getRange(1, 1, masterSheet.getLastRow(), MASTER_COL_HOUR_NUM).getValues();
+      masterData = umReadRows_(masterSheet.getRange(1, 1, masterSheet.getLastRow(), MASTER_COL_HOUR_NUM));
     }
     const dbCols = getDbColumns();
     const dbData = dbSheet.getDataRange().getValues();

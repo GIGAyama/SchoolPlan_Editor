@@ -199,7 +199,9 @@ function p3ReadSnapshot_(snapshotId) {
   if (sheet.getLastRow() < 2) return null;
   const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, P3_SNAPSHOT_HEADERS_.length).getValues();
   const rows = values.filter(row => String(row[0]) === String(snapshotId))
-    .sort((a, b) => Number(a[7]) - Number(b[7]));
+    .sort((a, b) => Number(a[7]) - Number(b[7]))
+    // 書いた返事が 5xx だと、もう一度送る。どちらも届いていれば、同じ行が2つある
+    .filter((row, index, all) => index === 0 || Number(row[7]) !== Number(all[index - 1][7]));
   if (!rows.length) return null;
   const payloadText = rows.map(row => String(row[9] || '')).join('');
   return {
@@ -223,8 +225,9 @@ function listRestorePointsFromWeb(limit) {
     const values = sheet.getValuesToEnd(2, 1, P3_SNAPSHOT_META_WIDTH_,
       { dateColumns: P3_SNAPSHOT_DATE_COLUMNS_ });
     if (values.length === 0) return { success: true, items: [] };
-    const items = values
-      .filter(row => Number(row[7]) === 1)
+    const heads = new Map(); // 同じ復元ポイントが2回書かれていても、1つだけ出す（p3ReadSnapshot_）
+    values.forEach(row => { if (Number(row[7]) === 1) heads.set(String(row[0]), row); });
+    const items = [...heads.values()]
       .map(row => ({
         id: String(row[0]),
         createdAt: row[1] instanceof Date
@@ -288,27 +291,58 @@ function saveWeeklyPlanDataProtected(mondayDateStr, days, baseRevision, source, 
   });
 }
 
+/** 週案の保存では書かない欄（振り返りと、控えに入っていれば時程）を、復元ポイントの内容に戻します。 */
 function p3RestoreReflections_(mondayDateStr, snapshotDays) {
   const ss = getSs_();
   const sheet = getDbSheet_(ss);
   const cols = getDbColumns();
-  if (!sheet || (!cols.REFLECTION && !cols.REFLECTION_STATUS)) return;
+  if (!sheet || (!cols.REFLECTION && !cols.REFLECTION_STATUS && !cols.TIME)) return;
 
   const dateStrs = p2WeekDateStrings_(mondayDateStr);
   const rowState = p2ReadRowsForDates_(sheet, cols, dateStrs);
+  const changedRowNumbers = [];
   (snapshotDays || []).forEach(day => {
-    const rowNumber = rowState.rowNumberByDate.get(day.date);
-    if (!rowNumber) return;
-    if (cols.REFLECTION) sheet.getRange(rowNumber, cols.REFLECTION).setValue(day.reflection || '');
-    if (cols.REFLECTION_STATUS) {
-      sheet.getRange(rowNumber, cols.REFLECTION_STATUS).setValue(day.reflectionStatus || '');
-    }
+    const row = rowState.rowByDate.get(day.date);
+    if (!row) return;
+    const changed = [
+      p2SetRowValue_(row, cols, 'REFLECTION', day.reflection || ''),
+      p2SetRowValue_(row, cols, 'REFLECTION_STATUS', day.reflectionStatus || ''),
+      day.time !== undefined && p2SetRowValue_(row, cols, 'TIME', day.time)
+    ];
+    if (changed.some(Boolean)) changedRowNumbers.push(rowState.rowNumberByDate.get(day.date));
   });
+  p2WriteChangedWeekRows_(sheet, cols, rowState, changedRowNumbers, ['REFLECTION', 'REFLECTION_STATUS', 'TIME']);
+}
+
+/**
+ * 週案の各日に、時程を書き足します。
+ *
+ * 時程は画面に出ない欄なので、ふだんの復元ポイントには入っていません。「アプリの外で変わった所」を
+ * 元に戻すと時程も戻るため、その前に作る復元ポイントにだけ入れます（22_OutsideReview.gs）。
+ * @param {Object[]} days p2BuildWeekDays_ の結果
+ * @param {Object} rowState 同じ週の行
+ * @param {Object} cols 列マップ
+ * @returns {Object[]} days
+ */
+function p3AddTimes_(days, rowState, cols) {
+  days.forEach(day => { day.time = p2Text_(p2Cell_(rowState.rowByDate.get(day.date), cols, 'TIME')); });
+  return days;
+}
+
+/** 復元ポイントとくらべるための、いまの週案。復元ポイントに時程があるときは、時程も入れます。 */
+function p3CurrentWeek_(mondayDateStr, targetDays) {
+  const current = getWeeklyPlanDataV2(mondayDateStr);
+  if (!current || !current.success) throw new Error((current && current.error) || '現在の週案を取得できません');
+  if ((targetDays || []).some(day => day.time !== undefined)) {
+    const cols = getDbColumns();
+    p3AddTimes_(current.days, p2LoadWeekRows_(getDbSheet_(getSs_()), cols, p2WeekDateStrings_(mondayDateStr)), cols);
+  }
+  return current;
 }
 
 function p3SummarizeWeekDiff_(currentDays, targetDays) {
   const fieldLabels = {
-    event: '行事', preclass: '登校前', morning: '朝学習', recess1: '中休み',
+    time: '時程', event: '行事', preclass: '登校前', morning: '朝学習', recess1: '中休み',
     recess2: '昼休み', afterschool: '放課後', homework: '宿題', items: '持ち物',
     reflection: '振り返り', reflectionStatus: '振り返り状態'
   };
@@ -346,8 +380,7 @@ function previewWeekSnapshotFromWeb(snapshotId) {
     if (mismatch) throw new Error(mismatch);
     const target = snapshot.payload.week;
     const mondayDateStr = target.mondayDateStr || p3ScopeMonday_(snapshot.scope);
-    const current = getWeeklyPlanDataV2(mondayDateStr);
-    if (!current || !current.success) throw new Error((current && current.error) || '現在の週案を取得できません');
+    const current = p3CurrentWeek_(mondayDateStr, target.days);
     const changes = p3SummarizeWeekDiff_(current.days, target.days || []);
     return {
       success: true, snapshotId, mondayDateStr, label: snapshot.label,
@@ -377,8 +410,7 @@ function restoreWeekSnapshotFromWeb(snapshotId) {
 
     const week = snapshot.payload.week;
     const mondayDateStr = week.mondayDateStr || p3ScopeMonday_(snapshot.scope);
-    const current = getWeeklyPlanDataV2(mondayDateStr);
-    if (!current || !current.success) throw new Error((current && current.error) || '現在の週案を取得できません');
+    const current = p3CurrentWeek_(mondayDateStr, week.days);
 
     const safetySnapshotId = p3CreateSnapshot_(
       'week',
@@ -409,9 +441,12 @@ function restoreWeekSnapshotFromWeb(snapshotId) {
       correlationId
     );
 
+    const noRowDates = result.noRowDates || [];
     return {
       success: true,
-      message: '週案を復元しました。復元直前の状態も新しい復元ポイントとして保存されています。',
+      message: '週案を復元しました。復元直前の状態も新しい復元ポイントとして保存されています。'
+        + (noRowDates.length > 0
+          ? `（${p2DateLabels_(noRowDates)} は、いまの週案のシートに行が無いため戻していません）` : ''),
       mondayDateStr,
       safetySnapshotId,
       result
@@ -444,7 +479,7 @@ function restoreUnitMasterSnapshotFromWeb(snapshotId) {
       throw new Error('この復元ポイントには単元マスタの行が含まれていません。');
     }
 
-    return p3WithUserLock_(20000, function () {
+    return ocWithUnitMaster_(20000, function () {
       const ss = getSs_();
       const sheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
       if (!sheet) throw new Error('単元マスタシートが見つかりません。');

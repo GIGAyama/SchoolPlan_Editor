@@ -100,9 +100,13 @@ test('週案のシートだけを打ったとおりに書き、数や日付を�
   week.days[2].event = '9:00';
   const mark = t.world.google.log.length;
   t.save(week);
-  const writes = t.world.google.log.slice(mark).filter(entry => entry.method === 'put' && /データベース/.test(entry.url));
+  // 書き込みの通信のうち、週案のシートを相手にしたもの（範囲は URL か本文のどちらかに入る）
+  const writes = t.world.google.log.slice(mark)
+    .filter(entry => entry.method !== 'get' && /データベース'?!/.test(entry.url + entry.payload));
   assert.ok(writes.length > 0, '週案のシートへの書き込みが見つからない');
-  for (const entry of writes) assert.match(entry.url, /valueInputOption=RAW/, entry.url);
+  for (const entry of writes) {
+    assert.match(entry.url + entry.payload, /valueInputOption(=|":")RAW/, entry.url);
+  }
 
   // 単元マスタは「何時間目」「総時数」が数。画面から文字で届いても、数として入る
   const inserted = t.call('insertUnitMasterRow', [1,

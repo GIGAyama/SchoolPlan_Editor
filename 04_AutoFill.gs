@@ -487,7 +487,7 @@ function calculateAutoFillForWebApp(mondayStr, days, options) {
     if (!dbSheet || !masterSheet) throw new Error("必要なシートが見つかりません。");
 
     const dbData = dbSheet.getDataRange().getValues();
-    const masterData = masterSheet.getDataRange().getValues();
+    const masterData = umReadRows_(masterSheet.getDataRange());
     const dbCols = getDbColumns();
     const weekStartDate = parseDate_(mondayStr);
 
@@ -753,7 +753,7 @@ function batchAutoFillFromWeek(baseMondayStr) {
     if (!dbSheet || !masterSheet) throw new Error("必要なシートが見つかりません。");
 
     const dbData = dbSheet.getDataRange().getValues();
-    const masterData = masterSheet.getDataRange().getValues();
+    const masterData = umReadRows_(masterSheet.getDataRange());
     const dbCols = getDbColumns();
 
     // 基準週の翌週月曜を計算
@@ -985,7 +985,7 @@ function shiftSubjectLessons(subject, startDateStr, endDateStr, direction, count
     let renumbered = false;
     if (options.renumber) {
       const masterSheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
-      const masterIndex = masterSheet ? buildMasterIndex_(masterSheet.getDataRange().getValues()) : {};
+      const masterIndex = masterSheet ? buildMasterIndex_(umReadRows_(masterSheet.getDataRange())) : {};
       const history = buildTaughtHistory_(dbData, dbCols, startDate, masterIndex);
       const tracker = createProgressTracker_(masterIndex, history);
       const subjectKey = normalizeSubjectName_(subject);

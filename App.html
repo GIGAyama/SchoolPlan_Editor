@@ -109,6 +109,8 @@
     <?!= include('App_Css_04_CellOps'); ?>
     <!-- トースト。SweetAlert2 の z-index 上書き（App_Css.html）より後に読み込むこと。 -->
     <?!= include('App_Css_05_Toast'); ?>
+    <!-- アプリの外で変わった所の知らせ。App_Css.html のあとに読み込むこと。 -->
+    <?!= include('App_Css_06_OutsideChanges'); ?>
     <!-- Google Picker API（Googleドライブからファイルを選ぶ画面）。
          Google 自身の配信元で、GAS 本体（script.google.com）が通る環境なら通る。
          それでも届かないことはあるため、読み込みは非同期にし、
@@ -346,6 +348,14 @@
                     <button type="button" class="weekend-toggle-btn sun" id="toggleSunBtn"
                         onclick="toggleWeekendDay('sun')" title="日曜日の列を非表示にする">日</button>
                 </div>
+            </div>
+
+            <!-- アプリの外で変わった所の知らせ（App_Js_19_OutsideChanges が文を入れて出す） -->
+            <div id="outsideNotice" class="outside-notice" role="status" hidden>
+                <span class="material-symbols-outlined" aria-hidden="true">fact_check</span>
+                <span id="outsideNoticeText" class="outside-notice-text"></span>
+                <button type="button" class="btn btn-primary" id="outsideNoticeBtn"
+                    onclick="openOutsideChanges()">確かめる</button>
             </div>
 
             <!-- 編集ツールバー -->
@@ -899,6 +909,13 @@
                                          できなかったときにここと起動時の知らせで分かるようにする（renderAutoPostStatus）。 -->
                                     <div id="sysAutoPostStatus" role="status" hidden
                                         style="margin:6px 0 0; font-size:0.78rem; line-height:1.6;"></div>
+                                    <label style="margin:6px 0 0; gap:8px; font-size:0.85rem; cursor:pointer;">
+                                        <input type="checkbox" id="sysAutoPostHold" checked>
+                                        <span>アプリの外で変わった予定は、確かめるまで投稿しない</span>
+                                    </label>
+                                    <p style="margin:0; font-size:0.75rem; color:var(--text-sub);">
+                                        スプレッドシートが直接書きかえられて投稿の内容が変わったときは、自動投稿を待ちます。週案の画面で「このままでよい」か「元に戻す」を選び、「いま投稿する」を押すと届きます。次の登校日になる前にアプリを開かないと、その日の予定は届きません。
+                                    </p>
                                     <!-- 自動投稿に何が含まれるかを明示する。かつてはAIが書いた「今日の様子」が
                                          教員の確認なしにここから毎日配信されていたため、その旨をはっきり書く。 -->
                                     <p style="margin:6px 0 0; font-size:0.75rem; color:var(--text-sub);">
@@ -1698,6 +1715,8 @@
     <!-- 単元の時数再構成。PDF取込(07)のプレビューUIを借りるため、必ずその後に読み込む。 -->
     <?!= include('App_Js_17_UnitMasterAI'); ?>
     <?!= include('App_Js_18_UnitMasterCheck'); ?>
+    <!-- アプリの外（スプレッドシートの直接の編集）で変わった所の知らせ -->
+    <?!= include('App_Js_19_OutsideChanges'); ?>
 
 </body>
 
