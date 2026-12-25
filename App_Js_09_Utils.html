@@ -11,27 +11,48 @@
         if (!str) return '';
         return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
+    /** 属性の値（value="…" など）に入れる文字を、ただの文字として扱われる形にします。 */
     function escAttr(str) {
-        if (!str) return '';
-        return String(str).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        return escHtml(str).replace(/'/g, '&#39;');
+    }
+    /**
+     * onclick="…" の中に書く引数を、引用符ごと作ります。
+     *   例: 'onclick="deleteTaskById(' + escJsArg(t.id) + ')"'
+     *
+     * ⚠️ onclick="deleteTaskById(\'' + escAttr(t.id) + '\')" と書かないこと。ブラウザは
+     *    属性の &#39; を ' に戻してから JavaScript として読むので、値に ' が入っていると
+     *    文字列がそこで終わり、続きがプログラムとして動いてしまう。
+     *    スプレッドシートのマスには、先生のほかにAIや共有相手も文字を書ける。
+     */
+    function escJsArg(value) {
+        return escAttr(JSON.stringify(value === null || value === undefined ? '' : value));
     }
 
     /**
      * テキスト中の URL と Markdown 形式リンク [表示テキスト](URL) を
      * クリック可能な <a> タグに変換する。
      * escHtml 済みテキストに対して呼ぶこと。
+     *
+     * ⚠️ 作った <a> を、もう一度 URL さがしに通さないこと。[資料](https://a/https://b/…) のように
+     *    URL の中に URL があると、href="…" の途中に <a> が入って属性がそこで終わり、
+     *    続きの文字がプログラムとして動いてしまう（マスを表示しただけで動く）。
      */
     function linkify(escapedHtml) {
         if (!escapedHtml) return '';
-        var md = escapedHtml.replace(
-            /\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/g,
-            '<a href="$2" target="_blank" rel="noopener noreferrer" class="cell-link" onclick="event.stopPropagation()">$1<span class="material-symbols-outlined cell-link-icon">open_in_new</span></a>'
-        );
-        md = md.replace(
-            /(^|[^"=])(https?:\/\/(?:&amp;|[^\s<&])+)/g,
-            '$1<a href="$2" target="_blank" rel="noopener noreferrer" class="cell-link" onclick="event.stopPropagation()">$2<span class="material-symbols-outlined cell-link-icon">open_in_new</span></a>'
-        );
-        return md;
+        function link(url, text) {
+            return '<a href="' + url + '" target="_blank" rel="noopener noreferrer" class="cell-link" onclick="event.stopPropagation()">'
+                + text + '<span class="material-symbols-outlined cell-link-icon">open_in_new</span></a>';
+        }
+        // [地の文, 表示テキスト, URL, 地の文, 表示テキスト, URL, …, 地の文] に分かれる
+        var parts = escapedHtml.split(/\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/);
+        var html = '';
+        for (var i = 0; i < parts.length; i += 3) {
+            html += parts[i].replace(/(^|[^"=])(https?:\/\/(?:&amp;|[^\s<&])+)/g, function (_all, before, url) {
+                return before + link(url, url);
+            });
+            if (i + 2 < parts.length) html += link(parts[i + 2], parts[i + 1]);
+        }
+        return html;
     }
 
     function openLinkInsertDialog(target) {

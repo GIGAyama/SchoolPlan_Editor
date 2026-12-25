@@ -316,13 +316,16 @@
     }
 
     async function applyTimetableToCurrentWeek() {
-        if (!STATE.mondayStr) {
+        // 確認に出した週へ書き込む。確認を開いているあいだに自動保存が済んだり、読み込みに
+        // 失敗したりすると、STATE.mondayStr はほかの週に変わる。
+        var mondayStr = STATE.mondayStr;
+        if (!mondayStr) {
             showToast('error', '表示中の週が設定されていません。');
             return;
         }
         var timetable = await confirmTimetableBeforeTransfer(
             '時間割の転記',
-            '<p style="margin:0;">' + escHtml(STATE.mondayStr) + ' 週の月〜金に、保存済みの固定時間割を転記します。'
+            '<p style="margin:0;">' + escHtml(mondayStr) + ' 週の月〜金に、保存済みの固定時間割を転記します。'
             + '対象の時程・朝学習・各校時は上書きされます。</p>');
         if (!timetable) return;
 
@@ -331,20 +334,17 @@
             .withSuccessHandler(function (res) {
                 if (res.success) {
                     showToast('success', '' + res.message);
-                    // 転記でサーバー側の週が書き換わった。手元の編集内容・履歴は
-                    // 転記前のものなので、モードごと捨てて読み直す。
-                    if (typeof p2DiscardLocalEdits === 'function') p2DiscardLocalEdits();
-                    // 転記でサーバーの週が書き換わったので、転記前の週キャッシュを必ず捨てる。
-                    // 残したままだと doLoadWeeklyPlan() が転記前の内容を先に描いてしまい、
-                    // それを保存すると転記した時間割が古い内容で上書きされて消える。
-                    p2InvalidateWeekCache();
-                    doLoadWeeklyPlan(); // 転記後、週案を再読み込み（自動保存をスキップ）
+                    // 転記でサーバー側の週が書き換わった。手元の編集内容・履歴も、週キャッシュも
+                    // 転記前のものなので、まとめて捨てて読み直す（自動保存はしない）。
+                    // 残すと転記前の内容を先に描いてしまい、それを保存すると、
+                    // 転記した時間割が古い内容で上書きされて消える。
+                    p2InvalidateWeekCache(true);
                 } else {
                     showToast('error', 'エラー: ' + res.error);
                 }
             })
             .withFailureHandler(_onCommError)
-            .applyTimetableToWeek(STATE.mondayStr);
+            .applyTimetableToWeek(mondayStr);
     }
 
     // ===== 長期休業期間設定 & 年間一括転記 =====
@@ -589,7 +589,7 @@
             opt.style.color = '#dc3545';
             select.insertBefore(opt, select.firstChild);
             select.value = savedModel;
-            warningDiv.innerHTML = '<strong>⚠ 注意:</strong> 現在設定されているモデル「' + savedModel + '」は利用可能なモデル一覧に含まれていません。モデルが廃止された可能性があります。別のモデルを選択してください。';
+            warningDiv.innerHTML = '<strong>⚠ 注意:</strong> 現在設定されているモデル「' + escHtml(savedModel) + '」は利用可能なモデル一覧に含まれていません。モデルが廃止された可能性があります。別のモデルを選択してください。';
             warningDiv.style.display = 'block';
         }
         delete select.dataset.pendingValue;
@@ -684,7 +684,8 @@
                 modelSelect.dataset.pendingValue = res.geminiModelName || 'gemini-2.5-flash';
                 loadGeminiModels(false);
 
-                // 担当学年の反映
+                // 担当学年の反映（起動時に取れていなかったときや、学級を切り替えたあとのために、手元の学年もそろえる）
+                if (typeof NW !== 'undefined' && NW.onGradeKnown_) NW.onGradeKnown_(res.grade || '3');
                 var gradeSelect = document.getElementById('sysGradeSelect');
                 if (gradeSelect) {
                     gradeSelect.value = res.grade || '3';
@@ -779,7 +780,7 @@
                 + (meta ? '<div style="font-size:0.78rem; color:var(--text-sub);">' + escHtml(meta) + '</div>' : '')
                 + '</div>'
                 + '<button class="btn btn-outline" style="flex:none; font-size:0.78rem; padding:4px 10px;"'
-                + ' onclick="deleteMyTrigger(\'' + escAttr(t.id) + '\')">解除</button>'
+                + ' onclick="deleteMyTrigger(' + escJsArg(t.id) + ')">解除</button>'
                 + '</div>';
         }).join('');
     }

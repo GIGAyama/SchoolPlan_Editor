@@ -52,7 +52,8 @@ test('編集開始時のスナップショットで未保存判定とキャン�
   // days と比べる未保存判定では「操作したのに変更なし」と誤判定して保存が飛ぶ
   assert.match(core, /editBaseline: null,/);
   assert.doesNotMatch(core, /editBuffer/);
-  assert.match(fnBody('hasUnsavedChanges'), /STATE\.editBaseline \|\| STATE\.weekData\.days/);
+  assert.match(fnBody('savedWeekDays'), /STATE\.editBaseline \|\| STATE\.weekData\.days/);
+  assert.match(fnBody('hasUnsavedChanges'), /savedWeekDays\(\)/);
   assert.match(fnBody('exitEditMode'), /STATE\.weekData\.days = baseline/);
   // 巻き戻した途中の状態を指す履歴を残すと、次の「元に戻す」で捨てた変更が復活する
   assert.match(fnBody('exitEditMode'), /STATE\.undoStack = \[\]/);
@@ -60,8 +61,9 @@ test('編集開始時のスナップショットで未保存判定とキャン�
   assert.match(fnBody('syncEditBaseline'), /STATE\.editBaseline = null/);
   // 出入りの全経路が通る updateEditUI でスナップショットを取り／捨てする
   assert.match(fnBody('updateEditUI'), /syncEditBaseline\(\)/);
-  // 保存が通ったらスナップショットは捨てる（直後の cancelEdit が巻き戻さないように）
-  assert.match(fnBody('adoptSavedWeekDays'), /STATE\.editBaseline = null/);
+  // 保存が通ったら、スナップショットは保存された内容に置き換える（直後の cancelEdit が
+  // 保存前へ巻き戻さないように）。動きは week-data-integrity で確かめる
+  assert.match(fnBody('adoptSavedWeekDays'), /STATE\.editBaseline = .*JSON\.stringify\(saved\)/);
 });
 
 test('セル操作は入力欄の内容を取り込んでから days を読み書きする', () => {
@@ -177,8 +179,10 @@ test('編集モードのタッチ操作用に選択セルのハンドルを1つ�
   assert.match(css, /\.cell-action-handle \{/);
   // App_Css.html は保守性の警告閾値(5000行)に達しているので追加分は別ファイルに置く
   assert.match(read('App.html'), /include\('App_Css_04_CellOps'\)/);
-  // 編集モードの選択セルは背景を塗らない（入力文字が読みにくくなる）
-  assert.match(css, /\.edit-mode \.grid-cell\.selected \{[\s\S]*background: white !important;/);
+  // 編集モードの選択セルは背景を塗らない（入力文字が読みにくくなる）。
+  // 白で固定もしない（文字の色は表示テーマで変わるので、暗い画面では白地に薄い灰色になる）
+  assert.match(css, /\.edit-mode \.grid-cell\.selected \{\s*background: var\(--surface\) !important;/);
+  assert.match(read('App_Css.html'), /\.edit-mode \.grid-cell:not\(\.grid-label\):not\(\.grid-header\) \{\s*background: var\(--surface\);/);
 });
 
 test('セル上に常時出すボタンは置かず、⋮ のメニューに集約する', () => {

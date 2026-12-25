@@ -290,6 +290,23 @@ function formatDate(date) {
   return Utilities.formatDate(date, Session.getScriptTimeZone() || "Asia/Tokyo", "yyyy/MM/dd");
 }
 
+/**
+ * マスの値を、画面へ渡せる文字にします。
+ *
+ * getValues() は、マスの中身によって数値や日付をそのまま返す。文字の欄でも、「10/15」と
+ * 書かれたマスはスプレッドシートが日付にしていることがある。日付が1つ混ざるだけで
+ * google.script.run の戻り値は全体が null になり、一覧が1件も出なくなる。
+ * @param {*} value セルの値
+ * @param {string} [datePattern] 日付だったときの書式
+ * @returns {string}
+ */
+function cellText_(value, datePattern) {
+  if (value instanceof Date) {
+    return isNaN(value.getTime()) ? '' : Utilities.formatDate(value, 'JST', datePattern || 'yyyy/MM/dd');
+  }
+  return p2Text_(value);
+}
+
 /** 
  * 指定された日付が含まれる週の、月曜日の日付を算出します。 
  */

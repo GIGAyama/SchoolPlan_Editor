@@ -518,8 +518,9 @@ function generateWeeklySummary(mondayStr, force) {
  * 同一週番号の日曜日の行の振り返りセルへ保存します。
  * @param {string} mondayStr "yyyy/MM/dd" 週の月曜日
  * @param {string} text 週まとめ本文
+ * @param {string} [expectedSheetName] クライアントが書き込むつもりだった学級シート名（複数学級モードのとき）
  */
-function saveWeeklySummary(mondayStr, text) {
+function saveWeeklySummary(mondayStr, text, expectedSheetName) {
   try {
     validateParams_({ mondayStr, text }, {
       mondayStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ },
@@ -529,6 +530,12 @@ function saveWeeklySummary(mondayStr, text) {
     const ss = getSs_();
     const dbSheet = getDbSheet_(ss);
     if (!dbSheet) throw new Error('データベースシートが見つかりません');
+    // 週案の保存（saveWeeklyPlanDataV2）と同じ照合。学級を切り替えた直後に届くと、
+    // 別の学級の週まとめを上書きしてしまう。
+    if (expectedSheetName && expectedSheetName !== dbSheet.getName()) {
+      throw new Error(`保存先の学級が「${dbSheet.getName()}」に切り替わっているため、`
+        + `「${expectedSheetName}」の週まとめを保存できませんでした。元の学級へ戻してから、もう一度保存してください。`);
+    }
     const dbData = dbSheet.getDataRange().getValues();
 
     const sundayIdx = findSundayRowIndexByWeek_(dbData, cols, mondayStr);

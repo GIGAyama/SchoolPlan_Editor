@@ -616,11 +616,19 @@ function getWeeklyPlanDataV2(mondayDateStr) {
   }
 }
 
+/**
+ * 行の1マスに、画面から届いた値を入れます。変わったら true を返します。
+ *
+ * 「変わったか」は、画面へ渡したときと同じ文字（p2Text_）どうしで比べる。スプレッドシートで
+ * 直接打たれたマスには、数や日付として入っているものがあり（「4-2」は日付になる）、画面には
+ * 文字にして渡している。値のまま比べると、先生がさわっていなくても「変わった」ことになり、
+ * 日付のマスが「Thu Apr 02 2026 …」という文字に固まってしまう。
+ */
 function p2SetRowValue_(row, cols, key, value) {
   const col = cols[key];
   if (!col) return false;
   const normalized = value === null || value === undefined ? '' : value;
-  if (row[col - 1] === normalized) return false;
+  if (p2Text_(row[col - 1]) === p2Text_(normalized)) return false;
   row[col - 1] = normalized;
   return true;
 }
@@ -747,11 +755,6 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
       days: { required: true, isArray: true }
     });
 
-    const subjectErrors = validateDaysSubjects_(days);
-    if (subjectErrors.length > 0) {
-      return { success: false, error: '教科名の入力に誤りがあるため保存できません。\n' + subjectErrors.join('\n') };
-    }
-
     const ss = getSs_();
     const dbSheet = getDbSheet_(ss);
     if (!dbSheet) throw new Error('データベースシートが見つかりません');
@@ -832,7 +835,18 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
       };
     }
 
+    // protect:false はサーバ内部の復元だけが使う
     const protect = !(options && options.protect === false);
+
+    // 教科の書きかたの検査。シートにもう書いてある文字は通す（validateDaysSubjects_）。
+    // 競合の判定よりあとに置くこと。先に見ると、開いたあとにシート側で直された教科が
+    // 「先生の打ちまちがい」に見え、読み込み直せばよいことが伝わらない。
+    // 復元は、そのとき入っていた内容へそのまま戻す操作なので、検査しない。
+    const subjectErrors = protect ? validateDaysSubjects_(days, beforeDays) : [];
+    if (subjectErrors.length > 0) {
+      return { success: false, error: '教科名の入力に誤りがあるため保存できません。\n' + subjectErrors.join('\n') };
+    }
+
     let restorePointId = '';
 
     const protectAt = Date.now();

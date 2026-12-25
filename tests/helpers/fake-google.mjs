@@ -93,6 +93,32 @@ export class FakeGoogle {
   cellFormat(sheet, r, c) { return sheet.formats[`${r},${c}`] || sheet.formats[`col,${c}`] || null; }
   setCellFormat(sheet, r, c, fmt) { sheet.formats[`${r},${c}`] = fmt; }
 
+  /**
+   * 行・列を入れる・消すとき、マスごとに持っている表示形式も一緒に動かす。
+   * 入れた行・列は、となりの形式を引きつぐ（inheritFromBefore なら前、そうでなければ後ろ）。
+   * @param {Object} map 'r,c' → 形式（列まるごとの 'col,c' も混ざる）
+   */
+  shiftCells(map, isRow, startIndex, count, inserting, inheritFromBefore) {
+    const moved = {};
+    const source = inheritFromBefore ? startIndex : startIndex + 1; // 引きつぐもと（動かす前の1始まり）
+    const put = (r, c, value) => { moved[`${r},${c}`] = value; };
+    for (const [key, value] of Object.entries(map)) {
+      const [first, second] = key.split(',');
+      const at = isRow ? Number(first) : Number(second);
+      if (isRow && first === 'col') { moved[key] = value; continue; }
+      const place = (position) => (isRow ? put(position, second, value) : put(first, position, value));
+      if (inserting) {
+        place(at > startIndex ? at + count : at);
+        if (at === source) for (let i = 1; i <= count; i++) place(startIndex + i);
+      } else if (at <= startIndex) {
+        place(at);
+      } else if (at > startIndex + count) {
+        place(at - count);
+      }
+    }
+    return moved;
+  }
+
   /** USER_ENTERED の読み替え（近似）。戻り値 { value, format } */
   interpretUserEntered(input, existingFormat) {
     if (typeof input !== 'string') return { value: input === null || input === undefined ? '' : input };
@@ -357,6 +383,10 @@ export class FakeGoogle {
         const sheet = bySheetId(rg.sheetId);
         if (sheet) {
           const count = rg.endIndex - rg.startIndex;
+          const inserting = kind === 'insertDimension';
+          const isRow = rg.dimension === 'ROWS';
+          sheet.formats = this.shiftCells(sheet.formats, isRow, rg.startIndex, count, inserting, body.inheritFromBefore);
+          sheet[isRow ? 'rowCount' : 'columnCount'] += inserting ? count : -count;
           if (rg.dimension === 'ROWS') {
             if (kind === 'insertDimension') sheet.grid.splice(rg.startIndex, 0, ...Array.from({ length: count }, () => []));
             else sheet.grid.splice(rg.startIndex, count);

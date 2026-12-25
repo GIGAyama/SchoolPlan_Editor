@@ -228,6 +228,52 @@ function recordPostedSchedule_(fingerprint) {
 }
 
 /**
+ * 1年生向けの、教科名の読み。
+ * ⚠️ 学級通信の表が使う SUBJECT_HIRAGANA_MAP（App_Js_06_Newsletter.html）と同じ中身にそろえること。
+ *    画面とサーバーで1つの定義を共有できないため2か所にある（tests/classroom-post.test.mjs が突き合わせる）。
+ */
+const CLASSROOM_SUBJECT_HIRAGANA_ = {
+  '国語': 'こくご',
+  '社会': 'しゃかい',
+  '算数': 'さんすう',
+  '理科': 'りか',
+  '生活': 'せいかつ',
+  '音楽': 'おんがく',
+  '図画工作': 'ずがこうさく',
+  '家庭': 'かてい',
+  '体育': 'たいいく',
+  '中体育': 'なかたいいく',
+  '外体育': 'そとたいいく',
+  '外国語': 'がいこくご',
+  '外国語活動': 'がいこくごかつどう',
+  '道徳': 'どうとく',
+  '総合': 'そうごう',
+  '特活': 'とっかつ',
+  '学活': 'がっかつ',
+  '学級活動': 'がっきゅうかつどう',
+  '図工': 'ずこう',
+  '図書': 'としょ',
+  '書写': 'しょしゃ',
+  '行事': 'ぎょうじ',
+  '給食': 'きゅうしょく',
+  '掃除': 'そうじ',
+  '委員会': 'いいんかい'
+};
+
+/**
+ * 教科の欄の文字のうち、知っている教科名だけをひらがなにします。
+ * 分け合いの書きかた（「国語1/3 行事2/3」「国語、算数」「音楽（専科）」）は、
+ * 分数・区切り・かっこをそのまま残します。
+ * @param {string} text
+ * @returns {string}
+ */
+function subjectNamesToHiragana_(text) {
+  return String(text).replace(/[^\s\d\/.０-９／．、，,・＋+→（）()「」]+/g, name =>
+    Object.prototype.hasOwnProperty.call(CLASSROOM_SUBJECT_HIRAGANA_, name)
+      ? CLASSROOM_SUBJECT_HIRAGANA_[name] : name);
+}
+
+/**
  * 次の登校日の予定をClassroomへ投稿するコアロジック。
  * UI非依存。スキップ時/投稿時を表す結果オブジェクトを返し、異常時は例外を送出します。
  * @param {{manual?: boolean, situationText?: string}} [options]
@@ -298,23 +344,33 @@ function postScheduleToClassroom_core_(options) {
     const targetDate = foundRowData[dbCols.DATE - 1];
     const formattedDateString = jstLabel_(targetDate);
 
+    // 担当学年が1年生のときは、子どもが自分で読めるように予定をひらがなで出す。
+    // 見出し・曜日・教科名はここで直す。AIは使わないので、自動投稿でも同じに効く。
+    const forFirstGrade = parseInt(tGetProp_(SCRIPT_PROP_GRADE), 10) === 1;
+    const label = (kanji, hiragana) => (forFirstGrade ? hiragana : kanji);
+    const subjectText = (text) => (forFirstGrade ? subjectNamesToHiragana_(text) : text);
+    const headingDate = forFirstGrade
+      ? `${Utilities.formatDate(targetDate, "JST", "yyyy/MM/dd")}（${['にち', 'げつ', 'か', 'すい', 'もく', 'きん', 'ど'][jstDow_(targetDate)]}）`
+      : formattedDateString;
+
     // 次の登校日（あした）の行から値を取得するヘルパー。
     const nextCell = (key) => (dbCols[key] ? (foundRowData[dbCols[key] - 1] || '').toString().trim() : '');
     // 本日（きょう）の行から値を取得するヘルパー。本日の行が無い場合は空文字。
     const todayCell = (key) => (dbCols[key] && todayRowData ? (todayRowData[dbCols[key] - 1] || '').toString().trim() : '');
 
     // 「あしたのよてい📅」: 次の登校日の行事・朝学習・1〜6校時の教科名と単元名
-    let postText = `あしたのよてい📅（${formattedDateString}）\n\n`;
+    let postText = `あしたのよてい📅（${headingDate}）\n\n`;
     const event = nextCell('EVENT');
-    if (event) postText += `行事：${event}\n`;
+    if (event) postText += `${label('行事', 'ぎょうじ')}：${event}\n`;
     const morning = nextCell('MORNING');
-    if (morning) postText += `朝学習：${morning}\n`;
+    if (morning) postText += `${label('朝学習', 'あさがくしゅう')}：${subjectText(morning)}\n`;
     const periodLabels = ['１', '２', '３', '４', '５', '６'];
     for (let n = 1; n <= 6; n++) {
       const subject = nextCell('PERIOD' + n);
       if (!subject) continue;
       const unit = nextCell('UNIT' + n);
-      postText += `${periodLabels[n - 1]}時間目：${subject}` + (unit ? `「${unit}」` : '') + `\n`;
+      postText += `${periodLabels[n - 1]}${label('時間目', 'じかんめ')}：${subjectText(subject)}`
+        + (unit ? `「${unit}」` : '') + `\n`;
     }
 
     // 「きょうのかだい🏚️」: 本日の行の課題をリストアップ
@@ -331,10 +387,12 @@ function postScheduleToClassroom_core_(options) {
       itemList.forEach(it => { postText += `・${it}\n`; });
     }
 
-    // 担当学年が1年生の場合は、予定部分の漢字をすべてひらがなに自動変換する（子どもが自分で読めるように）。
+    // 1年生の残りの漢字（単元名・持ち物など）は Gemini に読みを付けてもらう。ただし
+    // **先生がボタンを押したときだけ**。自動投稿は先生の見ていないところで走るので、
+    // ここから外部のAIへ送ってはいけない（docs/privacy-policy.html の「いずれもボタンを
+    // 押さなければ動きません」）。以前は自動投稿でも毎日送っていた。
     // Gemini未設定・変換失敗時は convertTextToHiragana_ が元の文章を返すため、投稿処理は継続する。
-    const grade = parseInt(tGetProp_(SCRIPT_PROP_GRADE), 10);
-    if (grade === 1 && typeof convertTextToHiragana_ === 'function') {
+    if (forFirstGrade && isManual) {
       postText = convertTextToHiragana_(postText);
     }
 

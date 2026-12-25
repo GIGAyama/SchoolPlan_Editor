@@ -398,27 +398,60 @@ function initTaskSheet_(ss) {
   return sheet;
 }
 
+// タスクのシートの列の数と、期日の列（1始まり）
+const TASK_COLUMN_COUNT_ = 8;
+const TASK_DUE_COLUMN_ = 4;
+
+/**
+ * タスクのシートを、画面に出す文字で読みます（期日だけは "yyyy-MM-dd"）。
+ *
+ * 打った文字が「1/15」「30」「15:30」だと、スプレッドシートは日付や数に変えて持ちます。
+ * 値のまま読むと、日付が1つ混ざっただけで一覧が1件も出なくなったり、「30」が
+ * 「1900/01/29」になったりするので、シートに見えているとおりの文字を使います。
+ * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet タスクのシート
+ * @returns {string[][]} 2行目からの各行（8列）。シートの並びどおりで、抜かしません
+ */
+function readTaskRows_(sheet) {
+  const rowCount = sheet.getLastRow() - 1;
+  if (rowCount < 1) return [];
+  const range = sheet.getRange(2, 1, rowCount, TASK_COLUMN_COUNT_);
+  const values = range.getValues({ dateColumns: [TASK_DUE_COLUMN_] });
+  const isDue = index => index === TASK_DUE_COLUMN_ - 1;
+  // 見えている文字は、もう1回通信しないと分からない。数や日付のマスがあるときだけ読む
+  const allText = values.every(row => row.every((value, index) => isDue(index) || typeof value === 'string'));
+  const seen = allText ? values : range.getDisplayValues();
+  return values.map((row, r) => row.map((value, index) => (
+    isDue(index) ? cellText_(value, 'yyyy-MM-dd') : seen[r][index])));
+}
+
+/**
+ * 番号（TaskID）の合うタスクを探します。
+ * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet タスクのシート
+ * @param {string} taskId 画面が持っている番号
+ * @returns {?{rowNumber: number, texts: string[]}} 行番号（1始まり）と、その行の文字。無ければ null
+ */
+function findTaskRow_(sheet, taskId) {
+  const rows = readTaskRows_(sheet);
+  const index = rows.findIndex(texts => isSameTaskId_(texts[0], taskId));
+  return index < 0 ? null : { rowNumber: index + 2, texts: rows[index] };
+}
+
 /**
  * タスク一覧を取得します。
  * @returns {Object[]}
  */
 function getTaskData() {
   try {
-    const ss = getSs_();
-    const sheet = initTaskSheet_(ss);
-    const lastRow = sheet.getLastRow();
-    if (lastRow < 2) return [];
-
-    const data = sheet.getRange(2, 1, lastRow - 1, 8).getValues();
-    return data.map(row => ({
-      id: row[0],
-      content: row[1],
-      resource: row[2],
-      dueDate: row[3] instanceof Date ? Utilities.formatDate(row[3], "JST", "yyyy-MM-dd") : row[3],
-      source: row[4],
-      status: row[5] || '未着手',
-      priority: row[6] || '中',
-      memo: row[7] || ''
+    const sheet = initTaskSheet_(getSs_());
+    return readTaskRows_(sheet).map(texts => ({
+      id: texts[0],
+      content: texts[1],
+      resource: texts[2],
+      dueDate: texts[3],
+      source: texts[4],
+      status: texts[5] || '未着手',
+      priority: texts[6] || '中',
+      memo: texts[7]
     })).filter(t => t.id); // IDが空の行は除外
   } catch (e) {
     logError('getTaskData', e);
@@ -472,10 +505,9 @@ function saveTasksBulk(tasks) {
 }
 
 /**
- * TaskID同士を型に依存せず比較します。
- * getValues() はセルの内容によっては TaskID を数値などの非文字列として返すため、
- * クライアントから渡される文字列の taskId と厳密等価（===）で比較すると
- * 一致せず、更新・削除が無言で失敗する。前後空白を除いた文字列同士で比較する。
+ * TaskID同士を、前後の空白を除いた文字どうしで比較します。
+ * シート側の番号は readTaskRows_ の文字（見えているとおり）を渡すこと。値のまま渡すと、
+ * 「1-1」のように日付に変わった番号が、画面の持っている番号と合わなくなる。
  * @param {*} a
  * @param {*} b
  * @returns {boolean}
@@ -492,25 +524,25 @@ function isSameTaskId_(a, b) {
  */
 function updateTask(taskId, updates) {
   try {
-    const ss = getSs_();
-    const sheet = initTaskSheet_(ss);
-    const data = sheet.getDataRange().getValues();
+    const sheet = initTaskSheet_(getSs_());
+    const found = findTaskRow_(sheet, taskId);
+    if (!found) return false;
 
-    for (let i = 1; i < data.length; i++) {
-      if (isSameTaskId_(data[i][0], taskId)) {
-        // パフォーマンス: 変更対象を1回のバッチ書き込みで更新
-        const row = data[i];
-        while (row.length < 8) row.push('');
-        if (updates.content !== undefined) row[1] = updates.content;
-        if (updates.resource !== undefined) row[2] = updates.resource;
-        if (updates.dueDate !== undefined) row[3] = updates.dueDate;
-        if (updates.priority !== undefined && ['高', '中', '低'].indexOf(updates.priority) >= 0) row[6] = updates.priority;
-        if (updates.memo !== undefined) row[7] = updates.memo;
-        sheet.getRange(i + 1, 1, 1, row.length).setValues([row]);
-        return true;
-      }
+    const next = found.texts.slice();
+    if (updates.content !== undefined) next[1] = p2Text_(updates.content);
+    if (updates.resource !== undefined) next[2] = p2Text_(updates.resource);
+    if (updates.dueDate !== undefined) next[3] = p2Text_(updates.dueDate);
+    if (updates.priority !== undefined && ['高', '中', '低'].indexOf(updates.priority) >= 0) next[6] = updates.priority;
+    if (updates.memo !== undefined) next[7] = p2Text_(updates.memo);
+
+    // 書くのは、変えた欄だけ。行ごと書くと、さわっていない欄まで見えている文字で置きかわる
+    // （時刻まで持っている日付のマスから、時刻が消えるなど）。
+    const changed = next.map((text, index) => (text === found.texts[index] ? 0 : index + 1)).filter(Boolean);
+    for (const group of p2GroupConsecutiveNumbers_(changed)) {
+      sheet.getRange(found.rowNumber, group[0], 1, group.length)
+        .setValues([next.slice(group[0] - 1, group[0] - 1 + group.length)]);
     }
-    return false;
+    return true;
   } catch (e) {
     logError('updateTask', e);
     return false;
@@ -525,17 +557,11 @@ function updateTask(taskId, updates) {
  */
 function updateTaskStatus(taskId, newStatus) {
   try {
-    const ss = getSs_();
-    const sheet = initTaskSheet_(ss);
-    const data = sheet.getDataRange().getValues();
-    
-    for (let i = 1; i < data.length; i++) {
-      if (isSameTaskId_(data[i][0], taskId)) {
-        sheet.getRange(i + 1, 6).setValue(newStatus);
-        return true;
-      }
-    }
-    return false;
+    const sheet = initTaskSheet_(getSs_());
+    const found = findTaskRow_(sheet, taskId);
+    if (!found) return false;
+    sheet.getRange(found.rowNumber, 6).setValue(newStatus);
+    return true;
   } catch (e) {
     logError('updateTaskStatus', e);
     return false;
@@ -549,17 +575,11 @@ function updateTaskStatus(taskId, newStatus) {
  */
 function deleteTask(taskId) {
   try {
-    const ss = getSs_();
-    const sheet = initTaskSheet_(ss);
-    const data = sheet.getDataRange().getValues();
-    
-    for (let i = 1; i < data.length; i++) {
-      if (isSameTaskId_(data[i][0], taskId)) {
-        sheet.deleteRow(i + 1);
-        return true;
-      }
-    }
-    return false;
+    const sheet = initTaskSheet_(getSs_());
+    const found = findTaskRow_(sheet, taskId);
+    if (!found) return false;
+    sheet.deleteRow(found.rowNumber);
+    return true;
   } catch (e) {
     logError('deleteTask', e);
     return false;

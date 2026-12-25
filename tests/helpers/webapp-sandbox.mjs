@@ -171,6 +171,9 @@ export function bootClient(options = {}) {
     showToast = function (type, msg) { __toasts.push([type, msg]); };
     renderWeekGrid = function (days) { __renders.push(JSON.parse(JSON.stringify(days))); };
     rerenderGridPreservingFocus = function () { renderWeekGrid(STATE.weekData.days); };
+    // 入力欄との照らし合わせそのものを確かめるテストのために、本物も名前を変えて残す
+    // （使うときは gridInputs: true を渡す）。
+    realCollectCurrentEditData = collectCurrentEditData;
     // 実物は入力欄の値からその都度組み立て直す（days とは別の配列になる）。
     // 同じ配列を返してしまうと gridDiffersFromSaved が常に「差なし」になり、
     // 保存の往復中に増えた変更を拾い直す仕組みが検査できない。

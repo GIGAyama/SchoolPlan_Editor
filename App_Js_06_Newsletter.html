@@ -2413,7 +2413,7 @@
             var autoLabel = schedClosedLabel_(day);
             var curLabel = overrides.hasOwnProperty(closedKey) ? overrides[closedKey] : schedClosedText_(autoLabel, true);
             Swal.fire({
-                title: schedHeadLabel_(day) + ' を休みの日にする',
+                title: escHtml(schedHeadLabel_(day)) + ' を休みの日にする',
                 input: 'text',
                 inputValue: curLabel,
                 inputLabel: '列に縦に入れる名前（例: ふりかえきゅうじつ）。空にすると授業のある日として出します。',
@@ -2438,7 +2438,7 @@
             var overKey = 'period_' + periodIdx + '_' + dayIdx;
             var hasOverride = overrides.hasOwnProperty(overKey);
             Swal.fire({
-                title: day.dayLabel + ' ' + (periodIdx + 1) + '校時',
+                title: escHtml(day.dayLabel) + ' ' + (periodIdx + 1) + '校時',
                 html: '<div style="text-align:left;">'
                     + '<label style="font-size:0.85rem;font-weight:600;">教科</label>'
                     + '<input id="swalSchedSubj" class="swal2-input" value="' + escHtml(per.subject || '') + '" style="margin-top:4px;">'
@@ -2511,7 +2511,7 @@
             // 朝の欄も「学習」の下に「漢字テスト⑥」と2行で書くので、複数行で編集させる
             if (rowType === 'morning') asList = true;
             Swal.fire({
-                title: day.dayLabel + ' - ' + (labels[rowType] || rowType),
+                title: escHtml(day.dayLabel) + ' - ' + (labels[rowType] || rowType),
                 input: asList ? 'textarea' : 'text',
                 inputValue: curVal,
                 showCancelButton: true,
@@ -3347,12 +3347,18 @@
         });
     };
 
+    /** 編集欄の HTML を、画面に見えているとおりの文字にします（&amp; は & に、<br> は改行に）。 */
+    function nwPlainText_(html) {
+        var withBreaks = String(html || '').replace(/<br\s*\/?>/gi, '\n');
+        return new DOMParser().parseFromString('<body>' + withBreaks, 'text/html').body.textContent.replace(/\u00a0/g, ' ');
+    }
+
     // ---- AI: 既存テキストのリライト ----
     NW.aiRewriteBlock = function (id) {
         var block = NW.blocks.find(function (b) { return b.id === id; });
         if (!block) return;
         NW.saveEditable();
-        var plainText = block.content.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '');
+        var plainText = nwPlainText_(block.content);
         if (!plainText.trim()) { showToast('error', 'リライトするテキストがありません'); return; }
         Swal.fire({
             title: 'AIでリライト',
@@ -3390,7 +3396,8 @@
                 .withSuccessHandler(function (res) {
                     if (!res.success) { showToast('error', 'リライト失敗: ' + res.error); return; }
                     NW.pushHistory();
-                    var newContent = res.text.replace(/\n/g, '<br>');
+                    // 返事は文字として入れる（本文には週案のマスの文字が写っていることがある）
+                    var newContent = escHtml(res.text).replace(/\n/g, '<br>');
                     // Update DOM element first so NW.saveEditable() inside NW.render() picks up new content
                     // 記事は見出しと本文の2つが編集欄なので、本文のほうを差し替える
                     var el = document.querySelector('[data-block-id="' + id + '"] '
@@ -3596,8 +3603,8 @@
                         + '<td style="padding:8px;text-align:center;">' + escHtml(item.mondayStr) + '</td>'
                         + '<td style="padding:8px;text-align:center;font-size:0.78rem;color:#5f6368;">' + escHtml(item.savedAt) + '</td>'
                         + '<td style="padding:8px;text-align:center;white-space:nowrap;">'
-                        + '<button class="btn btn-primary btn-sm" onclick="NW.doLoadFromSheet(\'' + item.fileId + '\');Swal.close();">開く</button> '
-                        + '<button class="btn btn-outline btn-sm" style="color:#ea4335;border-color:#ea4335;" onclick="NW.doDeleteFromSheet(' + item.rowIndex + ',\'' + item.fileId + '\');Swal.close();">削除</button>'
+                        + '<button class="btn btn-primary btn-sm" onclick="NW.doLoadFromSheet(' + escJsArg(item.fileId) + ');Swal.close();">開く</button> '
+                        + '<button class="btn btn-outline btn-sm" style="color:#ea4335;border-color:#ea4335;" onclick="Swal.close();NW.doDeleteFromSheet(' + Number(item.rowIndex) + ',' + escJsArg(item.fileId) + ')">削除</button>'
                         + '</td></tr>';
                 });
                 html += '</tbody></table></div>';

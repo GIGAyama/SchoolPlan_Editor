@@ -114,12 +114,23 @@
         }
     }
 
+    /**
+     * 1年生の担任がボタンから投稿するときの断り書き。ほかの学年では空文字。
+     * 1年生は残りの漢字の読みを Gemini に付けてもらう（05_Classroom.gs）ので、
+     * 予定の文が外部のAIへ送られることを、押す前に知らせる。
+     */
+    function _firstGradeAiNote() {
+        return Number(STATE.grade) === 1
+            ? '担当学年が1年なので、Gemini APIキーを設定しているときは、漢字をひらがなに直すために予定の文をAI（Gemini）へ送ります。'
+            : '';
+    }
+
     function postScheduleToClassroomWeb(btn) {
         _runToolAction(btn, {
             method: 'postScheduleToClassroomFromWeb',
             busyLabel: '投稿中...',
             confirmTitle: '明日の予定を投稿',
-            confirmText: '次の登校日の予定をGoogle Classroomへ投稿します。よろしいですか？',
+            confirmText: '次の登校日の予定をGoogle Classroomへ投稿します。' + _firstGradeAiNote() + 'よろしいですか？',
             confirmButton: '投稿する'
         });
     }
@@ -150,6 +161,7 @@
                 var note = res.available
                     ? 'AIが「今日の予定」から作った<strong>下書き</strong>です。実際に見ていない出来事が混ざっていないか確認し、事実と違うところは必ず直してから投稿してください。'
                     : escHtml(res.message || '下書きは作れませんでした。') + '<br>ご自分で入力するか、「今日の様子なしで投稿」を選んでください。';
+                if (_firstGradeAiNote()) note += '<br>' + _firstGradeAiNote();
 
                 return Swal.fire({
                     title: '今日の様子をつけて投稿',
@@ -392,7 +404,7 @@
                     return wizFieldHtml('wizCourseName', '連携クラス名', 'text', wiz.courseName, '例：4年1組 令和7年度',
                         'Classroomのクラス名を正確に入力します（設定タブでは一覧から選択もできます）。')
                         + wizFieldHtml('wizPostHour', '「明日の予定」自動投稿時刻（0〜23時・空欄で無効）', 'number', wiz.postHour, '例：16',
-                            '設定すると、毎日この時刻に翌日の時間割・宿題・持ち物をClassroomへ自動投稿します。');
+                            '設定すると、毎日この時刻に、次の登校日の時間割・持ち物と、投稿した日の宿題をClassroomへ自動投稿します。');
                 },
                 collect: function (popup) {
                     var el1 = popup.querySelector('#wizCourseName');
