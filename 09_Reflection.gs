@@ -3,7 +3,7 @@
  *
  * データベースシートの以下の列を利用します。
  *  - 「振り返り」（例: AA列）: その日の教育活動に対する成果・課題・予定との変更点のテキスト。
- *      ※週まとめは、同一週番号の「日曜日」の行のこのセルに保存します。
+ *      ※週まとめは、同一週番号の「日曜日」の行のこのセルに、見出し（WEEK_SUMMARY_MARKER）を付けて保存します。
  *  - 「振り返り状態」: ""(未記入) / "保留"(あとで書く) / "完了"。無ければ末尾に自動追加します。
  *
  * その週の授業がある全ての日の振り返りが「完了」になったタイミングで、
@@ -14,7 +14,7 @@
 const REFLECTION_STATUS_DONE = '完了';
 const REFLECTION_STATUS_HOLD = '保留';
 
-// 日曜日に授業があった週で、日次振り返りと週まとめを同一セルに共存させるための見出しマーカー
+// 日曜日の「振り返り」の欄で、ここから下が週まとめ、という見出し
 const WEEK_SUMMARY_MARKER = '【週まとめ】';
 
 /**
@@ -100,20 +100,35 @@ function findSundayRowIndexByWeek_(dbData, cols, mondayStr) {
 }
 
 /**
- * 日曜日の行の振り返りセルから「週まとめ」部分を取り出します。
- * 日曜日に授業がない週はセル全体が週まとめ、授業がある週は
- * WEEK_SUMMARY_MARKER 以降が週まとめです。
- * @param {Array} sundayRow 日曜日の行データ
+ * 「振り返り」の欄の文を、その日の振り返りと、週まとめに分けます（日曜日の欄には、両方が入る）。
+ *
+ * 見出しがあれば、そこで分けます。日曜日で見出しが無いのは、授業の無い日曜日に書いた前の版の週まとめか、
+ * その日の振り返りだけのとき。振り返りを書くと「振り返り状態」がかならず付くので、それで見分けます。
+ * いま授業があるかだけで決めると、週まとめを書いたあとで授業を入れた日曜日に、その日の振り返りとして出る。
+ * @param {Array} row データベースの1行分
  * @param {Object} cols 列マップ
- * @returns {string}
+ * @returns {{daily: string, summary: string}}
  */
+function splitReflectionCell_(row, cols) {
+  const text = p2Text_(row[cols.REFLECTION - 1]);
+  const at = text.indexOf(WEEK_SUMMARY_MARKER);
+  if (at >= 0) return { daily: text.slice(0, at).trimEnd(), summary: text.slice(at + WEEK_SUMMARY_MARKER.length).trim() };
+
+  const date = row[cols.DATE - 1];
+  const isSunday = date instanceof Date && date.getDay() === 0;
+  const isWritten = rowHasLessons_(row, cols) && !!cols.REFLECTION_STATUS && p2Text_(row[cols.REFLECTION_STATUS - 1]).trim() !== '';
+  return isSunday && !isWritten ? { daily: '', summary: text.trim() } : { daily: text, summary: '' };
+}
+
+/** その日の振り返りと週まとめを、1つの欄に入れる文にします（splitReflectionCell_ の逆）。 */
+function joinReflectionCell_(daily, summary) {
+  if (!daily.trim() && !summary.trim()) return '';
+  return (daily.trim() ? daily.trimEnd() + '\n\n' : '') + WEEK_SUMMARY_MARKER + '\n' + summary;
+}
+
+/** 日曜日の行に入っている週まとめ。無ければ空。 */
 function readWeekSummaryFromRow_(sundayRow, cols) {
-  if (!sundayRow || !cols.REFLECTION) return '';
-  const text = String(sundayRow[cols.REFLECTION - 1] || '').trim();
-  if (!text) return '';
-  if (!rowHasLessons_(sundayRow, cols)) return text;
-  const m = text.indexOf(WEEK_SUMMARY_MARKER);
-  return m >= 0 ? text.substring(m + WEEK_SUMMARY_MARKER.length).trim() : '';
+  return sundayRow && cols.REFLECTION ? splitReflectionCell_(sundayRow, cols).summary : '';
 }
 
 /**
@@ -137,23 +152,10 @@ function writeReflectionCells_(dbSheet, dbData, cols, index, values) {
   cells.forEach(cell => { row[cols[cell.key] - 1] = cell.value; });
 }
 
-/**
- * 週まとめを日曜日の行の振り返りセルへ書き込みます。
- * 日曜日に授業があり日次振り返りが書かれている場合は、それを残したまま
- * WEEK_SUMMARY_MARKER 見出し付きで追記（置換）します。
- * @returns {string} 実際にセルへ書き込んだテキスト
- */
+/** 週まとめを、日曜日の行の「振り返り」の欄へ書きます。その日の振り返りが書いてあれば、上に残します。 */
 function writeWeekSummaryToSunday_(dbSheet, dbData, cols, sundayIdx, summary) {
-  const row = dbData[sundayIdx];
-  let cellText = summary;
-  if (rowHasLessons_(row, cols)) {
-    const existing = String(row[cols.REFLECTION - 1] || '');
-    const markerPos = existing.indexOf(WEEK_SUMMARY_MARKER);
-    const dailyPart = (markerPos >= 0 ? existing.substring(0, markerPos) : existing).trimEnd();
-    cellText = (dailyPart ? dailyPart + '\n\n' : '') + WEEK_SUMMARY_MARKER + '\n' + summary;
-  }
-  writeReflectionCells_(dbSheet, dbData, cols, sundayIdx, { REFLECTION: cellText });
-  return cellText;
+  const { daily } = splitReflectionCell_(dbData[sundayIdx], cols);
+  writeReflectionCells_(dbSheet, dbData, cols, sundayIdx, { REFLECTION: joinReflectionCell_(daily, summary) });
 }
 
 /**
@@ -220,13 +222,6 @@ function getReflectionContext(dateStr, shownSheetName) {
       content: cols['CONTENT' + n] ? String(row[cols['CONTENT' + n] - 1] || '') : ''
     }));
 
-    // 日曜日に授業がある場合、セル内の週まとめ部分は編集対象から除外して日次部分のみ返す
-    let reflection = p2Text_(row[cols.REFLECTION - 1]);
-    if (rowHasLessons_(row, cols)) {
-      const markerPos = reflection.indexOf(WEEK_SUMMARY_MARKER);
-      if (markerPos >= 0) reflection = reflection.substring(0, markerPos).trimEnd();
-    }
-
     return {
       success: true,
       date: dateStr,
@@ -236,7 +231,7 @@ function getReflectionContext(dateStr, shownSheetName) {
       morning: cols.MORNING ? String(row[cols.MORNING - 1] || '') : '',
       hasLessons: rowHasLessons_(row, cols),
       periods: periods,
-      reflection: reflection,
+      reflection: splitReflectionCell_(row, cols).daily,
       status: String(row[cols.REFLECTION_STATUS - 1] || '').trim()
     };
   } catch (e) {
@@ -302,15 +297,13 @@ function saveDailyReflection(dateStr, reflectionText, status, shownSheetName, kn
       const idx = findDbRowIndexByDateStr_(data, cols, dateStr);
       if (idx === -1) throw new Error(`DBに ${dateStr} の行が見つかりません`);
 
-      // 日曜日（週まとめ保存先）の日次振り返りを更新する場合、セル内の週まとめ部分は保持する
-      let text = String(reflectionText || '');
-      const existingCell = p2Text_(data[idx][cols.REFLECTION - 1]);
-      const markerPos = rowHasLessons_(data[idx], cols) ? existingCell.indexOf(WEEK_SUMMARY_MARKER) : -1;
-      const daily = (markerPos >= 0 ? existingCell.substring(0, markerPos) : existingCell).trim();
+      const text = String(reflectionText || '');
+      const { daily: before, summary } = splitReflectionCell_(data[idx], cols);
+      const daily = before.trim();
       if (daily && knownTexts && !knownTexts.concat(text).some(known => String(known).trim() === daily)) return { current: daily };
 
-      if (markerPos >= 0) text = text.trimEnd() + (text.trim() ? '\n\n' : '') + existingCell.substring(markerPos);
-      writeReflectionCells_(plan.sheet, data, cols, idx, { REFLECTION: text, REFLECTION_STATUS: status });
+      writeReflectionCells_(plan.sheet, data, cols, idx,
+        { REFLECTION: summary ? joinReflectionCell_(text, summary) : text, REFLECTION_STATUS: status });
       return plan;
     });
     if (current) {
@@ -351,7 +344,7 @@ function saveDailyReflection(dateStr, reflectionText, status, shownSheetName, kn
 }
 
 /**
- * [Webアプリ API] 指定日の振り返りを「保留」にします（あとで書く）。本文は変更しません。
+ * [Webアプリ API] 指定日の振り返りを「保留」にします（あとで書く）。書いてある文は、そのまま残します。
  * @param {string} dateStr "yyyy/MM/dd"
  * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  */
@@ -365,7 +358,11 @@ function deferReflection(dateStr, shownSheetName) {
       const { sheet, cols, data } = readWholePlan_({ reflection: true });
       const idx = findDbRowIndexByDateStr_(data, cols, dateStr);
       if (idx === -1) throw new Error(`DBに ${dateStr} の行が見つかりません`);
-      writeReflectionCells_(sheet, data, cols, idx, { REFLECTION_STATUS: REFLECTION_STATUS_HOLD });
+      const values = { REFLECTION_STATUS: REFLECTION_STATUS_HOLD };
+      // 状態を付けると、見出しの無い週まとめが、その日の振り返りに見える。見出しを付けておく
+      const { daily, summary } = splitReflectionCell_(data[idx], cols);
+      if (summary) values.REFLECTION = joinReflectionCell_(daily, summary);
+      writeReflectionCells_(sheet, data, cols, idx, values);
     });
     return { success: true };
   } catch (e) {
@@ -407,10 +404,7 @@ function generateWeeklySummaryCore_(dbData, cols, mondayStr) {
       const content = cols['CONTENT' + n] ? String(row[cols['CONTENT' + n] - 1] || '').trim() : '';
       contextText += `- ${n}校時 [${subject}]${content ? ' ' + content : ''}\n`;
     }
-    // 日曜日のセルに既存の週まとめが含まれる場合はプロンプトに混入させない
-    let reflection = String(row[cols.REFLECTION - 1] || '').trim();
-    const markerPos = reflection.indexOf(WEEK_SUMMARY_MARKER);
-    if (markerPos >= 0) reflection = reflection.substring(0, markerPos).trimEnd();
+    const reflection = splitReflectionCell_(row, cols).daily.trim(); // 前に作った週まとめは、材料に混ぜない
     if (reflection) contextText += `【この日の振り返り】\n${reflection}\n`;
   }
 

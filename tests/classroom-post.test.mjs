@@ -542,23 +542,26 @@ test('画面側は「下書きを見せてから投稿」の2段構えになっ�
 
   assert.match(app, /postScheduleWithSituationWeb\(this\)/, '確認つき投稿のボタンがありません');
 
-  const flow = tools.slice(tools.indexOf('function postScheduleWithSituationWeb'));
-  const body = flow.slice(0, flow.indexOf('\n    function ', 1));
+  const bodyOf = name => {
+    const flow = tools.slice(tools.indexOf(`function ${name}`));
+    return flow.slice(0, flow.indexOf('\n    function ', 1));
+  };
+  const first = bodyOf('postScheduleWithSituationWeb');
+  const body = bodyOf('askSituation_');
 
-  assert.match(body, /_callServerAsync\('proposeTodaySituationFromWeb', sheetName\)/,
+  assert.match(first, /_callServerAsync\('proposeTodaySituationFromWeb', sheetName\)/,
     '下書きAPIを呼んでいません');
+  assert.doesNotMatch(first, /postScheduleToClassroomFromWeb/, '確認の画面を出さずに投稿しています');
   assert.match(body, /swalSituation/, '確認・修正用のテキスト欄がありません');
   // 下書きは HTML 文字列ではなく値として入れる（生成結果に < が混ざっても壊れない／差し込まれない）
-  assert.match(body, /didOpen[\s\S]*?el\.value = res\.draft/);
-  assert.doesNotMatch(body, /html:[^\n]*res\.draft/,
+  assert.match(body, /didOpen[\s\S]*?el\.value = kept \? kept\.text : res\.draft/);
+  assert.doesNotMatch(body, /html:[^\n]*(res\.draft|kept\.text)/,
     '下書きをHTMLに埋め込んでいます。textarea の value に入れてください。');
   // 投稿は必ず確認（isConfirmed）か「様子なし」（isDenied）を経由する
-  assert.match(body, /result\.isConfirmed/);
-  assert.match(body, /result\.isDenied/);
-
   const postCalls = body.match(/postScheduleToClassroomFromWeb/g) || [];
-  assert.equal(postCalls.length, 2,
-    '投稿の呼び出しは「確認して投稿」と「様子なしで投稿」の2つだけであるべきです');
+  assert.equal(postCalls.length, 1, '投稿の呼び出しは、確認のあとの1つだけであるべきです');
+  assert.match(body.slice(0, body.indexOf('postScheduleToClassroomFromWeb')),
+    /if \(!result\.isConfirmed && !result\.isDenied\) return;/);
 });
 
 test('AI下書きのプロンプトが「実施した前提」で書かせていない', () => {

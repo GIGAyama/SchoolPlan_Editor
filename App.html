@@ -129,6 +129,8 @@
     <?!= include('App_Css_05_Toast'); ?>
     <!-- アプリの外で変わった所の知らせ。App_Css.html のあとに読み込むこと。 -->
     <?!= include('App_Css_06_OutsideChanges'); ?>
+    <!-- 低い画面（横向きのスマホなど）で、週案の表に高さをゆずる。App_Css.html のあとに読み込むこと。 -->
+    <?!= include('App_Css_07_LowScreen'); ?>
     <!-- Google Picker API（Googleドライブからファイルを選ぶ画面）。
          Google 自身の配信元で、GAS 本体（script.google.com）が通る環境なら通る。
          それでも届かないことはあるため、読み込みは非同期にし、

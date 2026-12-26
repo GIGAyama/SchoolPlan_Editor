@@ -74,6 +74,7 @@
      * ツール系ボタンの共通実行ヘルパー。
      * 確認ダイアログ → ボタンのローディング表示 → サーバ呼び出し → トースト/ステータス更新。
      * opts.saveFirst（保存のきっかけの名前）があれば、書いた週案をすべて保存してから呼び出す。
+     * opts.onFailed(わけ, 済んでいるかもしれないか) は、できなかったとき。週案を先に保存できず、呼び出さなかったときのわけは空。
      */
     function _runToolAction(btn, opts) {
         async function exec() {
@@ -83,7 +84,8 @@
                 btn.innerHTML = '<span class="material-symbols-outlined fs-6">hourglass_empty</span> ' + (opts.busyLabel || '実行中...');
             }
             function restore() { if (btn) { btn.disabled = false; btn.innerHTML = orig; } }
-            if (opts.saveFirst && !(await saveAllFirst_(opts.saveFirst))) { restore(); return; }
+            function fail(msg, mayBeDone) { if (opts.onFailed) opts.onFailed(msg, mayBeDone); }
+            if (opts.saveFirst && !(await saveAllFirst_(opts.saveFirst))) { restore(); fail('', false); return; }
             _callServerAsync.apply(null, [opts.method].concat(opts.args || []))
                 .then(function (res) {
                     restore();
@@ -91,13 +93,15 @@
                     var msg = (res && res.message) ? res.message : (ok ? '完了しました。' : '処理に失敗しました。');
                     if (opts.toMaint) _setMaintMsg(msg, !ok);
                     showToast(ok ? 'success' : 'error', msg);
-                    if (ok && typeof opts.onDone === 'function') opts.onDone(res);
+                    if (!ok) fail(msg, false);
+                    else if (typeof opts.onDone === 'function') opts.onDone(res);
                 })
                 .catch(function (e) {
                     restore();
                     var msg = '通信エラー: ' + (e && e.message ? e.message : e);
                     if (opts.toMaint) _setMaintMsg(msg, true);
                     showToast('error', msg);
+                    fail(msg, true);
                 });
         }
         if (opts.confirmText) {
@@ -141,6 +145,20 @@
     }
 
     /**
+     * 「今日の様子」に打った、まだ投稿できていない文（学級と日ごと。{ text, failure: できなかったわけ, mayBeDone }）。
+     * 投稿に失敗しても、うっかり閉じても、次に押したときに続きから書ける。
+     * 子どもの様子が書いてあるので、端末には残さない（アプリを閉じれば消える）。
+     */
+    var unpostedSituations_ = {};
+
+    /** 打った文を覚えます。空にしたら忘れる（次に押したときは、新しい下書きを作る）。 */
+    function keepSituation_(key, patch) {
+        var kept = Object.assign({ text: '', failure: '', mayBeDone: false }, unpostedSituations_[key], patch);
+        if (kept.text.trim()) unpostedSituations_[key] = kept;
+        else delete unpostedSituations_[key];
+    }
+
+    /**
      * 「今日の様子」をつけて投稿する。下書き取得 → 教員が確認・修正 → 投稿の2段構え。
      *
      * AIが書いた文章をそのまま保護者へ流さないための導線なので、
@@ -148,6 +166,10 @@
      * 下書きが作れなかったときもダイアログは出す（自分で書くか、予定だけ投稿するかを選べる）。
      */
     function postScheduleWithSituationWeb(btn) {
+        var sheetName = expectedClassSheetName(); // 書いているあいだに、学級が変わるかもしれない
+        var key = sheetName + ' ' + formatDateLocal(new Date());
+        if (unpostedSituations_[key]) { askSituation_(btn, sheetName, key, {}); return; }
+
         var orig = btn ? btn.innerHTML : '';
         function restore() { if (btn) { btn.disabled = false; btn.innerHTML = orig; } }
         if (btn) {
@@ -155,7 +177,6 @@
             btn.innerHTML = '<span class="material-symbols-outlined fs-6">hourglass_empty</span> 下書きを作成中...';
         }
 
-        var sheetName = expectedClassSheetName(); // 書いているあいだに、学級が変わるかもしれない
         _callServerAsync('proposeTodaySituationFromWeb', sheetName)
             .then(function (res) { return res || {}; })
             .catch(function (e) {
@@ -165,65 +186,93 @@
             .then(function (res) {
                 restore();
                 if (res.success === false) { showToast('error', res.message); return; }
-                var note = res.available
-                    ? 'AIが「今日の予定」から作った<strong>下書き</strong>です。実際に見ていない出来事が混ざっていないか確認し、事実と違うところは必ず直してから投稿してください。'
-                    : escHtml(res.message || '下書きは作れませんでした。') + '<br>ご自分で入力するか、「今日の様子なしで投稿」を選んでください。';
-                if (_firstGradeAiNote()) note += '<br>' + _firstGradeAiNote();
-                if (ocPostCaution_()) note += '<br>' + ocPostCaution_();
-
-                return Swal.fire({
-                    title: '今日の様子をつけて投稿',
-                    html: '<p style="font-size:0.85rem;text-align:left;margin-bottom:8px;">' + note + '</p>'
-                        + '<textarea id="swalSituation" rows="6" style="width:100%;padding:8px;border:1px solid #ccc;border-radius:4px;font-size:0.9rem;" '
-                        + 'placeholder="保護者へ伝える「今日の様子」を入力してください"></textarea>',
-                    width: 560,
-                    showCancelButton: true,
-                    showDenyButton: true,
-                    confirmButtonText: '確認したので投稿',
-                    denyButtonText: '今日の様子なしで投稿',
-                    cancelButtonText: 'キャンセル',
-                    confirmButtonColor: '#1a73e8',
-                    reverseButtons: true,
-                    didOpen: function () {
-                        // 下書きはHTMLに埋め込まず、値として入れる（生成結果に < が混ざっても安全）
-                        var el = document.getElementById('swalSituation');
-                        if (el) { el.value = res.draft || ''; el.focus(); }
-                    },
-                    preConfirm: function () {
-                        var el = document.getElementById('swalSituation');
-                        var text = el ? el.value.trim() : '';
-                        if (!text) {
-                            Swal.showValidationMessage('本文が空です。入力するか「今日の様子なしで投稿」を選んでください。');
-                            return false;
-                        }
-                        return text;
-                    }
-                });
-            })
-            .then(function (result) {
-                if (!result) return;
-                if (result.isConfirmed) {
-                    _runToolAction(btn, {
-                        method: 'postScheduleToClassroomFromWeb',
-                        saveFirst: 'classroom-post',
-                        args: [result.value, sheetName],
-                        busyLabel: '投稿中...',
-                        onDone: ocCheckOutside
-                    });
-                } else if (result.isDenied) {
-                    _runToolAction(btn, {
-                        method: 'postScheduleToClassroomFromWeb',
-                        saveFirst: 'classroom-post',
-                        args: ['', sheetName],
-                        busyLabel: '投稿中...',
-                        onDone: ocCheckOutside
-                    });
-                }
+                askSituation_(btn, sheetName, key, res);
             })
             .catch(function (e) {
                 restore();
                 showToast('error', '投稿できませんでした: ' + (e && e.message ? e.message : e));
             });
+    }
+
+    /**
+     * 「今日の様子」を先生に確かめてもらい、投稿します。前に打った文があれば、それを出します。
+     * @param {string} key unpostedSituations_ のどれか
+     * @param {Object} res AIの下書き（proposeTodaySituationFromWeb の答え）。前に打った文があれば使わない
+     */
+    function askSituation_(btn, sheetName, key, res) {
+        var kept = unpostedSituations_[key];
+        var note;
+        if (kept) {
+            var reason = escHtml(kept.failure.replace(/。$/, ''));
+            note = !reason ? '前に打った文です。まだ投稿していません。'
+                : kept.mayBeDone ? '投稿できたかどうかを、確かめられませんでした（' + reason + '）。'
+                    + '<strong>先に Google Classroom を見て、届いていないときだけ、もう一度投稿してください。</strong>'
+                    : '投稿できませんでした（' + reason + '）。文は、下に残してあります。';
+            note += '<br>文を消して閉じると、次に押したときに、新しい下書きを作ります。';
+        } else {
+            note = res.available
+                ? 'AIが「今日の予定」から作った<strong>下書き</strong>です。実際に見ていない出来事が混ざっていないか確認し、事実と違うところは必ず直してから投稿してください。'
+                : escHtml(res.message || '下書きは作れませんでした。') + '<br>ご自分で入力するか、「今日の様子なしで投稿」を選んでください。';
+        }
+        if (_firstGradeAiNote()) note += '<br>' + _firstGradeAiNote();
+        if (ocPostCaution_()) note += '<br>' + ocPostCaution_();
+        var tellKept = function () {
+            if (unpostedSituations_[key]) showToast('info', '打った「今日の様子」は残してあります。'
+                + (isShownClass_(sheetName) ? '' : '元の学級に戻して、') + 'もう一度「今日の様子をつけて投稿」を押すと出ます。');
+        };
+
+        Swal.fire({
+            title: '今日の様子をつけて投稿',
+            html: '<p style="font-size:0.85rem;text-align:left;margin-bottom:8px;">' + note + '</p>'
+                + '<textarea id="swalSituation" rows="6" style="width:100%;padding:8px;border:1px solid #ccc;border-radius:4px;font-size:0.9rem;" '
+                + 'placeholder="保護者へ伝える「今日の様子」を入力してください"></textarea>',
+            width: 560,
+            showCancelButton: true,
+            showDenyButton: true,
+            confirmButtonText: '確認したので投稿',
+            denyButtonText: '今日の様子なしで投稿',
+            cancelButtonText: 'キャンセル',
+            confirmButtonColor: '#1a73e8',
+            reverseButtons: true,
+            didOpen: function () {
+                // 下書きも打った文も、HTMLに埋め込まず、値として入れる（< が混ざっても安全）
+                var el = document.getElementById('swalSituation');
+                el.value = kept ? kept.text : res.draft || '';
+                el.addEventListener('input', function () { keepSituation_(key, { text: el.value }); });
+                el.focus();
+            },
+            preConfirm: function () {
+                var text = document.getElementById('swalSituation').value.trim();
+                if (!text) {
+                    Swal.showValidationMessage('本文が空です。入力するか「今日の様子なしで投稿」を選んでください。');
+                    return false;
+                }
+                return text;
+            }
+        }).then(function (result) {
+            if (!result.isConfirmed && !result.isDenied) return;
+            if (result.isConfirmed) keepSituation_(key, { text: result.value });
+            _runToolAction(btn, {
+                method: 'postScheduleToClassroomFromWeb',
+                saveFirst: 'classroom-post',
+                args: [result.isConfirmed ? result.value : '', sheetName],
+                busyLabel: '投稿中...',
+                onDone: function (answer) {
+                    if (answer && answer.posted) delete unpostedSituations_[key];
+                    else tellKept(); // 投稿する予定が無かった
+                    ocCheckOutside();
+                },
+                onFailed: function (reason, mayBeDone) {
+                    if (!unpostedSituations_[key]) return;
+                    if (!reason) { tellKept(); return; } // 先に、週案を保存できないわけを見てもらう
+                    keepSituation_(key, { failure: reason, mayBeDone: mayBeDone });
+                    whenNoDialog_(function () {
+                        if (!isShownClass_(sheetName)) tellKept();
+                        else if (unpostedSituations_[key]) askSituation_(btn, sheetName, key, {});
+                    });
+                }
+            });
+        });
     }
 
     function protectSheetsWeb(btn) {

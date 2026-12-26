@@ -141,6 +141,29 @@
             + '<b>' + (escHtml(umChangedRow_.activity) || '（学習活動は空）') + '</b></p>';
     }
 
+    // 「行追加」で送ったが、足せたと分からなかった行 { data, reason, had: 送る前の一覧にあった、同じ中身の行の数 }
+    var umUnadded_ = null;
+
+    /** 一覧にある、同じ中身の行の数。 */
+    function umCountSame_(data) {
+        return STATE.umAllRows.filter(function (r) {
+            return Object.keys(data).every(function (name) { return String(r[name]) === String(data[name]); });
+        }).length;
+    }
+
+    /** 一覧を読み直したあと、足せなかった行を、打ったままもう一度出します。もう入っていれば、答えが来なかっただけ。 */
+    function umOfferUnadded_() {
+        var failed = umUnadded_;
+        if (!failed) return;
+        umUnadded_ = null;
+        if (umCountSame_(failed.data) <= failed.had) {
+            whenNoDialog_(function () { showAddUnitMasterRow(failed); });
+            return;
+        }
+        showToast('success', '行は、追加できていました');
+        invalidateMasterData();
+    }
+
     /**
      * 行を足す・消す・直す操作の応答を受けとり、操作の停止を解く。
      * 一覧が古かった（res.stale）ときは、その旨を伝え、読み直してから押し直してもらう。
@@ -246,6 +269,7 @@
         STATE.umDataLoaded = true;
         umFindEditing_(before);
         umShowRows_();
+        umOfferUnadded_();
     }
 
     /** 一覧と、教科の絞りこみを作り直します（選んである教科は、そのまま）。 */
@@ -418,29 +442,36 @@
     }
 
     // --- 行追加（ヘッダーの「行追加」ボタン） ---
-    async function showAddUnitMasterRow() {
+    /** @param {Object} [failed] 足せなかった行（umUnadded_）。わけを添えて、打ったまま出す */
+    async function showAddUnitMasterRow(failed) {
+        // 足せたか分からない行がある。一覧を読み直して確かめ、無ければ、その行を出す
+        if (!failed && umUnadded_) { loadUnitMasterData(); return; }
+        var row = failed ? failed.data : { subject: '', unitName: '', totalHours: '1', hourNum: '1', activity: '' };
         var result = await Swal.fire({
             title: '単元マスタに行追加',
             html:
+                (failed ? '<p role="alert" style="text-align:left;font-size:0.85rem;">まだ追加できていません（' + escHtml(failed.reason.replace(/。$/, '')) + '）。打った行は、下に残してあります。</p>' : '') +
                 '<div style="text-align:left;font-size:0.85rem;">' +
                 '<label class="mb-1"><strong>教科名</strong></label>' +
-                '<input id="swalUmSubject" class="swal2-input" placeholder="例: 国語" style="font-size:0.85rem;">' +
+                '<input id="swalUmSubject" class="swal2-input" placeholder="例: 国語" style="font-size:0.85rem;" value="' + escAttr(row.subject) + '">' +
                 '<label class="mb-1 mt-2"><strong>単元名</strong></label>' +
-                '<input id="swalUmUnit" class="swal2-input" placeholder="例: ごんぎつね" style="font-size:0.85rem;">' +
+                '<input id="swalUmUnit" class="swal2-input" placeholder="例: ごんぎつね" style="font-size:0.85rem;" value="' + escAttr(row.unitName) + '">' +
                 '<label class="mb-1 mt-2"><strong>総時数</strong></label>' +
-                '<input id="swalUmTotal" class="swal2-input" type="number" min="0" value="1" style="font-size:0.85rem;">' +
+                '<input id="swalUmTotal" class="swal2-input" type="number" min="0" value="' + escAttr(row.totalHours) + '" style="font-size:0.85rem;">' +
                 '<label class="mb-1 mt-2"><strong>時数（何時間目）</strong></label>' +
-                '<input id="swalUmHour" class="swal2-input" type="number" min="0" value="1" style="font-size:0.85rem;">' +
+                '<input id="swalUmHour" class="swal2-input" type="number" min="0" value="' + escAttr(row.hourNum) + '" style="font-size:0.85rem;">' +
                 '<label class="mb-1 mt-2"><strong>学習活動</strong></label>' +
-                '<input id="swalUmActivity" class="swal2-input" placeholder="学習活動の内容" style="font-size:0.85rem;">' +
+                '<input id="swalUmActivity" class="swal2-input" placeholder="学習活動の内容" style="font-size:0.85rem;" value="' + escAttr(row.activity) + '">' +
                 '</div>',
             focusConfirm: false,
             showCancelButton: true,
             confirmButtonText: '追加',
             cancelButtonText: 'キャンセル',
+            allowOutsideClick: false, // 外側にさわっただけで、打った行を消さない
             preConfirm: function () {
                 var subject = document.getElementById('swalUmSubject').value.trim();
                 if (!subject) { Swal.showValidationMessage('教科名を入力してください'); return false; }
+                if (umBusy) { Swal.showValidationMessage('前の操作を反映しています。少し待ってから、もう一度「追加」を押してください。'); return false; }
                 return {
                     subject: subject,
                     unitName: document.getElementById('swalUmUnit').value.trim(),
@@ -456,18 +487,28 @@
         showToast('info', '行を追加中...');
         // 最後の行の後に追加
         var last = STATE.umAllRows.length > 0 ? STATE.umAllRows[STATE.umAllRows.length - 1] : null;
-        umSendInsert_(last, result.value, '追加エラー', '行を追加しました');
+        var had = umCountSame_(result.value);
+        umSendInsert_(last, result.value, '追加エラー', '行を追加しました', function (reason) {
+            umUnadded_ = { data: result.value, reason: reason, had: had };
+        });
     }
 
-    /** @param {?Object} after この行のすぐ下に足す。1行も無ければ null */
-    function umSendInsert_(after, data, failLabel, doneMessage) {
+    /**
+     * @param {?Object} after この行のすぐ下に足す。1行も無ければ null
+     * @param {function(string)} [onFailed] 足せたと分からなかったときに、一覧を読み直す前に呼ぶ（わけを渡す）
+     */
+    function umSendInsert_(after, data, failLabel, doneMessage, onFailed) {
         var afterRowIndex = after ? after.rowIndex : 1; // 1行目は見出し
         google.script.run
             .withSuccessHandler(function (res) {
+                if (onFailed && (!res || !res.success)) onFailed(res && res.error || '応答がありません');
                 umAfterRowOperation(res, failLabel, doneMessage, !!res && res.newRowIndex === afterRowIndex + 1,
                     function () { umInsertRow_(afterRowIndex, data); });
             })
-            .withFailureHandler(umOnRowOperationError)
+            .withFailureHandler(function (e) {
+                if (onFailed) onFailed('通信エラー: ' + e.message);
+                umOnRowOperationError(e);
+            })
             .insertUnitMasterRow(afterRowIndex, data, umExpectedOf(after));
     }
 
