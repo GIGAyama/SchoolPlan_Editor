@@ -107,31 +107,225 @@
 
     // ===== タスクロードと描画 =====
 
-    function loadTasks() {
-        if (STATE.taskLoading) return; // 二重呼び出し防止
-        STATE.taskLoading = true;
-        var container = document.getElementById('taskListContainer');
-        if (container) container.innerHTML = '<div style="text-align:center; padding: 20px;"><div class="spinner-lg"></div><p>タスクを読み込み中...</p></div>';
+    /** 返事を待っている書きこみの数・これまでに送った数・返事がそろったら一覧を読み直すか。 */
+    var taskWrites_ = { waiting: 0, sent: 0, wantsList: false };
+    var taskListWaiters_ = [];
 
-        google.script.run
-            .withSuccessHandler(function (res) {
-                STATE.taskLoading = false;
-                if (res.success) {
-                    STATE.allTaskData = res.tasks || [];
-                    STATE.tasks = STATE.allTaskData;
-                    STATE.taskDataLoaded = true;
-                    refreshTaskViews();
-                } else {
-                    if (container) container.innerHTML = '<div style="color:var(--danger-text); padding:20px;">読込エラー: ' + escHtml(res.error) + '</div>';
-                    showToast('error', 'タスク取得エラー: ' + res.error);
-                }
-            })
-            .withFailureHandler(function (e) {
-                STATE.taskLoading = false;
-                if (container) container.innerHTML = '<div style="color:var(--danger-text); padding:20px;">通信エラー</div>';
-                showToast('error', '致命的な通信エラー: ' + e.message);
-            })
+    /**
+     * タスクを読みます。もう出ている一覧は、新しいものが届くまでそのまま出しておきます。
+     * @param {function(boolean)} [onDone] 一覧がそろったら（読めなければ false で）呼ぶ
+     */
+    function loadTasks(onDone) {
+        if (onDone) taskListWaiters_.push(onDone);
+        if (STATE.taskLoading) return; // 二重呼び出し防止
+        STATE.taskLoadError = '';
+        if (!STATE.taskDataLoaded) refreshTaskViews();
+        // 書いているところへ頼むと、書く前の一覧が届くことがある。書き終わってから読む
+        if (taskWrites_.waiting) { taskWrites_.wantsList = true; return; }
+        STATE.taskLoading = true;
+
+        var sent = taskWrites_.sent;
+        var finish = p2Within_(P2_ANSWER_MS, function (res) {
+            STATE.taskLoading = false;
+            if (res && res.success) { takeTasks_(res.tasks, sent); return; }
+            showTasksUnread_(res);
+            showToast('error', STATE.taskLoadError);
+            tellTaskWaiters_(false);
+        });
+        google.script.run.withSuccessHandler(finish)
+            .withFailureHandler(function (e) { finish({ error: e.message }); })
             .getTasksFromWebApp();
+    }
+
+    /**
+     * サーバーから届いた一覧に入れかえます。保存できなかったタスクは、画面のほうを残します。
+     * @param {Object[]} tasks 届いた一覧
+     * @param {number} sent 一覧を頼んだときの taskWrites_.sent。そのあとに書いたなら、届いた一覧は
+     *     もう古い（足したものが無い・消したものが有る）ので、使わずに読み直す
+     */
+    function takeTasks_(tasks, sent) {
+        if (taskWrites_.waiting) { taskWrites_.wantsList = true; return; }
+        if (taskWrites_.sent !== sent) { loadTasks(); return; }
+        var failed = STATE.allTaskData.filter(function (t) { return t.saveState; });
+        var isIn = function (list, task) { return list.some(function (t) { return t.id === task.id; }); };
+        STATE.allTaskData = tasks.filter(function (t) { return !isIn(failed, t); }).concat(failed);
+        STATE.taskDataLoaded = true;
+        refreshTaskViews();
+        tellTaskWaiters_(true);
+    }
+
+    /** 読めなかったことを、一覧の場所に出します（もう出ている一覧は、そのまま）。 */
+    function showTasksUnread_(res) {
+        STATE.taskLoadError = 'タスクを読み込めませんでした。' + taskErrorNote_(res);
+        if (!STATE.taskDataLoaded) refreshTaskViews();
+    }
+
+    /** 「もう一度読み込む」。起動の続き（タスクや振り返り）がまるごと届いていなければ、そこからやり直します。 */
+    function retryLoadTasks() {
+        if (STATE.performance.deferredLoaded) { loadTasks(); return; }
+        STATE.taskLoadError = '';
+        refreshTaskViews();
+        STATE.performance.deferredRetries = 0;
+        p2LoadDeferredBootstrap();
+    }
+
+    /** 一覧をまだ読めていないときに、一覧の場所へ出すもの。読めていれば空。 */
+    function taskListNoteHtml_(spinner) {
+        if (STATE.taskDataLoaded) return '';
+        return '<div class="st-empty">' + (STATE.taskLoadError
+            ? escHtml(STATE.taskLoadError) + '<br><button class="btn btn-outline btn-sm" style="margin-top:8px;" onclick="retryLoadTasks()">もう一度読み込む</button>'
+            : (spinner || '') + 'タスクを読み込み中...') + '</div>';
+    }
+
+    function tellTaskWaiters_(isLoaded) {
+        taskListWaiters_.splice(0).forEach(function (fn) { fn(isLoaded); });
+    }
+
+    function taskErrorNote_(res) { return res && res.error ? '（' + res.error + '）' : ''; }
+
+    // ===== 保存（画面には先に出し、裏で送る） =====
+    //
+    // まだ保存できていないタスクは、一覧に印をつけて残しておく。
+    //   saveState … 'saving'（送っているところ）・'failed'（保存できなかった）
+    //   isNew     … 新しく足したもので、まだシートに無い
+    //   edit      … 直したもの。{ changes: 直した分, before: その欄の、直す前の中身 }
+    // 新しいタスクの番号は、画面で付ける。書けていて返事だけが来なかったときに送り直しても、
+    // 二重に足されない（02_Database の saveTasksBulk）。
+
+    /**
+     * タスクを書く通信は、どれもここを通します。
+     * @param {function(Object)} send google.script.run を受けとり、書く関数を呼ぶ
+     * @param {function(Object)} done 答えを受けとる。答えが来ないままなら、失敗として呼ぶ
+     */
+    function writeTasks_(send, done) {
+        taskWrites_.waiting++;
+        taskWrites_.sent++;
+        var finish = p2Within_(P2_ANSWER_MS, function (res) {
+            taskWrites_.waiting--;
+            done(res || { success: false });
+            // 一覧をまだ読めていなければ、いま足したものしか出ていない。残りも読む
+            if (taskWrites_.waiting || (STATE.taskDataLoaded && !taskWrites_.wantsList)) return;
+            taskWrites_.wantsList = false;
+            loadTasks();
+        });
+        send(google.script.run.withSuccessHandler(finish)
+            .withFailureHandler(function (e) { finish({ success: false, error: e.message }); }));
+    }
+
+    /** まだシートに入っていないものがあるか（ページを離れる前に知らせる）。 */
+    function hasUnsavedTasks_() {
+        return taskWrites_.waiting > 0 || STATE.allTaskData.some(function (t) { return t.saveState; });
+    }
+
+    function newTaskId_() {
+        var id = 'tsk_';
+        while (id.length < 20) id += Math.floor(Math.random() * 16).toString(16);
+        return id;
+    }
+
+    /** 新しいタスクを足します。 */
+    function addTasks_(tasks, doneMessage) {
+        var added = tasks.map(function (t) {
+            return Object.assign({ id: newTaskId_(), status: '未着手', isNew: true }, t);
+        });
+        STATE.allTaskData = STATE.allTaskData.concat(added);
+        sendTasks_(added, doneMessage);
+    }
+
+    /** タスクの内容・準備物・期日・優先度・メモを直します。 */
+    function editTask_(taskId, changes, doneMessage) {
+        var task = findTaskById_(taskId);
+        if (!task) { showToast('error', '対象タスクが見つかりません'); return; }
+        var before = {};
+        Object.keys(changes).forEach(function (key) { before[key] = task[key]; });
+        Object.assign(task, changes, { edit: { changes: changes, before: before } });
+        sendTasks_([task], doneMessage);
+    }
+
+    /** @param {Object[]} tasks 足したタスク（いくつでも）か、直したタスク（1つ） */
+    function sendTasks_(tasks, doneMessage) {
+        tasks.forEach(function (t) { t.saveState = 'saving'; });
+        refreshTaskViews();
+        writeTasks_(function (run) {
+            if (tasks[0].isNew) run.saveTasksFromWebApp(tasks.map(function (t) { return Object.assign({}, t, { status: '未着手' }); }));
+            else run.updateTaskFromWebApp(tasks[0].id, tasks[0].edit.changes);
+        }, function (res) {
+            tasks.forEach(function (t) {
+                if (!res.success) { t.saveState = 'failed'; return; }
+                if (t.isNew && t.status !== '未着手') sendTaskStatus_(t, '未着手'); // 足しているあいだに変えた
+                delete t.saveState;
+                delete t.isNew;
+                delete t.edit;
+            });
+            refreshTaskViews();
+            if (res.success) showToast('success', doneMessage);
+            else showToast('error', 'タスクを保存できませんでした。一覧の「もう一度」で、保存し直せます。' + taskErrorNote_(res));
+        });
+    }
+
+    /** 保存できなかったタスクの「もう一度」。新しく足したタスクは、保存できなかったものをまとめて送り直します。 */
+    function retryTask(taskId) {
+        var task = findTaskById_(taskId);
+        sendTasks_(task.isNew ? STATE.allTaskData.filter(function (t) { return t.isNew && t.saveState === 'failed'; }) : [task],
+            'タスクを保存しました');
+    }
+
+    /** 保存できなかったタスクの「取り消す」。じつは書けていることもあるので、一覧も読み直します。 */
+    function discardTask(taskId) {
+        var task = findTaskById_(taskId);
+        if (task.isNew) {
+            STATE.allTaskData = STATE.allTaskData.filter(function (t) { return t !== task; });
+        } else {
+            Object.assign(task, task.edit.before);
+            delete task.edit;
+            delete task.saveState;
+        }
+        refreshTaskViews();
+        loadTasks();
+    }
+
+    /** 状態（未着手・進行中・完了）を変えます。送っているあいだにまた変えたら、終わってから最後の状態を送ります。 */
+    function changeTaskStatus_(taskId, status) {
+        var task = findTaskById_(taskId);
+        if (!task) return;
+        var before = task.status;
+        task.status = status;
+        refreshTaskViews();
+        // まだシートに無いタスクの状態は、足し終わったときに送る（sendTasks_）
+        if (!task.isNew && !task.isSendingStatus) sendTaskStatus_(task, before);
+    }
+
+    /** @param {string} savedStatus いまシートにある状態。保存できなければ、これに戻す */
+    function sendTaskStatus_(task, savedStatus) {
+        var sent = task.status;
+        task.isSendingStatus = true;
+        writeTasks_(function (run) { run.updateTaskStatusFromWebApp(task.id, sent); }, function (res) {
+            delete task.isSendingStatus;
+            if (!findTaskById_(task.id)) return; // 待つあいだに消した
+            if (res.success) {
+                if (task.status !== sent) sendTaskStatus_(task, sent);
+                return;
+            }
+            task.status = savedStatus;
+            refreshTaskViews();
+            showToast('error', 'タスクの状態を保存できませんでした。もう一度お試しください。' + taskErrorNote_(res));
+        });
+    }
+
+    /** ごみ箱へ移します。できなければ、一覧の元の所へ戻します。 */
+    function trashTask_(taskId) {
+        var task = findTaskById_(taskId);
+        var at = STATE.allTaskData.indexOf(task);
+        if (!task) return;
+        STATE.allTaskData.splice(at, 1);
+        refreshTaskViews();
+        writeTasks_(function (run) { run.trashTaskFromWebApp(taskId); }, function (res) {
+            if (res.success) { showToast('success', res.message); return; }
+            STATE.allTaskData.splice(at, 0, task);
+            refreshTaskViews();
+            showToast('error', 'タスクをごみ箱へ移せませんでした。' + taskErrorNote_(res));
+            loadTasks(); // じつは移せていて、答えだけが届かなかったかもしれない
+        });
     }
 
     // ===== 共通ヘルパー =====
@@ -154,6 +348,21 @@
     function taskStatusBtnHtml(t, small) {
         var s = taskStatusMeta(t.status || '未着手');
         return `<button class="task-status-btn ${s.cls}${small ? ' sm' : ''}" onclick="cycleTaskStatus(${escJsArg(t.id)})" title="${s.label}（クリックで切替: 未着手→進行中→完了）"><span class="material-symbols-outlined">${s.icon}</span></button>`;
+    }
+
+    /** 「直す」「消す」などのボタン。まだ保存できていないタスクでは、そのことと、送り直すボタンを出します。 */
+    function taskActionsHtml_(t, postponeBtn) {
+        if (t.saveState) return taskSaveNoteHtml_(t);
+        return postponeBtn
+            + `<button class="task-edit-btn" onclick="showEditTaskInput(${escJsArg(t.id)})" title="編集"><i class="bi bi-pencil"></i></button>`
+            + `<button class="task-del-btn" onclick="deleteTaskById(${escJsArg(t.id)})" title="削除"><i class="bi bi-trash3"></i></button>`;
+    }
+
+    function taskSaveNoteHtml_(t) {
+        if (t.saveState === 'saving') return '<span class="task-save-note">保存中…</span>';
+        return '<span class="task-save-note is-failed">保存できていません<span class="task-save-actions">'
+            + `<button class="btn btn-outline btn-sm" onclick="retryTask(${escJsArg(t.id)})">もう一度</button>`
+            + `<button class="btn btn-outline btn-sm" onclick="discardTask(${escJsArg(t.id)})">取り消す</button></span></span>`;
     }
 
     /** 優先度バッジのHTMLを生成 */
@@ -219,6 +428,7 @@
         var kw = STATE.taskSearchKeyword;
 
         var filtered = STATE.allTaskData.filter(function (t) {
+            if (t.saveState === 'failed') return true; // 保存できていないことに気づけるように、絞りこんでいても出す
             if (!showCompleted && t.status === '完了') return false;
             switch (STATE.taskFilter) {
                 case 'overdue': if (!(t.dueDate && t.dueDate < todayStr && t.status !== '完了')) return false; break;
@@ -292,13 +502,14 @@
         updateTaskNavBadge();
 
         var filtered = getVisibleTasks();
+        var note = taskListNoteHtml_('<div class="spinner-lg"></div>');
 
         if (filtered.length === 0) {
             var msg = STATE.allTaskData.length === 0
                 ? '現在登録されているタスクはありません。上の入力欄からすぐに追加できます。'
                 : '条件に合うタスクはありません。（フィルタ・検索条件を確認してください）';
             container.className = 'task-list-view';
-            container.innerHTML = '<div style="text-align: center; padding: 40px 20px; background: var(--surface-2); border-radius: 8px; border: 1px dashed var(--border); color: var(--text-hint);">' + msg + '</div>';
+            container.innerHTML = note || '<div style="text-align: center; padding: 40px 20px; background: var(--surface-2); border-radius: 8px; border: 1px dashed var(--border); color: var(--text-hint);">' + msg + '</div>';
             return;
         }
 
@@ -307,7 +518,7 @@
         // コンテナのクラスを表示モードに応じて切替
         container.className = STATE.taskViewMode === 'list' ? 'task-list-view' : 'task-grid';
 
-        container.innerHTML = filtered.map(t => {
+        container.innerHTML = note + filtered.map(t => {
             var isComp = (t.status === '完了');
             var compClass = isComp ? ' completed' : (t.status === '進行中' ? ' inprogress' : '');
             var isOverdue = !isComp && t.dueDate && (t.dueDate < todayStr);
@@ -325,16 +536,14 @@
             if (STATE.taskViewMode === 'list') {
                 // リスト表示（コンパクト1行）
                 return `
-                    <div class="task-list-item${compClass}">
+                    <div class="task-list-item${compClass}${t.saveState === 'failed' ? ' is-failed' : ''}">
                         ${taskStatusBtnHtml(t, false)}
                         ${taskPriorityBadgeHtml(t.priority)}
                         <span class="task-list-title">${escHtml(t.content)}</span>
                         ${memoIcon}
                         ${t.resource ? `<span class="task-list-resource"><i class="bi bi-box-seam"></i> ${escHtml(t.resource)}</span>` : ''}
                         <span class="${dateBadgeClass}"><i class="bi bi-calendar-event"></i> ${escHtml(dateDisplay)}</span>
-                        ${postponeBtn}
-                        <button class="task-edit-btn" onclick="showEditTaskInput(${escJsArg(t.id)})" title="編集"><i class="bi bi-pencil"></i></button>
-                        <button class="task-del-btn" onclick="deleteTaskById(${escJsArg(t.id)})" title="削除"><i class="bi bi-trash3"></i></button>
+                        ${taskActionsHtml_(t, postponeBtn)}
                     </div>
                 `;
             } else {
@@ -354,11 +563,7 @@
                                     <span class="${dateBadgeClass}"><i class="bi bi-calendar-event"></i> ${escHtml(dateDisplay)}</span>
                                 </div>
                             </div>
-                            <div class="task-actions">
-                                ${postponeBtn}
-                                <button class="task-edit-btn" onclick="showEditTaskInput(${escJsArg(t.id)})" title="編集"><i class="bi bi-pencil"></i></button>
-                                <button class="task-del-btn" onclick="deleteTaskById(${escJsArg(t.id)})" title="削除"><i class="bi bi-trash3"></i></button>
-                            </div>
+                            <div class="task-actions">${taskActionsHtml_(t, postponeBtn)}</div>
                         </div>
                     </div>
                 `;
@@ -379,7 +584,7 @@
 
         if (!STATE.taskDataLoaded || !STATE.weekData || !STATE.weekData.days
             || STATE.weekData.days.length < 7 || !STATE.weekData.days[6].date) {
-            container.innerHTML = '<div class="st-empty">タスク読込中...</div>';
+            container.innerHTML = taskListNoteHtml_() || '<div class="st-empty">タスクを読み込み中...</div>';
             return;
         }
 
@@ -388,6 +593,7 @@
         var countBadge = document.getElementById('sidebarTaskCount');
 
         var weekTasks = STATE.allTaskData.filter(t => {
+            if (t.saveState === 'failed') return true; // 保存できていないものは、いつも出す
             if (t.status === '完了') return false; // 完了済みタスクは非表示
             if (t.status === '進行中') return true; // 進行中は期日に関わらず表示（週案画面から完了操作できるように）
             if (!t.dueDate) return true; // 期限未設定は常に表示
@@ -434,6 +640,7 @@
                         <div class="st-title">${escHtml(t.content)}</div>
                         <div class="st-meta">
                             期日: ${escHtml(dateDisplay)}${overdueLabel}${statusLabel}
+                            ${t.saveState ? taskSaveNoteHtml_(t) : ''}
                         </div>
                     </div>
                     <button type="button" class="st-insert-btn"
@@ -486,88 +693,21 @@
 
     /** ステータスを 未着手→進行中→完了→未着手 と循環させる */
     function cycleTaskStatus(taskId) {
-        var targetTask = STATE.allTaskData.find(t => t.id === taskId);
-        if (!targetTask) return;
-        var prevStatus = targetTask.status || '未着手';
-        var newStatus = prevStatus === '未着手' ? '進行中' : (prevStatus === '進行中' ? '完了' : '未着手');
-
-        // UI即座反映（楽観的更新）
-        targetTask.status = newStatus;
-        refreshTaskViews();
-
-        // サーバー通信
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (!res.success) {
-                    showToast('error', 'ステータス更新失敗: ' + (res.error || '不明'));
-                    targetTask.status = prevStatus; // ロールバック
-                    refreshTaskViews();
-                }
-            })
-            .withFailureHandler(function (e) {
-                showToast('error', 'ステータス更新失敗: ' + e.message);
-                targetTask.status = prevStatus; // ロールバック
-                refreshTaskViews();
-            })
-            .updateTaskStatusFromWebApp(taskId, newStatus);
+        var task = findTaskById_(taskId);
+        if (!task) return;
+        changeTaskStatus_(taskId, task.status === '未着手' ? '進行中' : (task.status === '進行中' ? '完了' : '未着手'));
     }
 
     /** 期限切れタスクの期日を今日からN日後へ先送りする */
     function postponeTask(taskId, days) {
-        var targetTask = STATE.allTaskData.find(t => t.id === taskId);
-        if (!targetTask) return;
-        var prevDue = targetTask.dueDate;
         var d = new Date();
         d.setDate(d.getDate() + days);
         var newDue = formatDateLocal(d).replace(/\//g, '-');
-
-        // UI即座反映（楽観的更新）
-        targetTask.dueDate = newDue;
-        refreshTaskViews();
-
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (res.success) {
-                    showToast('success', '期日を ' + newDue + ' に先送りしました');
-                } else {
-                    showToast('error', '期日変更失敗: ' + (res.error || '不明'));
-                    targetTask.dueDate = prevDue; // ロールバック
-                    refreshTaskViews();
-                }
-            })
-            .withFailureHandler(function (e) {
-                showToast('error', '期日変更失敗: ' + e.message);
-                targetTask.dueDate = prevDue; // ロールバック
-                refreshTaskViews();
-            })
-            .updateTaskFromWebApp(taskId, { dueDate: newDue });
+        editTask_(taskId, { dueDate: newDue }, '期日を ' + newDue + ' に先送りしました');
     }
 
     // deleteTaskById はデータ保護モジュール(App_Js_15_DataProtection_Overrides)が定義する。
     // 削除はごみ箱移動(30日間復元可能)として扱われる。
-
-    // ===== タスク保存の共通処理 =====
-
-    /** タスク配列をサーバーに保存し、成功したらローカルへ差分反映する */
-    function saveTasksAndRefresh(tasks, successMsg) {
-        showToast('info', '保存中...');
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (res.success) {
-                    showToast('success', successMsg || 'タスクを保存しました');
-                    // 差分更新: 返却されたタスクをローカルに追加
-                    if (res.savedTasks) {
-                        STATE.allTaskData = STATE.allTaskData.concat(res.savedTasks);
-                        STATE.tasks = STATE.allTaskData;
-                    }
-                    refreshTaskViews();
-                } else {
-                    showToast('error', '追加エラー: ' + res.error);
-                }
-            })
-            .withFailureHandler(e => showToast('error', e.message))
-            .saveTasksFromWebApp(tasks);
-    }
 
     // ===== クイック追加 =====
     function quickAddTask() {
@@ -577,7 +717,7 @@
         var dueEl = document.getElementById('quickAddTaskDue');
         var prioEl = document.getElementById('quickAddTaskPriority');
 
-        saveTasksAndRefresh([{
+        addTasks_([{
             content: content,
             resource: '',
             dueDate: dueEl ? dueEl.value : '',
@@ -639,7 +779,7 @@
         });
 
         if (formValues) {
-            saveTasksAndRefresh([formValues], 'タスクを手動追加しました');
+            addTasks_([formValues], 'タスクを手動追加しました');
         }
     }
 
@@ -685,32 +825,7 @@
             }
         });
 
-        if (formValues) {
-            // 開いているあいだに一覧が読み直されていたら、いま出ている方を直す
-            task = STATE.allTaskData.find(function(t) { return t.id === taskId; }) || task;
-            // UI即座反映（楽観的更新）
-            task.content = formValues.content;
-            task.resource = formValues.resource;
-            task.dueDate = formValues.dueDate;
-            task.priority = formValues.priority;
-            task.memo = formValues.memo;
-            refreshTaskViews();
-
-            google.script.run
-                .withSuccessHandler(function (res) {
-                    if (res.success) {
-                        showToast('success', 'タスクを更新しました');
-                    } else {
-                        showToast('error', '更新エラー: ' + (res.error || '不明'));
-                        loadTasks(); // 失敗時はサーバーから再取得
-                    }
-                })
-                .withFailureHandler(function (e) {
-                    showToast('error', '通信エラー: ' + e.message);
-                    loadTasks();
-                })
-                .updateTaskFromWebApp(taskId, formValues);
-        }
+        if (formValues) editTask_(taskId, formValues, 'タスクを更新しました');
     }
 
     // ===== AI抽出とプレビュー操作 =====
@@ -932,24 +1047,8 @@
             return;
         }
 
-        showToast('info', 'タスクリストに保存中...');
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (res.success) {
-                    showToast('success', res.message);
-                    cancelAiTaskPreview(); // プレビュークリア
-                    // 差分更新: 返却されたタスクをローカルに追加
-                    if (res.savedTasks) {
-                        STATE.allTaskData = STATE.allTaskData.concat(res.savedTasks);
-                        STATE.tasks = STATE.allTaskData;
-                    }
-                    refreshTaskViews();
-                } else {
-                    showToast('error', '保存エラー: ' + res.error);
-                }
-            })
-            .withFailureHandler(e => showToast('error', '通信エラー: ' + e.message))
-            .saveTasksFromWebApp(saveTasks);
+        addTasks_(saveTasks, saveTasks.length + '件のタスクを保存しました');
+        cancelAiTaskPreview(); // プレビュークリア
     }
 
     // ===== リマインダー設定（毎朝メール通知） =====

@@ -16,7 +16,7 @@
 
     // 表示中プレビューの作業データ。
     // applyHandler / lockNames は、同じプレビューUIを単元の時数再構成でも使うためのフック。
-    var PDF_PREVIEW = { type: null, groups: [], applyHandler: null, lockNames: false };
+    var PDF_PREVIEW = { type: null, groups: [], applyHandler: null, lockNames: false, sheetName: '' };
 
     // google.script.run の Promise ラッパー（並列制御に使用）
     function pdfRunServer_(method) {
@@ -353,6 +353,7 @@
         // 別用途（単元の時数再構成）でプレビューを借りた後の状態が残らないよう毎回戻す
         PDF_PREVIEW.applyHandler = null;
         PDF_PREVIEW.lockNames = false;
+        PDF_PREVIEW.sheetName = expectedClassSheetName(); // 確かめているあいだに、学級が変わるかもしれない
         if (type === 'event') {
             buildEventPreviewGroups_(allItems);
         } else {
@@ -723,7 +724,7 @@
             applyBtn.disabled = true;
             applyBtn.innerHTML = '<span class="material-symbols-outlined fs-6 spin" style="vertical-align:text-bottom;">progress_activity</span> 反映中...';
             try {
-                var res = await pdfRunServer_('applyExtractedEventsFromWeb', events, expectedClassSheetName());
+                var res = await pdfRunServer_('applyExtractedEventsFromWeb', events, PDF_PREVIEW.sheetName);
                 if (!res || !res.success) throw new Error((res && res.error) || '反映に失敗しました。');
                 closePdfPreview();
                 clearAppliedPdfResults_(type);
@@ -801,14 +802,9 @@
                         confirmButtonColor: '#1a73e8'
                     });
                 });
-                // 単元マスタ関連のキャッシュを更新
-                // (loadMasterDataは読込済みなら何もしないため、invalidateで確実に再取得する)
-                STATE.umDataLoaded = false;
-                if (typeof invalidateMasterData === 'function') { try { invalidateMasterData(); } catch (e) { } }
-                // 単元マスタタブを開いたまま取り込んだ場合も表を最新化する
-                if (STATE.view === 'unitmaster' && typeof loadUnitMasterData === 'function') {
-                    try { loadUnitMasterData(); } catch (e) { }
-                }
+                // 画面が持っている単元マスタは、もう古い
+                invalidateMasterData();
+                umReloadWhenFree();
             } catch (e) {
                 showToast('error', 'エラー: ' + e.message);
             } finally {

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { bootClient } from './helpers/webapp-sandbox.mjs';
+import { createDocument, createSwal } from './helpers/tiny-dom.mjs';
 
 const backend = [
   '13_DataProtection.gs',
@@ -14,6 +16,7 @@ const webApp = fs.readFileSync('07_WebApp.gs', 'utf8');
 
 const frontend = [
   'App_Js_09_Utils.html',
+  'App_Js_11_Task.html',
   'App_Js_15_DataProtection_Core.html',
   'App_Js_15_DataProtection_Manage.html',
   'App_Js_15_DataProtection_Overrides.html'
@@ -130,17 +133,7 @@ test('daily backup is active-day based and does not create a new trigger', () =>
   assert.doesNotMatch(fn, /newTrigger/);
 });
 
-test('daily backup serializes check-create-record so concurrent tabs cannot duplicate it', () => {
-  const fn = between(backend, 'function p3MaybeCreateDailyBackup_', 'function setDailyBackupEnabledFromWeb');
-  const lockAt = fn.indexOf('p3TryWithUserLock_');
-  const recheckAt = fn.indexOf("p3MetaGet_(ss, 'lastDailyBackupDate')", lockAt);
-  const createAt = fn.indexOf('p3CreateFullBackup_');
-  const recordAt = fn.indexOf("p3MetaSet_(ss, 'lastDailyBackupDate'");
-  assert.ok(lockAt >= 0, 'daily backup must take a lock');
-  assert.ok(recheckAt > lockAt, 'the date must be re-read after the lock is acquired');
-  assert.ok(createAt > recheckAt && recordAt > createAt,
-    'create and record must both happen inside the lock, after the re-check');
-});
+// 同じ日の控えが重複しないことは、本物の .gs を動かして tests/daily-backup.test.mjs で確かめる
 
 test('daily backup can be switched off without disabling destructive-operation backups', () => {
   assert.match(backend, /function p3IsDailyBackupEnabled_/);
@@ -159,7 +152,7 @@ test('daily backup can be switched off without disabling destructive-operation b
 test('backup generations are capped low enough to keep Drive tidy', () => {
   assert.match(backend, /P3_BACKUP_MAX_COUNT_ = 4/);
   assert.match(backend, /P3_BACKUP_RETENTION_DAYS_ = 30/);
-  const cleanup = between(backend, 'function p3CleanupBackups_', 'function p3IsDailyBackupEnabled_');
+  const cleanup = between(backend, 'function p3SortBackups_', 'function p3IsDailyBackupEnabled_');
   assert.match(cleanup, /P3_BACKUP_MAX_COUNT_/);
   // drive.file 運用のため DriveApp ではなく Drive REST API のラッパーでごみ箱へ送る
   assert.match(cleanup, /driveSetTrashed_\([^)]*,\s*true\)/);
@@ -322,4 +315,27 @@ test('週案保存の監査ログは、週データではなく変更した日�
   assert.match(audit, /snapshotId: restorePointId/, '復元ポイントIDを残していない');
   assert.match(audit, /changedDates/);
   assert.doesNotMatch(audit, /days:/, '週データを監査ログへ渡している');
+});
+
+test('週の復元は、くらべる答えを待つあいだも閉じられる。閉じたあとで届いても、開かない', async () => {
+  const open = async (reply, isClosed) => {
+    const doc = createDocument();
+    const app = bootClient({
+      document: doc, protectedOverrides: true, extraFiles: ['App_Js_15_DataProtection_Core.html'],
+      serverMethods: ['previewWeekSnapshotFromWeb']
+    });
+    const swal = app.context.Swal = createSwal(doc, app.clock.setTimeout);
+    app.run('p3RestoreWeekUI("snap_1");');
+    assert.equal(swal.asked[0].showCancelButton, true, '答えが来ないままだと、アプリを開き直すしかない');
+    if (isClosed) swal.close();
+    app.clock.advance(1000);
+    reply(app.inflight.at(-1).handlers);
+    await null;
+    await null;
+    return swal.asked.slice(1).map(dialog => [dialog.title, dialog.text]);
+  };
+  const PREVIEW = { success: true, mondayDateStr: '2026/08/17', changes: [], noChanges: true };
+  assert.deepEqual(await open(handlers => handlers.ok(PREVIEW), true), []);
+  assert.deepEqual(await open(handlers => handlers.ok(PREVIEW)), [['復元前プレビュー', undefined]]);
+  assert.deepEqual(await open(handlers => handlers.fail(new Error('切れました'))), [['比較失敗', '通信エラー: 切れました']]);
 });

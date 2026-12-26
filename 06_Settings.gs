@@ -43,7 +43,7 @@ function getAppSettings() {
             : '••••••••')
         : '',
       geminiModelName  : getVal(SP_KEY_GEMINI_MODEL_NAME) || 'gemini-2.5-flash',
-      grade            : getVal(SCRIPT_PROP_GRADE) || '3',
+      grade            : usedClassGrade_() || '3',
       moduleEnabled    : tGetProp_('moduleEnabled') === 'true',
       // 自動投稿が前回どうなったか（設定タブに出す。プロパティを読むだけで通信は増えない）
       autoPost         : getAutoPostStatus_(),
@@ -265,14 +265,8 @@ function getSetupStatus() {
     // データベースシートに日付行（年間カレンダー）が構築済みかを確認
     let hasCalendar = false;
     try {
-      const ss = getSs_();
-      const dbSheet = getDbSheet_(ss);
-      if (dbSheet && dbSheet.getLastRow() > 1) {
-        const dbCols = getDbColumns();
-        const rowsToCheck = Math.min(30, dbSheet.getLastRow() - 1);
-        const vals = dbSheet.getRange(2, dbCols.DATE, rowsToCheck, 1).getValues();
-        hasCalendar = vals.some(r => r[0] instanceof Date);
-      }
+      const { cols, data } = readWholePlan_();
+      hasCalendar = data.slice(1, 31).some(row => row[cols.DATE - 1] instanceof Date);
     } catch (e) {
       // データベースシート未整備の場合は未構築として扱う
     }

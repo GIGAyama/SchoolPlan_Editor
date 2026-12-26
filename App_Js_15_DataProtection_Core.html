@@ -71,8 +71,8 @@
         var counts = res.counts || {};
         var warnings = res.warnings || [];
         var badge = warnings.length
-            ? '<span style="color:#b26a00;font-weight:700;">要確認</span>'
-            : '<span style="color:#188038;font-weight:700;">正常</span>';
+            ? '<span style="color:var(--warning-text);font-weight:700;">要確認</span>'
+            : '<span style="color:var(--secondary-text);font-weight:700;">正常</span>';
         el.innerHTML = '<div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">'
             + '<strong>保全状態: ' + badge + '</strong>'
             + '<span>スキーマ v' + escHtml(String(res.schemaVersion || 0)) + '</span>'
@@ -83,7 +83,7 @@
             + '<span>復元ポイント ' + (counts.restorePoints || 0) + '件</span>'
             + '<span>ごみ箱 ' + (counts.trash || 0) + '件</span>'
             + '<span>監査記録 ' + (counts.audit || 0) + '件</span></div>'
-            + (warnings.length ? '<div style="margin-top:6px;color:#b26a00;">⚠ ' + warnings.map(escHtml).join('<br>⚠ ') + '</div>' : '');
+            + (warnings.length ? '<div style="margin-top:6px;color:var(--warning-text);">⚠ ' + warnings.map(escHtml).join('<br>⚠ ') + '</div>' : '');
 
         var toggle = document.getElementById('p3DailyBackupEnabled');
         if (toggle) toggle.checked = res.dailyBackupEnabled !== false;
@@ -117,9 +117,34 @@
             });
     }
 
+    /** ほかの処理と重なってできなかったとき、次に試すまでの時間と回数。 */
+    var P3_MAINTENANCE_RETRY_MS = 3 * 60 * 1000;
+    var P3_MAINTENANCE_RETRY_MAX = 3;
+
+    /**
+     * 1日1回の手入れ（自動の完全バックアップなど）を頼みます。その日のぶんが済んでいれば、サーバーは何もしません。
+     */
+    function p3RunDailyMaintenance_(tries) {
+        var retry = function () {
+            if (tries < P3_MAINTENANCE_RETRY_MAX) {
+                p2WhenCalm_(function () { p3RunDailyMaintenance_(tries + 1); }, P3_MAINTENANCE_RETRY_MS);
+            }
+        };
+        p3CallServer('runDailyMaintenanceFromWeb')
+            .then(function (res) {
+                if (!res || !res.success || res.reason === 'busy') { retry(); return; }
+                if (!res.created) return;
+                showToast('success', '本日分の自動バックアップを作成しました');
+                if (STATE.protectionStatusLoaded) p3LoadProtectionStatus(false);
+            })
+            .catch(retry);
+    }
+
     function p3LoadProtectionStatus(runDailyBackup) {
+        STATE.protectionStatusLoaded = true;
         return p3CallServer('getDataProtectionStatusFromWeb', !!runDailyBackup)
             .then(function (res) {
+                STATE.protectionStatusLoaded = !!(res && res.success); // 読めなければ、つぎに設定を開いたときに読み直す
                 p3RenderProtectionStatus(res);
                 if (res && res.dailyBackup && res.dailyBackup.created) {
                     showToast('success', '本日分の自動バックアップを作成しました');
@@ -127,6 +152,7 @@
                 return res;
             })
             .catch(function (e) {
+                STATE.protectionStatusLoaded = false;
                 p3RenderProtectionStatus({ success: false, error: e && e.message ? e.message : e });
             });
     }
@@ -203,8 +229,11 @@
     }
 
     function p3RestoreWeekUI(snapshotId) {
-        Swal.fire({ title: '復元内容を比較中...', allowOutsideClick: false, didOpen: function () { Swal.showLoading(); } });
-        p3CallServer('previewWeekSnapshotFromWeb', snapshotId).then(function (preview) {
+        p2OpenWhenReady_({ title: '復元内容を比較中...' }, function (onReady) {
+            p3CallServer('previewWeekSnapshotFromWeb', snapshotId).then(onReady, function (e) {
+                onReady({ success: false, error: '通信エラー: ' + (e.message || String(e)) });
+            });
+        }, function (preview) {
             if (!preview || !preview.success) { Swal.fire({ title: '比較失敗', text: (preview && preview.error) || '不明', icon: 'error' }); return; }
             var changes = preview.changes || [];
             var diffHtml = changes.length
@@ -241,7 +270,7 @@
                     p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない。いまの内容を読み直す
                 });
             });
-        }).catch(function (e) { Swal.fire({ title: '通信エラー', text: e.message || String(e), icon: 'error' }); });
+        });
     }
 
     /** 単元マスタの復元ポイントから戻す（週案とは復元先が違うため別経路）。 */
@@ -261,9 +290,8 @@
             p3CallServer('restoreUnitMasterSnapshotFromWeb', snapshotId).then(function (res) {
                 if (!res || !res.success) { Swal.fire({ title: '復元失敗', text: (res && res.error) || '不明', icon: 'error' }); return; }
                 Swal.fire({ title: '復元完了', text: res.message, icon: 'success' }).then(function () {
-                    STATE.umDataLoaded = false;
-                    if (typeof loadUnitMasterData === 'function') loadUnitMasterData();
-                    if (typeof invalidateMasterData === 'function') invalidateMasterData();
+                    invalidateMasterData();
+                    umReloadWhenFree();
                     p3LoadProtectionStatus(false);
                 });
             }).catch(function (e) { Swal.fire({ title: '通信エラー', text: e.message || String(e), icon: 'error' }); });

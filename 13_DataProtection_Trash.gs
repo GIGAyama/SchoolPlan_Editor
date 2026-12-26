@@ -27,18 +27,53 @@ function p3AppendTrashItems_(items) {
 
 function p3CleanupExpiredTrash_(ss) {
   const sheet = p3EnsureInternalSheets_(ss).trash;
-  if (sheet.getLastRow() < 2) return 0;
-  const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, P3_TRASH_HEADERS_.length).getValues();
-  const now = Date.now();
-  let removed = 0;
-  for (let i = values.length - 1; i >= 0; i--) {
-    const expires = values[i][2] instanceof Date ? values[i][2].getTime() : new Date(values[i][2]).getTime();
-    if (expires && expires < now) {
-      sheet.deleteRow(i + 2);
-      removed++;
-    }
+  return p3CleanupRows_(sheet, reuse => {
+    const now = Date.now();
+    const expired = [];
+    sheet.getValuesToEnd(2, 1, P3_TRASH_META_WIDTH_, { dateColumns: P3_TRASH_DATE_COLUMNS_, reuse: reuse })
+      .forEach((row, index) => {
+        const expires = new Date(row[2]).getTime();
+        if (expires && expires < now) expired.push(index + 2);
+      });
+    return expired;
+  });
+}
+
+/**
+ * 要らなくなった行を片づけます。要らない行が無ければ、鍵も取らず、何も書きません。
+ *
+ * 消す行は番号で言うので、読んでから消すまでのあいだに、ほかの画面が上の行を消していると、
+ * まだ要る行が消えてしまう。鍵（2つある決まりは ocWithLocks_）を取り、読み直した番号で消す。
+ * 取れなければ（ほかの操作の最中なら）、今回は片づけない。急がないので、次のときでよい。
+ * @param {Object} sheet
+ * @param {function(boolean): number[]} find 消してよい行の番号を選ぶ。引数は、この実行の中で
+ *   もう読んだもので足りるか（false なら読み直すこと）
+ * @returns {number} 消した行の数
+ */
+function p3CleanupRows_(sheet, find) {
+  if (find(true).length === 0) return 0;
+  const lock = tDataLock_();
+  if (!lock.tryLock(1000)) return 0;
+  try {
+    return p3TryWithUserLock_(1000, () => {
+      const rowNumbers = find(false);
+      p3DeleteRows_(sheet, rowNumbers);
+      return rowNumbers.length;
+    }, 0);
+  } finally {
+    lock.releaseLock();
   }
-  return removed;
+}
+
+/**
+ * とびとびの行を、まとめて消します（何行でも1回の通信）。
+ * @param {Object} sheet
+ * @param {number[]} rowNumbers 1始まりの行番号
+ */
+function p3DeleteRows_(sheet, rowNumbers) {
+  // 下から消す。上から消すと、その下の行番号がずれる
+  const groups = p2GroupConsecutiveNumbers_(rowNumbers.slice().sort((a, b) => a - b)).reverse();
+  sheet.changeRows_(groups.map(group => ({ remove: group[0] - 1, count: group.length })));
 }
 
 function listTrashFromWeb(limit) {
@@ -69,25 +104,41 @@ function listTrashFromWeb(limit) {
   }
 }
 
-function p3FindTrashRow_(trashId) {
-  const ss = getSs_();
-  const sheet = p3EnsureInternalSheets_(ss).trash;
-  if (sheet.getLastRow() < 2) return null;
-  const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, P3_TRASH_HEADERS_.length).getValues();
-  for (let i = 0; i < values.length; i++) {
-    if (String(values[i][0]) === String(trashId)) {
-      return { sheet, sheetRow: i + 2, row: values[i], payload: JSON.parse(String(values[i][7] || '{}')) };
+/**
+ * ごみ箱の1件を探し、渡された処理をしてから、ごみ箱から消します。
+ *
+ * 探すところから消すところまで、ほかの操作と重ねません。重なると、［復元］を続けて2回押したときに
+ * 同じものが2つ戻ったり、行がつまったあとの古い番号で、となりの項目を消したりします。
+ * @param {string} trashId
+ * @param {function({row: Array, payload: Object})} [use] ごみ箱から消す前にすること
+ * @returns {{row: Array, payload: Object, left: boolean}} ごみ箱から消した項目。left は、use は済んだのに消せなかったか
+ */
+function p3TakeFromTrash_(trashId, use) {
+  return ocWithLocks_(10000, () => {
+    const sheet = p3EnsureInternalSheets_(getSs_()).trash;
+    const rows = sheet.getValuesToEnd(2, 1, P3_TRASH_HEADERS_.length, { dateColumns: P3_TRASH_DATE_COLUMNS_ });
+    const index = rows.findIndex(row => String(row[0]) === String(trashId));
+    if (index < 0) throw new Error('この項目は、もうごみ箱にありません（復元したか、完全に削除したあとです）。');
+    const found = { row: rows[index], payload: JSON.parse(String(rows[index][7] || '{}')), left: false };
+    if (use) use(found);
+    try {
+      sheet.deleteRow(index + 2);
+    } catch (e) {
+      if (!use) throw e;
+      // もう元の場所へ戻してある。失敗したと伝えると、もう一度押して、同じものが2つ戻る
+      logError('p3TakeFromTrash_', e);
+      found.left = true;
     }
-  }
-  return null;
+    return found;
+  });
 }
 
 function trashTaskFromWebApp(taskId) {
   try {
     ensureDataProtectionReady_();
     validateParams_({ taskId }, { taskId: { type: 'string', required: true, maxLength: 100 } });
-    const sheet = initTaskSheet_(getSs_());
     return ocTracked_(SHEET_NAME_TASK, () => {
+      const sheet = initTaskSheet_(getSs_());
       const found = findTaskRow_(sheet, taskId);
       if (!found) return { success: false, error: '対象のタスクが見つかりませんでした。' };
 
@@ -119,7 +170,7 @@ function trashTaskFromWebApp(taskId) {
  * @param {number} rowIndex 画面が持っている行番号（1始まり）
  * @param {Object} [expected] 画面に出ていた中身 { subject, unitName, hourNum, activity }。
  *   行番号は別の行を消した瞬間にずれるので、中身で照らして相手の行を確かめる（umResolveRow_）
- * @returns {Object} { success, trashId, message, stale? }
+ * @returns {Object} { success, rowIndex（実際に消した行）, trashId, message, stale? }
  */
 function trashUnitMasterRowFromWeb(rowIndex, expected) {
   try {
@@ -151,7 +202,7 @@ function trashUnitMasterRowFromWeb(rowIndex, expected) {
       sheet.deleteRow(target);
       p3RecordAudit_('TRASH', 'unitMaster', String(target), '単元マスタ行をごみ箱へ移動', payload, { trashId }, trashId);
       invalidateUnitProgressCache_();
-      return { success: true, trashId, message: '単元マスタ行をごみ箱へ移動しました。' };
+      return { success: true, rowIndex: target, trashId, message: '単元マスタ行をごみ箱へ移動しました。' };
     });
   } catch (e) {
     return umFailure_('trashUnitMasterRowFromWeb', e);
@@ -212,90 +263,90 @@ function trashNewsletterDataFromWeb(rowIndex, fileId) {
   }
 }
 
-function restoreTrashItemFromWeb(trashId) {
-  try {
-    ensureDataProtectionReady_();
-    const found = p3FindTrashRow_(trashId);
-    if (!found) throw new Error('ごみ箱の項目が見つかりません。');
-    const type = String(found.row[4]);
-    const payload = found.payload;
-    const ss = getSs_();
+/** ごみ箱の中身を、もとのシートへ戻します（ロックの中で呼ぶこと）。 */
+function p3PutBack_(type, payload) {
+  const ss = getSs_();
 
-    if (type === 'task') {
+  if (type === 'task') {
+    ocTracked_(SHEET_NAME_TASK, () => {
       const sheet = initTaskSheet_(ss);
-      ocTracked_(SHEET_NAME_TASK, () => {
-        const existingIds = readTaskRows_(sheet).map(texts => texts[0]);
-        let id = String(payload.id || 'tsk_' + Utilities.getUuid().split('-')[0]);
-        if (existingIds.some(existing => isSameTaskId_(existing, id))) {
-          id = id + '_restored_' + Utilities.formatDate(new Date(), 'JST', 'yyyyMMddHHmmss');
-        }
-        const row = [
-          id, payload.content || '', payload.resource || '', payload.dueDate || '',
-          payload.source || '', payload.status || '未着手', payload.priority || '中', payload.memo || ''
-        ];
-        sheet.getRange(sheet.getLastRow() + 1, 1, 1, 8).setValues([row]);
-      });
-    } else if (type === 'unitMaster') {
-      const sheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
-      if (!sheet) throw new Error('単元マスタシートが見つかりません。');
-      ocWithUnitMaster_(10000, () => {
-        const appendRow = sheet.getLastRow() + 1;
-        const desiredRow = parseInt(payload.originalRow, 10);
-        const targetRow = Number.isFinite(desiredRow)
-          ? Math.max(2, Math.min(desiredRow, appendRow))
-          : appendRow;
-        if (targetRow < appendRow) sheet.insertRowBefore(targetRow);
-        sheet.getRange(targetRow, 1, 1, 5).setValues([payload.values || ['', '', '', '', '']]);
-      });
-      invalidateUnitProgressCache_();
-    } else if (type === 'newsletter') {
-      // シートごと消えていても戻せるように、無ければ作る（07_WebApp.gs 参照）。
-      const sheet = (typeof initNewsletterSheet_ === 'function')
-        ? initNewsletterSheet_(ss)
-        : ss.getSheetByName(SHEET_NAME_NEWSLETTER_DATA);
-      if (!sheet) throw new Error('学級通信データシートが見つかりません。');
+      const existingIds = readTaskRows_(sheet).map(texts => texts[0]);
+      let id = String(payload.id || 'tsk_' + Utilities.getUuid().split('-')[0]);
+      if (existingIds.some(existing => isSameTaskId_(existing, id))) {
+        id = id + '_restored_' + Utilities.formatDate(new Date(), 'JST', 'yyyyMMddHHmmss');
+      }
+      const row = [
+        id, payload.content || '', payload.resource || '', payload.dueDate || '',
+        payload.source || '', payload.status || '未着手', payload.priority || '中', payload.memo || ''
+      ];
+      sheet.getRange(sheet.getLastRow() + 1, 1, 1, 8).setValues([row]);
+    });
+  } else if (type === 'unitMaster') {
+    const sheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
+    if (!sheet) throw new Error('単元マスタシートが見つかりません。');
+    ocWithUnitMaster_(10000, () => {
       const appendRow = sheet.getLastRow() + 1;
       const desiredRow = parseInt(payload.originalRow, 10);
       const targetRow = Number.isFinite(desiredRow)
         ? Math.max(2, Math.min(desiredRow, appendRow))
         : appendRow;
       if (targetRow < appendRow) sheet.insertRowBefore(targetRow);
-      const width = Math.max(4, Math.min(parseInt(payload.width, 10) || 5, Math.max(5, sheet.getLastColumn())));
-      const values = Array.isArray(payload.values) ? payload.values.slice(0, width) : [];
-      while (values.length < width) values.push('');
-      sheet.getRange(targetRow, 1, 1, width).setValues([values]);
-      try { if (payload.fileId) driveSetTrashed_(payload.fileId, false); } catch (e) {}
-    } else {
-      throw new Error('この項目の復元方式が定義されていません: ' + type);
-    }
+      sheet.getRange(targetRow, 1, 1, 5).setValues([payload.values || ['', '', '', '', '']]);
+    });
+    invalidateUnitProgressCache_();
+  } else if (type === 'newsletter') {
+    // シートごと消えていても戻せるように、無ければ作る（07_WebApp.gs 参照）。
+    const sheet = (typeof initNewsletterSheet_ === 'function')
+      ? initNewsletterSheet_(ss)
+      : ss.getSheetByName(SHEET_NAME_NEWSLETTER_DATA);
+    if (!sheet) throw new Error('学級通信データシートが見つかりません。');
+    const appendRow = sheet.getLastRow() + 1;
+    const desiredRow = parseInt(payload.originalRow, 10);
+    const targetRow = Number.isFinite(desiredRow)
+      ? Math.max(2, Math.min(desiredRow, appendRow))
+      : appendRow;
+    if (targetRow < appendRow) sheet.insertRowBefore(targetRow);
+    const width = Math.max(4, Math.min(parseInt(payload.width, 10) || 5, Math.max(5, sheet.getLastColumn())));
+    const values = Array.isArray(payload.values) ? payload.values.slice(0, width) : [];
+    while (values.length < width) values.push('');
+    sheet.getRange(targetRow, 1, 1, width).setValues([values]);
+    try { if (payload.fileId) driveSetTrashed_(payload.fileId, false); } catch (e) {}
+  } else {
+    throw new Error('この項目の復元方式が定義されていません: ' + type);
+  }
+}
 
-    found.sheet.deleteRow(found.sheetRow);
-    p3RecordAudit_('RESTORE_TRASH', type, String(found.row[5] || ''), 'ごみ箱から復元', { trashId }, payload, trashId);
-    return { success: true, entityType: type, message: 'ごみ箱から復元しました。' };
+function restoreTrashItemFromWeb(trashId) {
+  try {
+    ensureDataProtectionReady_();
+    const { row, payload, left } = p3TakeFromTrash_(trashId, found => p3PutBack_(String(found.row[4]), found.payload));
+    const type = String(row[4]);
+    p3RecordAudit_('RESTORE_TRASH', type, String(row[5] || ''), 'ごみ箱から復元', { trashId }, payload, trashId);
+    return {
+      success: true,
+      entityType: type,
+      message: 'ごみ箱から復元しました。' + (left ? 'ごみ箱の一覧にも残っていますが、もう一度復元する必要はありません。' : '')
+    };
   } catch (e) {
-    logError('restoreTrashItemFromWeb', e);
-    return { success: false, error: e.message };
+    return umFailure_('restoreTrashItemFromWeb', e);
   }
 }
 
 function purgeTrashItemFromWeb(trashId) {
   try {
     ensureDataProtectionReady_();
-    const found = p3FindTrashRow_(trashId);
-    if (!found) throw new Error('ごみ箱の項目が見つかりません。');
-    found.sheet.deleteRow(found.sheetRow);
+    const { row } = p3TakeFromTrash_(trashId);
     p3RecordAudit_(
       'PURGE_TRASH',
-      String(found.row[4] || ''),
-      String(found.row[5] || ''),
+      String(row[4] || ''),
+      String(row[5] || ''),
       'ごみ箱から完全削除',
-      { trashId, label: found.row[6] },
+      { trashId, label: row[6] },
       null,
       trashId
     );
     return { success: true, message: '完全に削除しました。' };
   } catch (e) {
-    logError('purgeTrashItemFromWeb', e);
-    return { success: false, error: e.message };
+    return umFailure_('purgeTrashItemFromWeb', e);
   }
 }

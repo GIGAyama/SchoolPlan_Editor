@@ -45,6 +45,24 @@
             } catch (e) { }
         })();
     </script>
+    <!-- 起動に要るデータ（今週の週案など）は、画面の部品を読み込んでいるあいだに、先に頼んでおく。
+         部品がそろってから頼むと、そのぶん、週案が出るのが遅くなる。
+         受けとるのは App_Js_14_MultiClass の p2ReceiveBootstrap_。 -->
+    <script>
+        var appBoot_ = { asked: false, done: false, answer: null, onDone: null };
+        (function () {
+            var settle = function (answer) {
+                appBoot_.done = true;
+                appBoot_.answer = answer;
+                if (appBoot_.onDone) appBoot_.onDone();
+            };
+            try {
+                google.script.run.withSuccessHandler(settle).withFailureHandler(function () { settle(null); })
+                    .getAppBootstrapV2({ quick: true });
+                appBoot_.asked = true;
+            } catch (e) { /* 部品がそろってから、あらためて頼む */ }
+        })();
+    </script>
     <!-- 本文用の Web フォント（生成物。作り直すには npm run build:fonts）。
 
          以前は「字の形が変わるだけの依存だから、塞がれても動作に影響しない」と
@@ -555,9 +573,10 @@
             <div class="section-header-bar">
                 <h2><span class="material-symbols-outlined fs-6">calendar_month</span> 年間・教科別 実施時数</h2>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                    <button class="btn btn-outline btn-sm d-flex align-items-center gap-1"
+                    <button id="hoursRefreshBtn" class="btn btn-outline btn-sm d-flex align-items-center gap-1"
                         onclick="refreshHoursView()">
-                        <span class="material-symbols-outlined fs-6">refresh</span> 更新
+                        <span class="material-symbols-outlined fs-6">refresh</span>
+                        <span class="btn-label">更新</span>
                     </button>
                     <div class="month-nav">
                         <button class="btn-icon" onclick="navigateYear(-1)">‹</button>
@@ -1458,12 +1477,12 @@
             <!-- フィルタ・操作バー -->
             <div class="um-toolbar">
                 <div class="um-filters">
-                    <select id="umFilterSubject" class="form-select form-select-sm" onchange="renderUnitMasterTable()"
+                    <select id="umFilterSubject" class="form-select form-select-sm" onchange="filterUnitMasterTable()"
                         style="width: auto; min-width: 140px;">
                         <option value="">全教科</option>
                     </select>
-                    <input type="text" id="umFilterUnit" class="form-control form-control-sm" placeholder="単元名で検索..."
-                        oninput="renderUnitMasterTable()" style="width: 200px;">
+                    <input type="text" id="umFilterUnit" class="form-control form-control-sm" placeholder="単元名・学習活動で検索"
+                        oninput="filterUnitMasterTable()" style="width: 210px;">
                 </div>
                 <div class="um-actions">
                     <span id="umRowCount" class="um-row-count"></span>
@@ -1717,6 +1736,8 @@
     <?!= include('App_Js_18_UnitMasterCheck'); ?>
     <!-- アプリの外（スプレッドシートの直接の編集）で変わった所の知らせ -->
     <?!= include('App_Js_19_OutsideChanges'); ?>
+    <!-- 前後の週の用意など、裏で行う読み込み -->
+    <?!= include('App_Js_20_Background'); ?>
 
 </body>
 

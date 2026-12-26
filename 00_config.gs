@@ -272,16 +272,32 @@ function getDbColumns() {
  * @returns {Object} 1始まりの列インデックスのマップ
  */
 function scanDbHeaderForSheet_(dbSheet) {
-  // 幅は getMaxColumns()（シート構成に入っている＝通信なし）から取る。
-  // getLastColumn() は「データのある最終列」なのでシート全体の読み込みを伴い、
-  // 見出し1行を読むためだけに年間データを丸ごと運ぶことになる。
+  // 行をまるごと読む（列の数は聞かない）。getLastColumn() で数えるとシート全体の読み込みになり、
+  // 覚えている列の数で読むと、先生が列を足した直後に、右端の見出しを読み落とす。
   // 見出しの無い列は buildDbColumnMapFromHeaders_ が読み飛ばす。
-  const width = Math.max(1, dbSheet.getMaxColumns());
-  // 対象行の読み取りと同じ形式（UNFORMATTED）で取る。形式がそろっていれば
-  // 見出しと対象行を1回の batchGet にまとめられる（18_SheetsApi.gs の prefetchRanges）。
-  // 見出しは文字列なので、表示文字列との違いは出ない。日付列の調査もさせない。
-  const headers = dbSheet.getRange(1, 1, 1, width).getValues({ dateColumns: [] })[0];
-  return buildDbColumnMapFromHeaders_(headers, dbSheet.getName());
+  // 対象行の読み取りと同じ形式（UNFORMATTED）なので、見出しと対象行を1回の batchGet に
+  // まとめられる（12_Performance.gs の p2PrefetchWeek_）。見出しは文字列なので、表示文字列との違いは出ない。
+  return buildDbColumnMapFromHeaders_(dbSheet.getWholeRow_(1), dbSheet.getName());
+}
+
+/**
+ * いま使っている学級の週案のシートを、見出しごと**1回の通信で**まるごと読みます。
+ *
+ * 時数の集計や検索のように、年度のぜんぶの行が要る処理のためのものです。見出し・中身・
+ * 「どの列が日付か」を別々に頼むと、3往復になります（日付の列の調べは、先頭200行の表示形式を
+ * 取りに行くもので、それだけで約300KB）。先にまるごと読めば見出しはそこから切り出せて、
+ * 日付の列は見出しで分かります。
+ * 日付の列のほかに日付として入っているマス（「4-2」が日付になったものなど）は、
+ * 週案の画面と同じく、数のまま返ります。
+ * @param {Object} [options] `options.reflection` が true なら、振り返りの列が無いときに足す
+ * @returns {{sheet: Object, cols: Object, data: Array[]}} data の0番目は見出しの行
+ */
+function readWholePlan_(options) {
+  const sheet = getDbSheet_(getSs_());
+  if (!sheet) throw new Error(dbSheetMissingMessage_());
+  sheet.getLastRow(); // まだ読んでいなければ、ここで全部読む。続く見出しと中身は、手元から切り出せる
+  const cols = options && options.reflection ? ensureReflectionColumns_() : scanDbHeaderForSheet_(sheet);
+  return { sheet: sheet, cols: cols, data: sheet.getDataRange().getValues({ dateColumns: [cols.DATE] }) };
 }
 
 /**

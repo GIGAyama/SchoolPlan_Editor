@@ -491,8 +491,12 @@ test('学年が届いたら（変わったら）学級通信を描き直す', ()
 });
 
 test('学年を書き替える場所はどれも学級通信へ知らせる', () => {
-  for (const file of ['App_Js_05_Hours.html', 'App_Js_10_Settings.html', 'App_Js_13_SystemTools.html']) {
+  for (const file of ['App_Js_05_Hours.html', 'App_Js_10_Settings.html']) {
     assert.match(read(file), /NW\.onGradeKnown_\(/, `${file}: 学年が変わっても学級通信へ知らせていない`);
+  }
+  // 設定の画面でも、初期設定ウィザードでも、同じ takeGrade_ を通る（App_Js_10_Settings.html）
+  for (const file of ['App_Js_10_Settings.html', 'App_Js_13_SystemTools.html']) {
+    assert.match(read(file), /[^n] takeGrade_\(/, `${file}: 学年が変わったことを手元へ写していない`);
   }
   assert.match(nl, /NW\._gradeAtRender = Number\(STATE\.grade\);/, '描いたときの学年を覚えていない');
   assert.match(nl, /if \(!STATE\.gradeKnown\) \{\s*\n\s*google\.script\.run/, '学級通信を開いたときに学年を取りにいっていない');
@@ -501,7 +505,7 @@ test('学年を書き替える場所はどれも学級通信へ知らせる', ()
 test('予定と一緒に学年を受け取り、表を組む前に入れる', () => {
   const gs = read('07_WebApp.gs');
   const fn = gs.slice(gs.indexOf('function getNewsletterData'), gs.indexOf('function postNewsletterToClassroomFromWeb'));
-  assert.match(fn, /grade: tGetProp_\(SCRIPT_PROP_GRADE\) \|\| '3',/);
+  assert.match(fn, /grade: usedClassGrade_\(\) \|\| '3',/);
   const load = nl.slice(nl.indexOf('NW.loadScheduleData = function'));
   assert.ok(load.indexOf('STATE.gradeKnown = true') < load.indexOf('NW.scheduleData = data;'), '表を組んだあとに学年を入れている');
 });

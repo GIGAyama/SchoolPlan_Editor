@@ -1,6 +1,9 @@
 <style>
     /* ===== GIGA Standard v2 - Custom CSS (Bootstrap 5 Override) ===== */
-    :root {
+    /* ダイアログの箱（SweetAlert2）は、暗い画面でも白いまま（Vendor_Sweetalert）。箱の中では、
+       色のトークンを明るい画面の値に戻しておかないと、暗い画面で文字が読めなくなる。 */
+    :root,
+    .swal2-popup {
         --primary: #1a73e8;
         --primary-dark: #0d47a1;
         --primary-light: #e8f0fe;
@@ -432,7 +435,8 @@
         border-color: var(--primary);
     }
 
-    .save-status.is-saving .save-status-icon {
+    .save-status.is-saving .save-status-icon,
+    .btn.is-busy .material-symbols-outlined {
         animation: save-status-spin 1.1s linear infinite;
     }
 
@@ -454,7 +458,8 @@
 
     /* 動きを好まない環境では回さない（出ていること自体は色と文言で分かる） */
     @media (prefers-reduced-motion: reduce) {
-        .save-status.is-saving .save-status-icon {
+        .save-status.is-saving .save-status-icon,
+        .btn.is-busy .material-symbols-outlined {
             animation: none;
         }
     }
@@ -765,6 +770,7 @@
     }
 
     .st-empty {
+        grid-column: 1 / -1; /* カードで並べる一覧の中でも、横いっぱいに出す */
         text-align: center;
         padding: 30px 10px;
         color: var(--text-hint);
@@ -1361,6 +1367,7 @@
         border-spacing: 0;
         font-size: 0.8rem;
         background: white;
+        color: #202124; /* 暗い画面でも、この表は白い地のまま */
     }
 
     .annual-hours-table th,
@@ -4004,6 +4011,54 @@
         margin-top: 10px;
     }
 
+    /* まだ保存できていないタスクの印（保存できなかったときは、送り直すボタンも並ぶ） */
+    .task-save-note,
+    .task-save-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .task-save-note {
+        flex-wrap: wrap;
+        font-size: 0.75rem;
+        color: var(--text-sub);
+    }
+
+    .task-save-note.is-failed {
+        color: var(--danger-text);
+        font-weight: 700;
+    }
+
+    .task-save-note .btn {
+        min-height: 44px;
+        border: 1px solid var(--text-sub);
+    }
+
+    /* 狭い画面では、題名・ほかの部品・送り直すボタンを、段に分ける（1段だと、題名の出る幅が無くなる） */
+    @media (max-width: 700px) {
+        .task-list-item,
+        .task-quick-add {
+            flex-wrap: wrap;
+        }
+
+        .task-list-title {
+            order: -1;
+            flex-basis: 100%;
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+
+        .task-quick-add input[type="text"] {
+            flex-basis: calc(100% - 40px); /* となりの印（＋）と同じ段に */
+        }
+
+        .task-list-item.is-failed .task-save-note {
+            flex-basis: 100%;
+            justify-content: flex-end;
+        }
+    }
+
     .task-edit-btn,
     .task-del-btn {
         background: transparent;
@@ -4185,6 +4240,14 @@
         outline: none;
         border-color: var(--primary-dark);
         box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.2);
+    }
+
+    .um-table .um-changed {
+        margin: 4px 0 0;
+        font-size: 0.78rem;
+        line-height: 1.6;
+        color: var(--danger-text);
+        white-space: pre-wrap;
     }
 
     .um-table .um-input-sm {
@@ -5034,12 +5097,12 @@
     }
 
     .hours-sim-shortage {
-        color: var(--danger, #dc3545);
+        color: var(--danger-text);
         font-weight: 700;
     }
 
     .hours-sim-surplus {
-        color: var(--secondary, #1aa260);
+        color: var(--secondary-text);
         font-weight: 600;
     }
 
@@ -5194,7 +5257,7 @@
     }
 
     .setup-wiz-done {
-        color: var(--secondary, #1aa260);
+        color: var(--secondary-text);
     }
 
     .setup-wiz-todo {

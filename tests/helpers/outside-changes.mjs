@@ -2,7 +2,7 @@
 //
 // 週案・単元マスタ・タスクが一とおり入った先生を1人つくり、アプリの操作（API）と、
 // アプリを通さない書きこみ（シートを直接なおした先生やAIの役）の両方をできるようにする。
-import { createWorld, createTeacher, callFunction, serialFromYmd, formatDate } from './gas-runtime.mjs';
+import { copyWorld, createWorld, createTeacher, callFunction, serialFromYmd, formatDate } from './gas-runtime.mjs';
 
 export const EMAIL = 'teacher@example.jp';
 export const MONDAY = '2026/12/21';
@@ -34,9 +34,20 @@ export function outsideWorld({ prepared = true, oldZone = '' } = {}) {
   const world = createWorld();
   world.now = new Date(2026, 11, 25, 9, 0, 0).getTime();
   world.google.geminiResponder = () => ({ text: '{"summary":"今週のまとめ"}' });
-  const teacher = createTeacher(world, EMAIL);
-  const file = world.google.spreadsheets.get(teacher.spreadsheetId);
+  const w = handleOf(world, createTeacher(world, EMAIL));
 
+  if (prepared) prepare(w);
+  if (oldZone) writtenByOldApp(w, oldZone);
+  else if (prepared) w.check();
+  return w;
+}
+
+/** いまの場面を写した、もう1つの世界。片方をさわっても、もう片方は変わらない。 */
+export const copyOf = w => handleOf(copyWorld(w.world), w.teacher);
+
+/** 世界を動かす取っ手（アプリの操作・アプリを通さない書きこみ・シートの中身の読み取り）。 */
+function handleOf(world, teacher) {
+  const file = world.google.spreadsheets.get(teacher.spreadsheetId);
   const w = { world, teacher, file, lastFetches: 0 };
   w.sheet = title => file.sheets.find(sheet => sheet.title === title);
   w.titles = () => file.sheets.map(sheet => sheet.title);
@@ -101,10 +112,6 @@ export function outsideWorld({ prepared = true, oldZone = '' } = {}) {
     edit(week.days);
     return w.ok('saveWeeklyPlanDataProtected', monday, week.days, week.revision, 'web', PLAN);
   };
-
-  if (prepared) prepare(w);
-  if (oldZone) writtenByOldApp(w, oldZone);
-  else if (prepared) w.check();
   return w;
 }
 

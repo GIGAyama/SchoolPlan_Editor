@@ -364,7 +364,7 @@ test('画面そのものが刷られても切り落とされない', () => {
 test('紙ではダークテーマの色を明るい側へ戻す。値はライトの正本と一致させる', () => {
   // 薄い文字色のまま白い紙に刷ると読めない。@media print で戻しているが、
   // 値を写している以上ズレる。ここで :root（ライト）と突き合わせて固定する。
-  const rootLight = /^    :root \{\n([\s\S]*?)^    \}$/m.exec(appCss);
+  const rootLight = /^    :root,\n    \.swal2-popup \{\n([\s\S]*?)^    \}$/m.exec(appCss);
   assert.ok(rootLight, ':root（ライト）のトークン定義が見つからない');
   const light = Object.fromEntries(
     [...rootLight[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(m => [m[1], m[2].trim()]));

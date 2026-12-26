@@ -782,7 +782,7 @@ test('複数学級：別の窓で学級が切り替わっていたら、前の�
   const logged = w.texts('ログ').length;
   const refused = /^ほかの画面で、学級が「5の1」に切り替わっています。アプリを開き直してから、/;
   const check = w.call('getOutsideChangesFromWeb', MONDAY, PLAN);
-  assert.equal(check.success, false);
+  assert.deepEqual([check.success, check.otherClass], [false, true]);
   assert.match(check.error, refused);
   const request = { scope: 'day', date: THU, sig: shown.days[0].sig, action: 'undo', monday: MONDAY };
   const undo = w.call('resolveOutsideChangesFromWeb', { ...request, sheetName: PLAN });

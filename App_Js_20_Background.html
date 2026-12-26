@@ -1,0 +1,529 @@
+<script>
+    'use strict';
+    // ===================================================
+    // ===== 先生を待たせないための、裏の読み込み =====
+    //
+    // 週案・時数は Google のサーバーにあり、1回読むのに1〜3秒かかる。頼まれてから読むと、週を
+    // めくるたびに待つことになるので、使いそうなものを先に読んでおく。
+    //
+    // ・起動したとき・保存しているときなど、先生の待つ通信があるあいだは始めない。
+    // ・何週ぶんでも、頼むのは1回にまとめる。Google には1分あたりの回数の上限があり、
+    //   使い切ると、こんどは保存が待たされる。
+    // ・読んだものは、ページを開いているあいだだけ持つ。端末には残さない。
+    // ===================================================
+
+    // ---------- 急がない仕事の順番 ----------
+
+    /** 続けて始めるときに、あける間。 */
+    var P2_CALM_STEP_MS = 700;
+    var calmJobs_ = [];
+    var calmTimer_ = null;
+
+    /**
+     * 急がない読み込みを、手があいてから始めます。同じころに頼まれたものは、少しずつ間をあけます。
+     * @param {function()} job 仕事（同じものがもう並んでいれば、足さない）
+     * @param {number} [delay] これだけたってから並べる
+     */
+    function p2WhenCalm_(job, delay) {
+        setTimeout(function () {
+            if (calmJobs_.indexOf(job) < 0) calmJobs_.push(job);
+            p2RunCalmJobs_();
+        }, delay || 0);
+    }
+
+    /** 手があいていれば、並んでいる仕事を1つ始めます。待っていた通信が終わったところからも呼びます。 */
+    function p2RunCalmJobs_() {
+        if (calmTimer_ || !calmJobs_.length || STATE.weekLoading || nearReading_ || p2IsCutOff_()) return;
+        if (isSaveInFlight()) { whenSaveIdle(p2RunCalmJobs_); return; }
+        calmTimer_ = setTimeout(function () { calmTimer_ = null; p2RunCalmJobs_(); }, P2_CALM_STEP_MS);
+        calmJobs_.shift()();
+    }
+
+    /** 答えの来ない通信がこれだけ続いたら、つぎに何か答えが届くまで、裏の読み込みは始めない。 */
+    var P2_LOST_MAX = 3;
+    /** 来ないままの通信が、ぜんぶでこれだけになったら、もう始めない。同時に送れるのは10本までで、保存まで送れなくなる。 */
+    var P2_LOST_TOTAL_MAX = 6;
+    var lostInRow_ = 0;
+    var lostAnswers_ = 0;
+
+    /** 裏の読み込みを、いまは始めないほうがよいか。 */
+    function p2IsCutOff_() { return lostInRow_ >= P2_LOST_MAX || lostAnswers_ >= P2_LOST_TOTAL_MAX; }
+
+    /**
+     * 答えを待つ時間に、かぎりをつけます。端末が眠ったあとなどに、頼んだことの答えが来ないままになることがある。
+     * @param {number} ms これだけ待って答えが無ければ、答え無しで fn を呼ぶ
+     * @param {function(*)} fn 呼ばれるのは1回だけ
+     * @returns {function(*)} 答えが来たときに呼ぶ関数
+     */
+    function p2Within_(ms, fn) {
+        var isDone = false;
+        var isLost = false;
+        var finish = function (answer) {
+            isDone = true;
+            clearTimeout(timer);
+            fn(answer);
+        };
+        var timer = setTimeout(function () { isLost = true; lostInRow_++; lostAnswers_++; finish(); }, ms);
+        return function (answer) {
+            lostInRow_ = 0;
+            if (isLost) { isLost = false; lostAnswers_--; } // おそくなって届いた
+            if (!isDone) finish(answer);
+        };
+    }
+
+    /**
+     * 先生が画面の前で待つものを頼むときに、google.script.run のかわりに使います。
+     * 答えが来ないままなら、P2_ANSWER_MS たったところで onFail を呼ぶので、「読み込み中...」で止まりません
+     * （そのときのエラーは isLost が true）。
+     */
+    function p2RunWithin_(onSuccess, onFail) {
+        var settle = p2Within_(P2_ANSWER_MS, function (deliver) {
+            if (deliver) deliver();
+            else onFail(Object.assign(new Error('サーバーから返事がありませんでした。'), { isLost: true }));
+        });
+        return google.script.run
+            .withSuccessHandler(function (res) { settle(function () { onSuccess(res); }); })
+            .withFailureHandler(function (e) { settle(function () { onFail(e); }); });
+    }
+
+    /** at に読んだものが、ms より古いか。先の時刻になっている（端末の時計が、あとへ直された）ものも、古いとみなす。 */
+    function p2IsOld_(at, ms) {
+        var age = Date.now() - at;
+        return age < 0 || age > ms;
+    }
+
+    // ---------- 一度読んだら、古くなるまで使い回すもの ----------
+
+    /**
+     * 読んだ答えを、古くなるまで使い回す入れ物を作ります。
+     * 同じものを読んでいる途中に、また頼まれたら、その答えをいっしょに待ちます（通信は1回）。
+     * @param {function(string, function(*))} ask 読みに行く。key と、中身を渡す関数を受けとる（読めなければ null を渡す）
+     */
+    function p2Store_(ask) {
+        var kept = {}; // key → { value, at }。もとのデータが書きかわったものは、at が 0
+        var asking = {}; // 読みに行っている途中のもの。key → 待っている処理の並び
+        var store = {
+            /** 手元にあればその場で、無ければ読んでから、onReady(中身) を呼ぶ。読めなければ null */
+            get: function (key, onReady) {
+                if (kept[key] && kept[key].at) onReady(kept[key].value);
+                else request(key, onReady);
+            },
+            /** 使いそうなものを、先に読んでおく。読んだばかりなら、何もしない */
+            prepare: function (key) { store.check(key, P2_NEAR_FRESH_MS); },
+            /** 読んでから freshMs たっていれば、読み直して onReady(中身) を呼ぶ。読み直すかどうかを返す */
+            check: function (key, freshMs, onReady) {
+                if (kept[key] && !p2IsOld_(kept[key].at, freshMs)) return false;
+                request(key, onReady);
+                return true;
+            },
+            /** 前に読んだもの（もう古いかもしれない）。無ければ null */
+            last: function (key) { return kept[key] ? kept[key].value : null; },
+            /** もとのデータが書きかわった。前に読んだものは、last だけに残す。いま読んでいる分は、届いても使わない */
+            outdate: function () {
+                Object.keys(kept).forEach(function (key) { kept[key].at = 0; });
+                asking = {};
+            },
+            /** 前に読んだものも、もう出してはいけない */
+            forget: function () { kept = {}; asking = {}; }
+        };
+        function request(key, onReady) {
+            var isAsked = !!asking[key];
+            var waiters = asking[key] = asking[key] || [];
+            if (onReady) waiters.push(onReady);
+            if (isAsked) return;
+            ask(key, p2Within_(P2_ANSWER_MS, function (value) {
+                if (asking[key] !== waiters) { // 待つあいだに古くなった。待っている人には、読み直して渡す
+                    waiters.forEach(function (fn) { store.get(key, fn); });
+                    return;
+                }
+                delete asking[key];
+                if (value) kept[key] = { value: value, at: Date.now() };
+                waiters.forEach(function (fn) { fn(value || null); });
+            }));
+        }
+        return store;
+    }
+
+    /**
+     * ダイアログに出すものがまだ手元に無いとき、押したことが分かるように、先に開いて待ちます。
+     * @param {Object} dialog 待つあいだに出すダイアログ（Swal.fire の題と幅）
+     * @param {function(function(*))} get 中身を頼む。そろっていれば、その場で渡される
+     * @param {function(*)} open 届いたら、待つためのダイアログを閉じて呼ぶ。先に閉じられていたら、呼ばない
+     */
+    function p2OpenWhenReady_(dialog, get, open) {
+        var isReady = false;
+        var isWaiting = false;
+        var isClosed = false;
+        get(function (value) {
+            if (isClosed) return;
+            isReady = true;
+            if (isWaiting) Swal.close();
+            open(value);
+        });
+        if (isReady) return;
+        isWaiting = true;
+        Swal.fire(Object.assign({
+            html: '<div class="spinner-lg" style="margin:16px auto 8px;"></div><p class="mb-0" role="status">読み込んでいます...</p>',
+            showConfirmButton: false,
+            showCancelButton: true,
+            cancelButtonText: '閉じる'
+        }, dialog)).then(function () { isClosed = !isReady; });
+    }
+
+    // ---------- 出ている週を確かめ、前後の週を用意する ----------
+
+    /** 出ている週の前後に、用意しておく週の数（約1か月）。 */
+    var P2_NEAR_WEEKS = 4;
+    /** 用意してからこれだけたった週は、ついでに読み直す（ほかの端末で直しているかもしれない）。 */
+    var P2_NEAR_FRESH_MS = 5 * 60 * 1000;
+    /** 画面に出した週は、読んだばかりでなければ、いまの中身かを確かめる。 */
+    var P2_SHOWN_FRESH_MS = 10 * 1000;
+    /** 続けて週をめくっているあいだは待つ。1週ごとに読みに行かない。 */
+    var P2_SETTLE_MS = 300;
+    /** これだけ待って答えが無ければ、読めなかったことにする。 */
+    var P2_ANSWER_MS = 60 * 1000;
+
+    var nearTimer_ = null;
+    var nearReading_ = false;
+    var nearAgain_ = false;
+    var nearWaiters_ = []; // 確かめ終わるのを待っている処理（p2AfterWeekCheck_）
+
+    /** 週をめくる手が止まったら、出ている週を確かめ、前後の週を用意します。 */
+    function p2PrepareWeeksSoon_() {
+        if (nearTimer_) clearTimeout(nearTimer_);
+        nearTimer_ = setTimeout(function () {
+            nearTimer_ = null;
+            p2PrepareWeeks_(P2_SHOWN_FRESH_MS);
+            p2TellWeekChecked_();
+        }, P2_SETTLE_MS);
+    }
+
+    /**
+     * 出ている週が、いまの中身かを確かめている途中なら、終わってから呼びます。途中でなければ、その場で呼びます。
+     * 確かめられなかったときも呼びます（通信できないあいだ、何もできなくなってしまう）。
+     */
+    function p2AfterWeekCheck_(fn) {
+        nearWaiters_.push(fn);
+        p2TellWeekChecked_();
+    }
+
+    function p2TellWeekChecked_() {
+        if (nearTimer_ || nearReading_) return;
+        nearWaiters_.splice(0).forEach(function (fn) { fn(); });
+    }
+
+    /** @param {number} shownFreshMs 出ている週は、これより前に読んだなら、確かめる */
+    function p2PrepareWeeks_(shownFreshMs) {
+        // 読み終えたとき・ほかの画面から戻ったときに、また呼ばれる
+        if (document.hidden || STATE.weekLoading || !STATE.weekData) return;
+        if (isSaveInFlight()) { whenSaveIdle(p2PrepareWeeksSoon_); return; }
+        if (nearReading_) { nearAgain_ = true; return; }
+        if (p2IsCutOff_()) return;
+
+        var perf = STATE.performance;
+        var shown = displayedWeekMondayStr();
+        var mondays = p2WeeksToRead_(shown, shownFreshMs);
+        if (!mondays.length) return;
+
+        nearReading_ = true;
+        var read = ++perf.readSeq;
+        var askedAt = Date.now();
+        var finish = p2Within_(P2_ANSWER_MS, function (isRead) {
+            nearReading_ = false;
+            if (!isRead && mondays[0] === shown) p2TellNotConfirmed_(shown, askedAt);
+            if (nearAgain_) {
+                nearAgain_ = false;
+                p2PrepareWeeksSoon_();
+            }
+            p2TellWeekChecked_();
+            p2RunCalmJobs_();
+        });
+        google.script.run
+            .withSuccessHandler(function (answer) {
+                p2LogTiming('前後の週の用意（' + mondays.length + '週）', answer);
+                var isRead = !!answer && answer.success;
+                if (isRead) p2TakeWeeks_(answer, read);
+                finish(isRead);
+            })
+            .withFailureHandler(function () { finish(false); })
+            .getWeeklyPlansV2(mondays);
+    }
+
+    /** 控えてある週を、すぐに出してよいか。裏で確かめられないときは、読んだばかりのものだけ。 */
+    function p2CanShowKept_(mondayStr) {
+        var kept = STATE.performance.weekCache[p2WeekCacheKey(mondayStr)];
+        return !!kept && (!p2IsCutOff_() || !p2IsOld_(kept.at, P2_NEAR_FRESH_MS));
+    }
+
+    /** 出ている週と前後の週のうち、読んでおきたいもの。近い週から並べます。 */
+    function p2WeeksToRead_(shown, shownFreshMs) {
+        var perf = STATE.performance;
+        var isOld = function (monday, freshMs) {
+            var kept = perf.weekCache[p2WeekCacheKey(monday)];
+            return !kept || p2IsOld_(kept.at, freshMs);
+        };
+        return (isOld(shown, shownFreshMs) ? [shown] : []).concat(p2NearMondays_(shown).filter(function (monday) {
+            return !perf.weeksWithoutRows[p2WeekCacheKey(monday)] && isOld(monday, P2_NEAR_FRESH_MS);
+        }));
+    }
+
+    /** 起動のとき、端末の時計とサーバーの時計のずれがこれより小さければ、「今週」を端末の時計で決める。 */
+    var P2_CLOCK_OK_MS = 10 * 60 * 1000;
+
+    /** 端末の時計で見た、今週の月曜日（日本の日付で）。 */
+    function p2ThisMonday_() {
+        var japan = new Date(Date.now() + 9 * 60 * 60 * 1000); // UTC として読めば、日本の日時になる
+        var sinceMonday = (japan.getUTCDay() + 6) % 7;
+        return formatDateLocal(new Date(japan.getUTCFullYear(), japan.getUTCMonth(), japan.getUTCDate() - sinceMonday));
+    }
+
+    /** 前後の週の月曜日を、近い順に（次の週・前の週・2週あと…）。 */
+    function p2NearMondays_(mondayStr) {
+        var mondays = [];
+        for (var n = 1; n <= P2_NEAR_WEEKS; n++) mondays.push(p2ShiftMonday_(mondayStr, n), p2ShiftMonday_(mondayStr, -n));
+        return mondays;
+    }
+
+    /** "yyyy/MM/dd" の月曜日から、何週か前後の月曜日。 */
+    function p2ShiftMonday_(mondayStr, weeks) {
+        var parts = mondayStr.split('/');
+        return formatDateLocal(new Date(+parts[0], +parts[1] - 1, +parts[2] + weeks * 7));
+    }
+
+    /** 届いた週を控え、画面に出ている週なら、ちがっているときだけ描き直します。 */
+    function p2TakeWeeks_(answer, read) {
+        if (p2IsOtherClass_(answer.sheetName)) {
+            // この画面で切り替えている途中なら、その答えが届けばそろう
+            if (!STATE.weekLoading) p2FollowClass_(function () { });
+            return;
+        }
+        p2KeepWeeks_(answer, read).forEach(function (week) {
+            var isShown = !STATE.weekLoading && !isSaveInFlight()
+                && STATE.mondayStr === week.mondayDateStr && displayedWeekMondayStr() === week.mondayDateStr;
+            if (isShown) p2ApplyWeekData(week, { kept: true });
+        });
+    }
+
+    /**
+     * まとめて届いた週を控えます。
+     * @param {Object} answer getWeeklyPlansV2 の答え
+     * @param {number} [read] p2CacheWeek と同じ
+     * @returns {Object[]} 控えた週（待つあいだに、もっと新しい中身になっていた週は入らない）
+     */
+    function p2KeepWeeks_(answer, read) {
+        (answer.skipped || []).forEach(function (monday) {
+            STATE.performance.weeksWithoutRows[p2WeekCacheKey(monday)] = true;
+        });
+        return answer.weeks.filter(function (week) { return p2CacheWeek(week, read); });
+    }
+
+    /** 出してある週がだいぶ前に読んだものなのに、いまの中身を確かめられなかったら、そう伝えます。 */
+    function p2TellNotConfirmed_(mondayStr, askedAt) {
+        var kept = STATE.performance.weekCache[p2WeekCacheKey(mondayStr)];
+        if (!kept || askedAt - kept.at < P2_NEAR_FRESH_MS || displayedWeekMondayStr() !== mondayStr) return;
+        var at = new Date(kept.at);
+        showToast('error', 'いまの内容を確かめられませんでした。画面の週案は、'
+            + at.getHours() + '時' + ('0' + at.getMinutes()).slice(-2) + '分に読んだものです。');
+    }
+
+    // ほかの画面から戻ったとき。長く離れていたら、用意してあった週も読み直しておく
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) p2WhenCalm_(function () { p2PrepareWeeks_(P2_NEAR_FRESH_MS); });
+    });
+
+    // ---------- ほかの画面での学級の切り替え ----------
+
+    /** 届いたものが、いま出している学級のものではないか（ほかのタブや端末で、学級が切り替えられた）。 */
+    function p2IsOtherClass_(sheetName) {
+        var active = STATE.multiClass ? STATE.multiClass.activeSheet : '';
+        return !!sheetName && !!active && sheetName !== active;
+    }
+
+    /** 「設定」を開いているあいだに、ほかの画面で切り替えられた学級。「設定」から移ったら、画面をこの学級にする。 */
+    var classToFollow_ = '';
+
+    /**
+     * いまの学級を調べ直し、変わっていたら、画面をその学級にそろえます。
+     * @param {function()} otherwise そろえなかったとき（変わっていなかった・調べられなかった・打ちかけの文字がある）
+     * @param {function()} [onFollowed] そろえたとき
+     */
+    function p2FollowClass_(otherwise, onFollowed) {
+        p2RunWithin_(function (res) {
+            if (!res || !res.success || !p2IsOtherClass_(res.activeSheet)) { otherwise(); return; }
+            var again = function () { p2FollowClass_(otherwise, onFollowed); };
+            if (isSaveInFlight()) { whenSaveIdle(again); return; }
+            // 「クリアしますか？」などを開いているあいだに学級が変わると、先生が思っているのとは別の学級に効いてしまう
+            if (Swal.isVisible()) { whenNoDialog_(again); return; }
+            var active = res.classes.filter(function (item) { return item.sheetName === res.activeSheet; })[0];
+            var name = active ? '「' + active.name + '」' : '別の学級';
+            if (STATE.view === 'settings') {
+                // 設定の欄は、切り替えるとその学級のものに置きかわり、打ちかけの文字が消えてしまう
+                if (classToFollow_ !== res.activeSheet) {
+                    showToast('info', 'ほかの画面で、学級が' + name + 'に切り替えられました。「設定」からほかの画面へ移ると、ここも切り替わります。');
+                }
+                classToFollow_ = res.activeSheet;
+                otherwise();
+                return;
+            }
+            if (STATE.editMode) {
+                // 打ちかけの文字を残す。保存しようとしたときに、学級がちがうことが伝わる
+                if (hasUnsavedChanges()) { otherwise(); return; }
+                exitEditMode();
+            }
+            applyMultiClassState(res);
+            afterClassContextChanged();
+            showToast('info', 'ほかの画面で学級が切り替えられたので、' + name + 'を表示します');
+            if (onFollowed) onFollowed();
+        }, otherwise).getMultiClassSettings();
+    }
+
+    /** 画面を移ったとき。「設定」を開いていたので、あと回しにした学級の切り替えをします。 */
+    function p2FollowClassLater_() {
+        if (!classToFollow_ || STATE.view === 'settings') return;
+        classToFollow_ = '';
+        p2FollowClass_(function () { });
+    }
+
+    // ---------- 週ごとの時数 ----------
+    //
+    // 累計を出すには1年ぶんの週案を読むので、週をめくるたびには読まない。使うのは印刷と「時数」の
+    // 画面だけなので、印刷の画面を開いたときに頼み、「印刷する」が押されるまでに間に合わせる。
+
+    var hoursStore_ = p2Store_(function (mondayStr, settle) {
+        google.script.run
+            .withSuccessHandler(function (answer) {
+                p2TakeHours_(answer, settle, function () { return answer.weeks[0].data; });
+            })
+            .withFailureHandler(function () { settle(null); })
+            .getHoursSummaries([mondayStr]);
+    });
+
+    /**
+     * 届いた時数を渡します。別の学級のものだったら使わない。「時数」を開いているなら、先に画面をその学級に
+     * そろえる（待っていた処理には、そろえた学級の分を読み直して渡る。p2Store_）。
+     */
+    function p2TakeHours_(answer, settle, valueOf) {
+        var giveUp = function () { settle(null); };
+        if (!answer || !answer.success) giveUp();
+        else if (!p2IsOtherClass_(answer.sheetName)) settle(valueOf());
+        else if (STATE.view === 'hours') p2FollowClass_(giveUp, giveUp);
+        else giveUp();
+    }
+
+    /**
+     * その週の時数がそろってから onReady(時数) を呼びます。読んだばかりなら、その場で呼びます。
+     * 読めなかったときは onReady(null)。
+     */
+    function p2WithHours_(mondayStr, onReady) {
+        if (!hoursStore_.check(mondayStr, P2_NEAR_FRESH_MS, onReady)) hoursStore_.get(mondayStr, onReady);
+    }
+
+    // ---------- 「時数」の画面 ----------
+    //
+    // 保存するたびに読み直しておくほどは、見られない。前に読んだ時数を先に出し、開くたびに数え直す。
+
+    /** 年度ごとの、月ごとの時数と年度末の見込み（loadAnnualHoursView で使う）。 */
+    var hoursViewStore_ = p2Store_(function (year, settle) {
+        google.script.run
+            .withSuccessHandler(function (view) { p2TakeHours_(view, settle, function () { return view; }); })
+            .withFailureHandler(function () { settle(null); })
+            .getHoursViewFromWeb(Number(year));
+    });
+
+    function p2PrepareHoursView_() { hoursViewStore_.prepare(String(STATE.hoursYear)); }
+
+    /** 学級が変わった。前の学級の時数は、先に出すこともしない。 */
+    function p2ForgetHours_() {
+        hoursStore_.forget();
+        hoursViewStore_.forget();
+        p2WhenCalm_(p2PrepareHoursView_, P2_PROGRESS_DELAY_MS);
+    }
+
+    // ---------- 単元えらび ----------
+    //
+    // 進み具合（次は何時間目か）を出すには1年ぶんの週案を読むので、押されてから読むと2〜3秒待たせる。
+    // 学習活動は文が長いので、使う単元の分だけを、時間目をえらんでいるあいだに読む。
+
+    /** 週案を保存したあと、進み具合を読み直すまでの間。続けて保存しているあいだは読まない。 */
+    var P2_PROGRESS_DELAY_MS = 2000;
+
+    /** 教科の候補と、単元の名前・総時数。使うときは whenMasterDataReady を通す（App_Js_14_MultiClass）。 */
+    var masterStore_ = p2Store_(function (key, settle) {
+        google.script.run
+            .withSuccessHandler(function (data) { settle(data && data.success ? data : null); })
+            .withFailureHandler(function (e) { _onCommError(e); settle(null); })
+            .getUnitMasterForSuggest();
+    });
+
+    var unitProgressStore_ = p2Store_(function (key, settle) {
+        google.script.run
+            .withSuccessHandler(function (res) {
+                settle(res && res.success && !p2IsOtherClass_(res.sheetName) ? res : null);
+            })
+            .withFailureHandler(function () { settle(null); })
+            .getUnitProgressIndexFromWeb(false);
+    });
+
+    /** 単元の進み具合がそろってから onReady(進み具合) を呼びます。読めなかったときは null。 */
+    function p2WithUnitProgress_(onReady) { unitProgressStore_.get('', onReady); }
+
+    /** 単元の進み具合を、先に読んでおきます。単元マスタに何も無ければ、使う所が無いので読みません。 */
+    function p2PrepareUnitProgress_() {
+        whenMasterDataReady(function (isRead) {
+            if (isRead && (STATE.masterData.subjects || []).length) unitProgressStore_.prepare('');
+        });
+    }
+
+    var activitiesStore_ = p2Store_(function (key, settle) {
+        var unit = JSON.parse(key);
+        google.script.run
+            .withSuccessHandler(function (res) { settle(res && res.success ? res : null); })
+            .withFailureHandler(function () { settle(null); })
+            .getUnitActivitiesFromMaster(unit.subject, unit.unitName);
+    });
+
+    function p2UnitKey_(subject, unitName) { return JSON.stringify({ subject: subject, unitName: unitName }); }
+
+    /** その単元の学習活動を、先に読んでおきます。 */
+    function p2PrepareActivities_(subject, unitName) { activitiesStore_.prepare(p2UnitKey_(subject, unitName)); }
+
+    /** その時間目の学習活動がそろってから onReady(文) を呼びます。読めなかったときは null。 */
+    function p2WithActivity_(subject, unitName, hourNum, onReady) {
+        activitiesStore_.get(p2UnitKey_(subject, unitName), function (unit) {
+            onReady(unit && String(hourNum in unit.byHour ? unit.byHour[hourNum] : unit.otherwise));
+        });
+    }
+
+    // ---------- 「単元」の画面 ----------
+
+    /** 単元マスタの、すべての行（App_Js_12_UnitMaster で使う）。 */
+    var unitRowsStore_ = p2Store_(function (key, settle) {
+        google.script.run
+            .withSuccessHandler(function (res) { settle(res && res.success ? res : null); })
+            .withFailureHandler(function () { settle(null); })
+            .getUnitMasterData();
+    });
+
+    /** 開く前に読んでおきます。もう開いているなら、そこで直しているところなので、読みません。 */
+    function p2PrepareUnitRows_() { if (STATE.view !== 'unitmaster') unitRowsStore_.prepare(''); }
+
+    // ---------- 古くなったとき ----------
+
+    /** 単元マスタが変わったとき。 */
+    function p2ForgetUnits_() {
+        masterStore_.forget();
+        activitiesStore_.forget();
+        unitProgressStore_.forget();
+        unitRowsStore_.forget();
+        p2WhenCalm_(p2PrepareUnitRows_, P2_PROGRESS_DELAY_MS);
+    }
+
+    /** 週案が書きかわった・学級が変わったとき。週案から数えたもの（時数・単元の進み具合）が、古くなる。 */
+    function p2ForgetCounts_() {
+        hoursStore_.outdate();
+        hoursViewStore_.outdate();
+        STATE.hoursSummaryData = null;
+        unitProgressStore_.forget();
+        p2WhenCalm_(p2PrepareUnitProgress_, P2_PROGRESS_DELAY_MS);
+    }
+</script>

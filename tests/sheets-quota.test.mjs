@@ -41,9 +41,9 @@ function makeCacheService() {
 /**
  * 18_SheetsApi.gs を偽の GAS 環境で読み込む。
  * cacheService を共有すれば「別の実行」を作れる（実行中のキャッシュだけが消える）。
- * firstCode を渡すと、シート操作の命令（batchUpdate）の1回目だけ、その番号で断る。
+ * firstCode を渡すと、シート操作の命令（batchUpdate）の1回目だけ、その番号（と firstError の文）で断る。
  */
-function loadFacade({ cacheService, sheets, firstCode = 200 } = {}) {
+function loadFacade({ cacheService, sheets, firstCode = 200, firstError } = {}) {
   const requests = [];
   const sheetList = sheets || [
     { sheetId: 100, title: 'データベース', index: 0, hidden: false, gridProperties: { rowCount: 100, columnCount: 26 } },
@@ -58,7 +58,7 @@ function loadFacade({ cacheService, sheets, firstCode = 200 } = {}) {
           const code = requests.filter(u => u.includes(':batchUpdate')).length === 1 ? firstCode : 200;
           return {
             getResponseCode: () => code,
-            getContentText: () => JSON.stringify({
+            getContentText: () => JSON.stringify(code !== 200 && firstError ? { error: { message: firstError } } : {
               replies: [{ addSheet: { properties: { sheetId: 999, title: '3年2組', index: 9, gridProperties: {} } } }]
             }),
             getHeaders: () => ({})
@@ -172,6 +172,17 @@ test('アプリの外でシートが増えても、「無い」と言い切ら�
   assert.notEqual(sheet, null,
     '持ち越した古い構成のまま「シートが見つかりません」と答えています');
   assert.equal(metaCalls(second.requests), 1, '取り直しは1回だけであるべきです');
+});
+
+test('シートが直接消されていたら、断りの文の書き出しがどちらでも、日本語で伝えて、覚えたシート構成を捨てる', () => {
+  for (const firstError of ["Unable to parse range: '単元マスタ'!A2", "Invalid data[0]: Unable to parse range: '単元マスタ'!A2"]) {
+    const cacheService = makeCacheService();
+    const { api } = loadFacade({ cacheService, firstCode: 400, firstError });
+    const sheet = api.sheetsOpenById_('ss-1').getSheetByName('単元マスタ');
+    assert.equal(cacheService.userStore.size, 1);
+    assert.throws(() => sheet.setTextFormatForColumns_([1]), /読み書きするシートが見つかりませんでした（消したか、名前が変わったようです）/);
+    assert.equal(cacheService.userStore.size, 0, `古いシート構成が残っています: ${firstError}`);
+  }
 });
 
 test('見つかるときは取り直さない（取り直しが常に走ると意味がない）', () => {

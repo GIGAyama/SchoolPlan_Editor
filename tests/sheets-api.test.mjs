@@ -252,6 +252,7 @@ function createFakeSheets(options = {}) {
 /** 18_SheetsApi.gs を偽の GAS 環境で読み込み、必要な関数を取り出す。 */
 function loadFacade(fake) {
   const globals = {
+    SHEET_NAME_DATABASE: 'データベース',
     UrlFetchApp: { fetch: fake.fetch },
     ScriptApp: { getOAuthToken: () => 'test-token' },
     Session: { getScriptTimeZone: () => 'Asia/Tokyo' },

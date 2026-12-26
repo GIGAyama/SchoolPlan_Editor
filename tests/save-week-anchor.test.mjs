@@ -201,15 +201,16 @@ for (const protectedOverrides of [false, true]) {
   });
 
   test(`${label}: 週の番号で移ろうとして止まったら、見出しは「検索中...」のままにしない`, () => {
-    const app = bootClient({ protectedOverrides, serverMethods: ['getMondayStrByWeekNumber'] });
+    const app = bootClient({ protectedOverrides, serverMethods: ['getWeekByNumberV2'] });
     const nodes = {};
     const getElementById = app.context.document.getElementById;
     app.context.document.getElementById = id => (nodes[id] = nodes[id] || getElementById(id));
     showWeek(app, '2026/08/24', WEEK_AUG24);
     enterEditWithChange(app);
-    app.run('STATE.weekData.days[0].periods[0].subject = "国語 算数"; document.getElementById("weekLabel").textContent = "2026年 第20週"; jumpToWeek(21);');
+    app.run('updateWeekHeader = realUpdateWeekHeader; STATE.weekData.days[0].periods[0].subject = "国語 算数"; jumpToWeek(21);');
     assert.equal(nodes.weekLabel.textContent, '検索中...');
-    app.inflight.pop().handlers.ok('2026/08/31');
+    app.inflight.pop().handlers.ok({ success: true, sheetName: '', skipped: [], weeks: [
+      { success: true, mondayDateStr: '2026/08/31', days: makeDays({ month: 8, firstDay: 31 }), weekNum: 21, revision: 'r1' }] });
 
     assert.equal(app.STATE.mondayStr, '2026/08/24');
     assert.equal(nodes.weekLabel.textContent, '2026年 第20週');
@@ -233,9 +234,10 @@ test('週まとめは、画面に出ている週のものとして保存する',
     return Promise.resolve(dialogs.length === 1 ? {} : { isConfirmed: true, value: '直したまとめ' });
   };
   app.context.Swal.getHtmlContainer = () => ({
-    querySelectorAll: () => [],
-    querySelector: selector => (selector === '#reflHubSummaryBtn'
-      ? { addEventListener: (type, fn) => { press = fn; } } : null)
+    addEventListener() {},
+    querySelector: selector => ({
+      addEventListener: (type, fn) => { if (selector === '#reflHubSummaryBtn') press = fn; }
+    })
   });
   app.run('updateReflectionBadge = function () {}; renderReflectionHub([]);');
   dialogs[0].didOpen();
@@ -285,7 +287,7 @@ test('AIの週まとめを待つあいだに学級を切り替えたら、いま
 
   useClass('データベース');
   showWeek(app, '2026/08/24', WEEK_AUG24);
-  app.run('regenerateWeeklySummary("2026/08/24", false);');
+  app.run('regenerateWeeklySummary("2026/08/24", false, expectedClassSheetName());');
   useClass('データベース_2組');
   showWeek(app, '2026/08/24', WEEK_AUG24);
   app.run('STATE.weekData.weekSummary = "2組のまとめ";');
@@ -296,7 +298,7 @@ test('AIの週まとめを待つあいだに学級を切り替えたら、いま
 
   // 切り替えていなければ、いままでどおり開き、どの学級のつもりかを添えて保存する
   useClass('データベース');
-  app.run('regenerateWeeklySummary("2026/08/24", false);');
+  app.run('regenerateWeeklySummary("2026/08/24", false, expectedClassSheetName());');
   app.inflight.pop().handlers.ok({ success: true, summary: '1組のまとめ' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(dialogs.length, 1);

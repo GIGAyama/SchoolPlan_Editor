@@ -109,7 +109,10 @@ function load(options = {}) {
     tGetProp_: (key) => (key in props ? props[key] : null),
     tReadPropAgain_: (key) => (key in props ? props[key] : null),
     tSetProp_: (key, value) => { props[key] = value; },
-    SCRIPT_PROP_GRADE: 'sp_grade',
+    usedClassGrade_: () => props.sp_grade || '',
+    // 画面とちがう学級の予定を投稿しないこと（10_MultiClass.gs）は、tests/outside-changes-post.test.mjs で確かめる
+    requireShownClass_: () => {},
+    ocOtherClassMessage_: () => '',
     // 1年生向けのひらがな化。作用範囲を測れるよう、先頭に印を付けて返す。
     // 本物は Gemini へ文章を送る（08_Gemini.gs）ので、呼ばれたことも記録する。
     convertTextToHiragana_: (text) => { hiraganaCalls.push(text); return 'HIRA:' + text; },
@@ -542,7 +545,7 @@ test('画面側は「下書きを見せてから投稿」の2段構えになっ�
   const flow = tools.slice(tools.indexOf('function postScheduleWithSituationWeb'));
   const body = flow.slice(0, flow.indexOf('\n    function ', 1));
 
-  assert.match(body, /_callServerAsync\('proposeTodaySituationFromWeb'\)/,
+  assert.match(body, /_callServerAsync\('proposeTodaySituationFromWeb', sheetName\)/,
     '下書きAPIを呼んでいません');
   assert.match(body, /swalSituation/, '確認・修正用のテキスト欄がありません');
   // 下書きは HTML 文字列ではなく値として入れる（生成結果に < が混ざっても壊れない／差し込まれない）

@@ -42,10 +42,11 @@ test('続けて2行消しても、画面で指した行が消える', () => {
   const third = shown.find(r => r.hourNum === 3);
   const fourth = shown.find(r => r.hourNum === 4);
 
-  assert.equal(t.call('trashUnitMasterRowFromWeb', [third.rowIndex, t.expectedOf(third)]).success, true);
+  const first = t.call('trashUnitMasterRowFromWeb', [third.rowIndex, t.expectedOf(third)]);
+  assert.deepEqual([first.success, first.rowIndex], [true, third.rowIndex]);
   // 一覧を読み直す前に、次の行を消す。行番号は古いまま（4時間目はもう1行上にいる）
   const second = t.call('trashUnitMasterRowFromWeb', [fourth.rowIndex, t.expectedOf(fourth)]);
-  assert.equal(second.success, true, second.error);
+  assert.deepEqual([second.success, second.rowIndex], [true, fourth.rowIndex - 1], '実際に消した行番号を返す');
 
   assert.deepEqual(t.hours(), [1, 2, 5, 6, 7, 8], '3時間目と4時間目が消え、5時間目は残る');
 
@@ -186,7 +187,5 @@ test('単元タブは、前の操作を反映し終えるまで次の行の操�
   }
   const del = overrides.slice(overrides.indexOf('window.deleteUmRow'));
   assert.match(del.slice(0, del.indexOf('};')), /umBeginRowOperation\(\)[\s\S]*trashUnitMasterRowFromWeb\(rowIndex, umExpectedOf\(targetRow\)\)/);
-  // 読み直しが終わったら（成功でも失敗でも）停止を解く
-  const load = client.slice(client.indexOf('function loadUnitMasterData()'), client.indexOf('function getFilteredUmRows()'));
-  assert.equal((load.match(/umSetBusy\(false\)/g) || []).length, 2);
+  // 停止を解くところは、tests/unit-master-tab.test.mjs で見る
 });

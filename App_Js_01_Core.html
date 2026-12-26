@@ -56,6 +56,7 @@
         geminiModelsCache: null,       // Geminiモデル一覧キャッシュ
         taskDataLoaded: false,         // タスク初期ロード済み
         taskLoading: false,            // タスク二重呼び出し防止フラグ
+        taskLoadError: '',             // タスクを読めなかったときの知らせ
         aiTaskPdfUIReady: false,       // タスク抽出コンソールのPDF配線済み
         pdfImportUIReady: false,       // PDF読み込みのドロップゾーン配線済み
                                        // （起動時に2か所から呼ばれるため。二重に配線すると
@@ -68,8 +69,7 @@
         aiPreviewTasks: [],            // AI抽出タスクのプレビュー
         umAllRows: [],                 // 単元マスタ 全行データ
         umEditingRowIndex: null,       // 単元マスタ 編集中の行（シート行番号）
-        unitProgress: null,            // 単元進捗インデックス（単元ピッカー用・遅延取得）
-        unitProgressLoading: false,    // 単元進捗の取得中フラグ（二重呼び出し防止）
+        pendingReflections: null,      // 振り返りがまだの日の一覧（null = まだ読んでいない）
         // 行事予定（年間行事予定PDF）ビュー
         eventLibraryLoaded: false,     // 行事予定PDF一覧 読込済み
         eventLibraryLoading: false,    // 行事予定PDF一覧 読込中（二重呼び出し防止）
@@ -106,22 +106,19 @@
         // マルチテナント: まず自分のDB（スプレッドシート）が紐付いているか確認する。
         // 未紐付けならオンボーディングを表示し、通常のデータ読込は行わない。
         // 状態取得に失敗した場合（旧バックエンド・バインド型など）は既存動作を妨げず通常起動する。
-        google.script.run
-            .withSuccessHandler(function (status) {
-                // ファイルのコピー漏れ・消し忘れは、ここで止めて名指しで伝える。
-                // このまま進めても、意味の分からないエラーが出るだけなので。
-                if (status && status.deploymentError) {
-                    showDeploymentError(status.deploymentError);
-                    return;
-                }
-                if (status && status.success && status.linked === false) {
-                    showOnboardingChoice(status);
-                } else {
-                    startAppInit();
-                }
-            })
-            .withFailureHandler(function () { startAppInit(); })
-            .getTenantStatus();
+        p2RunWithin_(function (status) {
+            // ファイルのコピー漏れ・消し忘れは、ここで止めて名指しで伝える。
+            // このまま進めても、意味の分からないエラーが出るだけなので。
+            if (status && status.deploymentError) {
+                showDeploymentError(status.deploymentError);
+                return;
+            }
+            if (status && status.success && status.linked === false) {
+                showOnboardingChoice(status);
+            } else {
+                startAppInit();
+            }
+        }, function () { startAppInit(); }).getTenantStatus();
     };
 
     /**
@@ -726,7 +723,7 @@
         // 固定時間割の未保存は「保存したつもりで転記して前の時間割が入る」原因になるため、
         // 週案の未保存と同じように離脱前に知らせる。
         // 送信中の保存も、応答が返る前に閉じるとシートへ入らないので未保存として扱う。
-        if (hasUnsavedChanges() || hasUnsavedTimetableChanges() || isSaveInFlight()) {
+        if (hasUnsavedChanges() || hasUnsavedTimetableChanges() || isSaveInFlight() || hasUnsavedTasks_()) {
             e.preventDefault();
             e.returnValue = '';
         }
@@ -740,6 +737,7 @@
             document.getElementById('view-' + viewName).classList.add('active');
             document.querySelector('.nav-btn[data-view="' + viewName + '"]').classList.add('active');
             STATE.view = viewName;
+            p2FollowClassLater_();
             if (viewName === 'newsletter') {
                 NW.init();
             }
@@ -761,6 +759,9 @@
             if (viewName === 'settings' && !STATE.isSystemSettingsLoaded) {
                 loadSystemSettings();
             }
+            if (viewName === 'settings' && !STATE.protectionStatusLoaded) {
+                p3LoadProtectionStatus(false);
+            }
             if (viewName === 'hours') {
                 loadAnnualHoursView();
                 if (STATE.mondayStr) {
@@ -775,9 +776,7 @@
                 }
                 loadTaskReminderSettings(); // リマインダー設定を初回のみ読込
             }
-            if (viewName === 'unitmaster' && !STATE.umDataLoaded) {
-                umReloadWhenFree();
-            }
+            if (viewName === 'unitmaster') umOpen_();
             if (viewName === 'events' && !STATE.eventLibraryLoaded) {
                 loadEventPdfLibrary();
             }
@@ -872,24 +871,26 @@
 
     // ===== 週案ビュー =====
     function goToToday() {
-        google.script.run
-            .withSuccessHandler(function (mondayStr) {
-                STATE.mondayStr = mondayStr;
-                loadWeeklyPlan();
-            })
-            .withFailureHandler(function (e) {
-                if (isNoDbError_(e && e.message)) { handleNoDbError_(); return; }
-                showToast('error', '初期化エラー: ' + e.message);
-                if (!STATE.weekData) p2ReturnToDisplayedWeek();
-            })
-            .getTodaysMondayStr();
+        if (STATE.performance.isClockRight) {
+            STATE.mondayStr = p2ThisMonday_();
+            loadWeeklyPlan();
+            return;
+        }
+        var from = weekInView_();
+        p2RunWithin_(function (mondayStr) {
+            if (weekInView_() !== from) return; // 待つあいだに、ほかの週へ移っている
+            STATE.mondayStr = mondayStr;
+            loadWeeklyPlan();
+        }, function (e) {
+            if (isNoDbError_(e && e.message)) { handleNoDbError_(); return; }
+            showToast('error', '初期化エラー: ' + e.message);
+            if (!STATE.weekData) p2ReturnToDisplayedWeek();
+        }).getTodaysMondayStr();
     }
 
     function navigateWeek(delta) {
         if (!STATE.mondayStr) return;
-        // 自動保存を待っているあいだに続けて押されたら、待っている行き先から数える
-        // （STATE.mondayStr は移動が決まるまで動かないので、2回押しても1週しか進まなくなる）。
-        var parts = (pendingWeekMove_ || STATE.mondayStr).split('/');
+        var parts = weekInView_().split('/');
         var d = new Date(+parts[0], +parts[1] - 1, +parts[2]);
         d.setDate(d.getDate() + delta * 7);
         STATE.mondayStr = formatDateLocal(d);
@@ -912,28 +913,33 @@
 
     function jumpToWeek(weekNum) {
         if (!weekNum) return;
+        var input = document.getElementById('jumpWeekInput');
+        var kept = p2KeptMondayOfWeek_(weekNum);
+        if (kept) {
+            input.value = '';
+            STATE.mondayStr = kept;
+            loadWeeklyPlan();
+            return;
+        }
 
-        var originalLabel = document.getElementById('weekLabel').textContent;
         document.getElementById('weekLabel').textContent = '検索中...';
-
-        google.script.run
-            .withSuccessHandler(function (mondayStr) {
-                // 移動が始まれば「読み込み中...」に変わる。自動保存で止まったときのために先に戻しておく
-                document.getElementById('weekLabel').textContent = originalLabel;
-                if (mondayStr) {
-                    STATE.mondayStr = mondayStr;
-                    loadWeeklyPlan();
-                } else {
-                    showToast('error', '指定された週が見つかりませんでした');
-                }
-                document.getElementById('jumpWeekInput').value = '';
-            })
-            .withFailureHandler(function (e) {
-                document.getElementById('weekLabel').textContent = originalLabel;
-                showToast('error', '検索エラー: ' + e.message);
-                document.getElementById('jumpWeekInput').value = '';
-            })
-            .getMondayStrByWeekNumber(weekNum);
+        var from = weekInView_();
+        var read = ++STATE.performance.readSeq;
+        var settle = function (error) {
+            input.value = '';
+            // 移動が始まれば「読み込み中...」に変わる。自動保存で止まったときのために先に戻しておく
+            showWeekLabel_();
+            if (error) showToast('error', error);
+        };
+        p2RunWithin_(function (res) {
+            if (!res.success) { settle('検索エラー: ' + res.error); return; }
+            if (!res.weeks.length) { settle('指定された週が見つかりませんでした'); return; }
+            settle();
+            p2TakeWeeks_(res, read);
+            if (weekInView_() !== from) return; // 待つあいだに、ほかの週へ移っている
+            STATE.mondayStr = res.weeks[0].mondayDateStr;
+            loadWeeklyPlan();
+        }, function (e) { settle('検索エラー: ' + e.message); }).getWeekByNumberV2(weekNum);
     }
 
 
@@ -1048,6 +1054,12 @@
     var weekMoveSeq_ = 0;
 
     /**
+     * 先生がいま開いている週（自動保存を待って移るところなら、その行き先）。
+     * STATE.mondayStr は移動が決まるまで動かないので、そこから数えると、続けて2回押しても1週しか進まない。
+     */
+    function weekInView_() { return pendingWeekMove_ || STATE.mondayStr; }
+
+    /**
      * サーバー側で週が書き換わったあと、表示中の週を読み直します（先に p2InvalidateWeekCache() を呼ぶこと）。
      * 週の移動を待っているあいだは何もしません。移動先はこのあと新しい内容で読み込まれるので、
      * ここで読み直しを始めると、待っている移動のほうが取り消されてしまいます。
@@ -1133,6 +1145,13 @@
         // メニューを閉じる Esc で、週案の編集まで終わらせない
         if (e.key === 'Escape' && closeToolbarDropdowns()) e.stopImmediatePropagation();
     });
+
+    /** 週の見出しを、いまの様子に合わせます。「検索中...」などを出したあとに呼びます。 */
+    function showWeekLabel_() {
+        var isShown = STATE.weekData && displayedWeekMondayStr() === STATE.mondayStr;
+        if (isShown) updateWeekHeader(STATE.weekData.days, STATE.weekData.weekNum);
+        else document.getElementById('weekLabel').textContent = STATE.weekLoading ? '読み込み中...' : '読み込めませんでした';
+    }
 
     function updateWeekHeader(days, weekNum) {
         if (!days || days.length === 0) return;

@@ -42,6 +42,7 @@ const P3_TRASH_HEADERS_ = [
   'TrashID', 'DeletedAt', 'ExpiresAt', 'Actor', 'EntityType', 'EntityId',
   'Label', 'Payload'
 ];
+const P3_TRASH_META_WIDTH_ = P3_TRASH_HEADERS_.length - 1;
 
 // 内部シートのうち日付を入れる列（1始まり）。
 //
@@ -96,7 +97,7 @@ function p3HideInternalSheet_(sheet) {
 function p3EnsureSheet_(ss, name, headers, options) {
   let sheet = ss.getSheetByName(name);
   const created = !sheet;
-  if (!sheet) sheet = ss.insertSheet(name, ss.getSheets().length);
+  if (!sheet) sheet = ss.insertSheet(name, ss.getSheets().length, { hidden: true });
 
   // 作ったばかりのシートは、見出しも装飾もこれから付ける必要があるので素通ししない。
   if (!created && options && options.trustExisting) return sheet;
@@ -111,10 +112,8 @@ function p3EnsureSheet_(ss, name, headers, options) {
   if (isEmpty) {
     sheet.getRange(1, 1, 1, requiredWidth).setValues([headers]);
   } else {
-    const currentHeaders = sheet.getRange(1, 1, 1, Math.max(requiredWidth, sheet.getLastColumn()))
-      .getDisplayValues()[0];
     headers.forEach((header, index) => {
-      if (!currentHeaders[index]) sheet.getRange(1, index + 1).setValue(header);
+      if (!existing[index]) sheet.getRange(1, index + 1).setValue(header);
     });
   }
 
@@ -165,45 +164,74 @@ function p3SheetsVerification_(spreadsheetId) {
   };
 }
 
+/**
+ * 内部シート4枚の見出しと、設定の表（メタ）を、1回の通信で読んでおきます。
+ * 確かめる前に、まだ無いシートがあれば、在るものだけを読みます。
+ */
+function p3PrefetchInternalSheets_(ss) {
+  const specs = [
+    [P3_META_SHEET_, P3_META_HEADERS_], [P3_AUDIT_SHEET_, P3_AUDIT_HEADERS_],
+    [P3_SNAPSHOT_SHEET_, P3_SNAPSHOT_HEADERS_], [P3_TRASH_SHEET_, P3_TRASH_HEADERS_]
+  ].filter(item => ss.peekSheet_(item[0])).map(item => (
+    { sheetName: item[0], row: 1, column: 1, numRows: 1, numColumns: item[1].length }));
+  if (ss.peekSheet_(P3_META_SHEET_)) {
+    specs.push({ sheetName: P3_META_SHEET_, row: 2, column: 1, numColumns: 2 });
+  }
+  ss.prefetchRanges_(specs, { formatted: true });
+}
+
 function p3EnsureInternalSheets_(ss) {
   if (p3SheetsMemo_ && p3SheetsMemo_.id === ss.getId()) return p3SheetsMemo_.sheets;
   const verification = p3SheetsVerification_(ss.getId());
   const options = { trustExisting: verification.trusted };
   const withDates = columns => Object.assign({}, options, { dateColumns: columns });
-  const sheets = {
+  if (!verification.trusted) p3PrefetchInternalSheets_(ss);
+  const sheets = sheetsLooksTogether_(ss.getId(), () => ({
     meta: p3EnsureSheet_(ss, P3_META_SHEET_, P3_META_HEADERS_, withDates(P3_META_DATE_COLUMNS_)),
     audit: p3EnsureSheet_(ss, P3_AUDIT_SHEET_, P3_AUDIT_HEADERS_, withDates(P3_AUDIT_DATE_COLUMNS_)),
     snapshots: p3EnsureSheet_(ss, P3_SNAPSHOT_SHEET_, P3_SNAPSHOT_HEADERS_, withDates(P3_SNAPSHOT_DATE_COLUMNS_)),
     trash: p3EnsureSheet_(ss, P3_TRASH_SHEET_, P3_TRASH_HEADERS_, withDates(P3_TRASH_DATE_COLUMNS_))
-  };
+  }));
   if (!verification.trusted) verification.remember();
   p3SheetsMemo_ = { id: ss.getId(), sheets };
   return sheets;
 }
 
-function p3MetaGet_(ss, key) {
-  const sheet = p3EnsureInternalSheets_(ss).meta;
+/**
+ * 設定の表（メタ）を読みます。1回の実行の中では、書くまで読み直しません。
+ * @param {Object} ss
+ * @param {boolean} [fresh] 必ず読み直すか（鍵を待つあいだに、ほかの画面が書いたかもしれないとき）
+ * @returns {Array[]} [キー, 値] の並び。上から2行目が先頭
+ */
+function p3MetaRows_(ss, fresh) {
   // 末尾を開けて読む。getLastRow() はシート全体の読み込みを伴い、
   // getMaxRows() は追記で伸びた分をすぐには反映しない。
-  const values = sheet.getValuesToEnd(2, 1, 2, { formatted: true });
-  for (let i = 0; i < values.length; i++) {
-    if (values[i][0] === key) return values[i][1] || '';
-  }
-  return '';
+  return p3EnsureInternalSheets_(ss).meta.getValuesToEnd(2, 1, 2, { formatted: true, reuse: !fresh });
+}
+
+function p3MetaGet_(ss, key, fresh) {
+  const found = p3MetaRows_(ss, fresh).filter(row => row[0] === key)[0];
+  return (found && found[1]) || '';
 }
 
 function p3MetaSet_(ss, key, value) {
+  p3MetaSetAll_(ss, { [key]: value });
+}
+
+/** 設定をいくつか、まとめて書きます（前からあるものは1回、初めてのものは、もう1回の通信）。 */
+function p3MetaSetAll_(ss, values) {
   const sheet = p3EnsureInternalSheets_(ss).meta;
-  {
-    const keys = sheet.getValuesToEnd(2, 1, 1, { formatted: true });
-    for (let i = 0; i < keys.length; i++) {
-      if (keys[i][0] === key) {
-        sheet.getRange(i + 2, 2, 1, 2).setValues([[String(value), new Date()]]);
-        return;
-      }
-    }
-  }
-  sheet.appendRow([key, String(value), new Date()], { knownDateColumns: P3_META_DATE_COLUMNS_ });
+  const known = p3MetaRows_(ss).map(row => row[0]);
+  const now = new Date();
+  const blocks = [];
+  const added = [];
+  Object.keys(values).forEach(key => {
+    const index = known.indexOf(key);
+    if (index < 0) added.push([key, String(values[key]), now]);
+    else blocks.push({ sheetName: P3_META_SHEET_, row: index + 2, column: 2, values: [[String(values[key]), now]] });
+  });
+  ss.writeBlocks_(blocks);
+  sheet.appendRows(added, { knownDateColumns: P3_META_DATE_COLUMNS_ });
 }
 
 function p3GetSchemaVersion_(ss) {
@@ -355,14 +383,15 @@ function p3MigrationV1_(ss) {
 }
 
 function p3MigrationV2_(ss) {
-  p3MetaSet_(ss, 'backupRetentionDays', P3_BACKUP_RETENTION_DAYS_);
-  p3MetaSet_(ss, 'snapshotRetentionDays', P3_SNAPSHOT_RETENTION_DAYS_);
-  p3MetaSet_(ss, 'trashRetentionDays', P3_TRASH_RETENTION_DAYS_);
+  p3MetaSetAll_(ss, {
+    backupRetentionDays: P3_BACKUP_RETENTION_DAYS_,
+    snapshotRetentionDays: P3_SNAPSHOT_RETENTION_DAYS_,
+    trashRetentionDays: P3_TRASH_RETENTION_DAYS_
+  });
 }
 
 function p3MigrationV3_(ss) {
-  p3MetaSet_(ss, 'protectionMode', 'active-open-daily-backup');
-  p3MetaSet_(ss, 'lastIntegrityCheckAt', '');
+  p3MetaSetAll_(ss, { protectionMode: 'active-open-daily-backup', lastIntegrityCheckAt: '' });
 }
 
 function p3MigrationV4_(ss) {
@@ -428,6 +457,11 @@ function ensureDataProtectionReady_() {
   try {
     const cacheKey = 'p3CleanupDone::' + ss.getId();
     if (!tCacheGet_(cacheKey)) {
+      // 期限を見る列だけを、2枚まとめて1回で読んでおく
+      ss.prefetchRanges_([
+        { sheetName: P3_TRASH_SHEET_, row: 2, column: 1, numColumns: P3_TRASH_META_WIDTH_ },
+        { sheetName: P3_SNAPSHOT_SHEET_, row: 2, column: 1, numColumns: P3_SNAPSHOT_META_WIDTH_ }
+      ]);
       p3CleanupExpiredTrash_(ss);
       p3CleanupSnapshots_(ss);
       tCachePut_(cacheKey, '1', 21600);

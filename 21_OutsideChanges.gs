@@ -666,6 +666,8 @@ function ocTableMirrorBlocks_(mirrorName, width, oldRows, newRows) {
 /**
  * 単元マスタ・タスクへ書く処理を包みます。前後の内容をくらべ、アプリが変えた分だけを
  * 控えにうつします。控えが無い（まだ作っていない）ときは、そのまま動かします。
+ * シートは fn の中で読むこと。先に読んでおくと、ロックを待つあいだにほかの操作で動いた行を、
+ * 古い番号のまま書きかえてしまいます。
  *
  * 控えの都合で、先生の操作を止めません。また、操作が途中で失敗したときは、控えにうつしません。
  * 「消してから書く」の途中で止まると、シートから行が消えたままになります。控えまで合わせて
@@ -685,15 +687,25 @@ function ocTracked_(title, fn) {
 }
 
 /**
+ * 利用者のロックを取って（取れなければ例外）動かします。中で ocTracked_ などを使ってもよい形です。
+ * @param {number} timeoutMs ロックを待つ時間
+ * @param {function(): *} fn
+ * @returns {*} fn の戻り値
+ */
+function ocWithLocks_(timeoutMs, fn) {
+  const run = () => p3WithUserLock_(timeoutMs, fn);
+  // 全員で1冊を使う旧来の形では、データのロック → 利用者のロックの順に取る決まり（12_Performance.gs）
+  return tDataLockKind_() === 'user' ? run() : ocWithLockIfFree_(run);
+}
+
+/**
  * 単元マスタへ書く処理を、ロック（取れなければ例外）と控えの両方で包みます。
  * @param {number} timeoutMs ロックを待つ時間
  * @param {function(): *} fn 書く処理
  * @returns {*} fn の戻り値
  */
 function ocWithUnitMaster_(timeoutMs, fn) {
-  const run = () => p3WithUserLock_(timeoutMs, () => ocTracked_(SHEET_NAME_UNIT_MASTER, fn));
-  // 全員で1冊を使う旧来の形では、データのロック → 利用者のロックの順に取る決まり（12_Performance.gs）
-  return tDataLockKind_() === 'user' ? run() : ocWithLockIfFree_(run);
+  return ocWithLocks_(timeoutMs, () => ocTracked_(SHEET_NAME_UNIT_MASTER, fn));
 }
 
 /** ocTracked_ の前半: 操作の前の内容と控えを、1回の通信で読みます。 */

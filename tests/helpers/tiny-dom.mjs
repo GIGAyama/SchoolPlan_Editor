@@ -99,10 +99,21 @@ class TinyElement {
   click() {
     if (this.disabled) return;
     if (FOCUSABLE_TAGS.has(this.tagName.toLowerCase())) this.focus();
-    const event = { type: 'click', target: this, stopPropagation() { this.stopped = true; }, preventDefault() {} };
+    this.send('click');
+  }
+  /** フォーカスのある要素で、キーを押す。Enter とスペースは、本物のボタンなら click になる。 */
+  press(key) {
+    const event = this.send('keydown', { key });
+    if (!event.isPrevented && this.tagName === 'BUTTON' && (key === 'Enter' || key === ' ')) this.click();
+  }
+  /** できごとを、この要素から親へ順に伝える。 */
+  send(type, detail) {
+    const event = { type, target: this, ...detail,
+      stopPropagation() { this.stopped = true; }, preventDefault() { this.isPrevented = true; } };
     for (let node = this; node && !event.stopped; node = node.parentNode) {
-      (node.listeners.get('click') || []).forEach(fn => fn.call(node, event));
+      (node.listeners.get(type) || []).forEach(fn => fn.call(node, event));
     }
+    return event;
   }
 
   get isFocusable() {
@@ -140,8 +151,11 @@ for (const name of ['hidden', 'disabled', 'checked']) {
     set(value) { if (value) this.setAttribute(name, ''); else this.removeAttribute(name); }
   });
 }
+Object.defineProperty(TinyElement.prototype, 'defaultValue', {
+  get() { return this.getAttribute('value') ?? (this.tagName === 'TEXTAREA' ? this.textContent : ''); }
+});
 Object.defineProperty(TinyElement.prototype, 'value', {
-  get() { return this.ownValue ?? this.getAttribute('value') ?? (this.tagName === 'TEXTAREA' ? this.textContent : ''); },
+  get() { return this.ownValue ?? this.defaultValue; },
   set(value) { this.ownValue = String(value); }
 });
 
@@ -157,11 +171,12 @@ function matchesPath(element, path) {
 
 function matchesOne(element, selector) {
   if (selector === '*') return true;
-  const parts = selector.match(/^[a-z][a-z0-9-]*|[.#][\w-]+|\[[^\]]+\]/gi) || [];
+  const parts = selector.match(/^[a-z][a-z0-9-]*|[.#][\w-]+|\[[^\]]+\]|:not\([^)]+\)/gi) || [];
   if (parts.join('') !== selector) throw new Error('tiny-dom が知らないセレクタです: ' + selector);
   return parts.every(part => {
     if (part[0] === '.') return element.classList.contains(part.slice(1));
     if (part[0] === '#') return element.id === part.slice(1);
+    if (part[0] === ':') return !matchesOne(element, part.slice(':not('.length, -1));
     if (part[0] !== '[') return element.tagName === part.toUpperCase();
     const [, name, , value] = /^\[([\w-]+)(="?([^"\]]*)"?)?\]$/.exec(part);
     return value === undefined ? element.hasAttribute(name) : element.getAttribute(name) === value;
@@ -170,6 +185,7 @@ function matchesOne(element, selector) {
 
 function parseInto(root, html) {
   let current = root;
+  html = html.replace(/(<textarea\b[^>]*>)\n/gi, '$1'); // すぐ後ろの改行は、中身に数えない（本物と同じ）
   for (const [, comment, close, tag, attributes, text] of html.matchAll(/(<!--[\s\S]*?-->)|<(\/?)([a-z][\w:-]*)((?:\s+[\w:-]+(?:="[^"]*")?)*)\s*\/?>|([^<]+)/gi)) {
     if (comment) continue;
     if (text !== undefined) { current.appendChild(decode(text)); continue; }
@@ -233,9 +249,12 @@ export function createSwal(doc, setTimer) {
     if (answer) answer(result);
   };
   swal.isVisible = () => !!swal.popup;
-  swal.getPopup = () => swal.popup;
+  swal.getPopup = swal.getHtmlContainer = () => swal.popup;
   swal.close = () => finish({ isConfirmed: false, isDismissed: true });
-  swal.confirm = () => finish({ isConfirmed: true, isDismissed: false });
+  /** 決定のボタンを押す。value は、選んだもの・打ったもの */
+  swal.confirm = value => finish({ isConfirmed: true, isDismissed: false, value });
+  /** もう1つのボタン（denyButtonText）を押す */
+  swal.deny = () => finish({ isConfirmed: false, isDenied: true, isDismissed: false, value: false });
   swal.fire = options => {
     finish({ isConfirmed: false, isDismissed: true });
     if (swal.popup) swal.popup.remove();

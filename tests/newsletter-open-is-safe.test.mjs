@@ -338,6 +338,82 @@ test('1年生の予定を読みこむと、学年を先に読んで、表をひ�
   assert.match(app.page.textContent, /12\/21\(げつ\)[^]*しゅくだい/);
 });
 
+test('「予定を読込」は、手元にある週なら待たずに表へ入れ、いまの週案とちがっていたときだけ入れ直す', () => {
+  const start = () => {
+    const app = boot();
+    app.STATE.mondayStr = MONDAY;
+    app.STATE.gradeKnown = true;
+    app.NW.addBlock('schedule');
+    app.run(`p2CacheWeek(${JSON.stringify({ ...week('国語'), mondayDateStr: MONDAY, revision: 'r1' })});`);
+    app.NW.loadScheduleData();
+    assert.match(app.page.textContent, /国語/);
+    app.texts = () => app.toasts.map(([, text]) => text);
+    assert.deepEqual(app.texts(), ['週案データを読み込みました']);
+    return app;
+  };
+  const same = start();
+  const [table] = same.page.querySelectorAll('table');
+  same.reply('getNewsletterData', { ...week('国語'), sheetName: 'データベース' });
+  assert.ok(same.page.querySelectorAll('table')[0] === table, '同じなら、作り直さない');
+  assert.equal(same.toasts.length, 1);
+
+  const changed = start();
+  changed.reply('getNewsletterData', week('算数'));
+  assert.doesNotMatch(changed.page.textContent, /国語/);
+  assert.match(changed.page.textContent, /算数/);
+  assert.equal(changed.texts()[1], '週案が変わっていたので、いまの内容に入れ直しました');
+
+  const moved = start(); // 答えを待つあいだに、ほかの週へ移った
+  moved.NW.navWeek(1);
+  moved.reply('getNewsletterData', week('算数'));
+  assert.match(moved.page.textContent, /国語/);
+});
+
+test('学年がまだ分からないときは、手元の週を先に入れない（1年生の表が漢字で出てしまう）', () => {
+  const app = boot();
+  app.STATE.mondayStr = MONDAY;
+  app.STATE.gradeKnown = false;
+  app.NW.addBlock('schedule');
+  app.run(`p2CacheWeek(${JSON.stringify({ ...week('国語'), mondayDateStr: MONDAY, revision: 'r1' })});`);
+  app.NW.loadScheduleData();
+  assert.doesNotMatch(app.page.textContent, /国語/);
+  app.reply('getNewsletterData', week('国語'));
+  assert.match(app.page.textContent, /国語/);
+});
+
+test('「いつもの学級通信」と、予定の表のある形は、いつも、いまの週案から組む（前の週や学級の予定を使い回さない）', () => {
+  for (const preset of ['letter', 'schedule']) {
+    const app = boot();
+    app.STATE.mondayStr = MONDAY;
+    app.STATE.gradeKnown = true;
+    app.NW.quickStart(preset);
+    app.reply('getNewsletterData', week('国語'));
+    assert.match(app.page.textContent, /国語/);
+    app.NW.quickStart(preset);
+    assert.doesNotMatch(app.page.textContent, /国語/, 'まだ確かめていない予定は、出さない');
+    app.reply('getNewsletterData', week('算数'));
+    assert.match(app.page.textContent, /算数/);
+    app.run(`p2CacheWeek(${JSON.stringify({ ...week('理科'), mondayDateStr: MONDAY, revision: 'r1' })});`);
+    app.NW.quickStart(preset);
+    assert.match(app.page.textContent, /理科/, '手元にある週なら、待たずに入る');
+  }
+  const plain = boot();
+  plain.STATE.mondayStr = MONDAY;
+  plain.NW.quickStart('basic');
+  assert.ok(!plain.inflight.some(call => call.name === 'getNewsletterData'), '予定の表が無ければ、読まない');
+});
+
+test('ほかの学級の予定は、表に入れない。画面をその学級にそろえてから、読み込み直してもらう', () => {
+  const app = boot();
+  app.STATE.mondayStr = MONDAY;
+  app.STATE.multiClass = { enabled: true, activeSheet: 'データベース', classes: [] };
+  app.NW.addBlock('schedule');
+  app.NW.loadScheduleData();
+  app.reply('getNewsletterData', { ...week('算数'), sheetName: 'データベース_5の1' });
+  assert.doesNotMatch(app.page.textContent, /算数/);
+  assert.ok(app.inflight.some(call => call.name === 'getMultiClassSettings'));
+});
+
 test('先生の振り返りは、下書きにも保存する通信にも入れない', async () => {
   const app = boot();
   app.STATE.mondayStr = MONDAY;

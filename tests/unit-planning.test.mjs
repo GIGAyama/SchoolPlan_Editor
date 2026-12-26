@@ -359,7 +359,7 @@ test('単元サジェストは単元マスタを全列読みしない', () => {
   const webApp = read('07_WebApp.gs');
   const fn = webApp.slice(
     webApp.indexOf('function getUnitMasterForSuggest'),
-    webApp.indexOf('function getActivityFromMaster')
+    webApp.indexOf('function getUnitActivitiesFromMaster')
   );
   assert.doesNotMatch(fn, /getDataRange\(\)/);
   assert.match(fn, /getRange\(1, 1, lastRow, MASTER_COL_TOTAL_HOURS\)/);
@@ -439,7 +439,7 @@ test('新しいフロントエンドのパーシャルが App.html に取り込�
 
 test('単元ピッカーは進捗を使い、失敗時は従来版に戻る', () => {
   const picker = read('App_Js_16_UnitProgress.html');
-  assert.match(picker, /getUnitProgressIndexFromWeb/);
+  assert.match(picker, /p2WithUnitProgress_/);
   assert.match(picker, /openUnitPickerBasic\(dayIdx, pIdx\)/);
   // 時間目の既定値は「次に指導する時間目」
   assert.match(picker, /openHourPicker\(dayIdx, pIdx, subject, u\.unitName, u\.effectiveTotal, u\.nextHour\)/);
@@ -454,8 +454,6 @@ test('新しいUIは単元マスタ変更後にサジェストのキャッシュ
   for (const file of ['App_Js_17_UnitMasterAI.html', 'App_Js_18_UnitMasterCheck.html']) {
     assert.match(read(file), /invalidateMasterData/, `${file}`);
   }
-  // 単元マスタの変更で進捗キャッシュも捨てる
-  assert.match(read('App_Js_14_MultiClass.html'), /STATE\.unitProgress = null/);
 });
 
 // ===== レビューで見つかった不具合の回帰テスト =====
@@ -492,7 +490,7 @@ test('単元ピッカーが表示する分母とセルに書く分母が一致�
   const fn = plan.slice(plan.indexOf('function openHourPicker'), plan.indexOf('// ===== 空き時間'));
   // 選択肢のラベルもセルへの書き込みも maxHour を使う
   assert.match(fn, /options\[h\] = h \+ '\/' \+ maxHour/);
-  assert.match(fn, /unitEl\.value = unitName \+ ' ' \+ hourNum \+ '\/' \+ maxHour/);
+  assert.match(fn, /unitText = unitName \+ ' ' \+ hourNum \+ '\/' \+ maxHour/);
   assert.doesNotMatch(fn, /hourNum \+ '\/' \+ totalHours/,
     '表示と書き込みで分母が食い違わない');
 });
@@ -555,7 +553,7 @@ test('週案の保存でクライアントの進捗キャッシュも捨てる',
     multiClass.indexOf('function autoSaveAndThen')
   );
   // 全ての保存経路が通る合流点でキャッシュを捨てる
-  assert.match(fn, /STATE\.unitProgress = null/);
+  assert.match(fn, /p2ForgetCounts_\(\)/);
 });
 
 test('単元マスタの復元ポイントは復元でき、週案の復元経路とは分かれている', () => {

@@ -233,6 +233,43 @@ test('別の学級の予定を手で投稿しても、待っている投稿は�
   assert.equal(w.check().heldPost, null);
 });
 
+test('ボタンからの投稿は、画面に出ている学級の予定だけ。ほかの画面で学級が切り替えられていたら、下書きもせずに断る', () => {
+  const w = twoClassesWaiting();
+  Object.assign(w.world.userProps.get(EMAIL), { sp_geminiApiKey: 'KEY-FOR-TEST' });
+  let asked = 0;
+  w.world.google.geminiResponder = () => { asked++; return 'きょうの様子'; };
+  w.ok('switchActiveClassFromWeb', w.second);
+  const answers = shown => [w.call('proposeTodaySituationFromWeb', shown), w.call('postScheduleToClassroomFromWeb', '楽しく過ごしました。', shown)];
+  for (const answer of answers(PLAN)) {
+    assert.equal(answer.success, false);
+    assert.match(answer.message, /学級が「5の1」に切り替わっています/);
+  }
+  assert.deepEqual([asked, w.courses()], [0, []]);
+  const [draft, posted] = answers(w.second);
+  assert.deepEqual([draft.available, posted.posted, asked], [true, true, 1]);
+});
+
+test('選んである学級のシートが見つからないあいだは、代わりに出している学級の予定を、その学級のものとして投稿しない', () => {
+  for (const autoPostHold of [true, false]) { // 変わった予定を待たない設定でも、別の学級の予定は送らない
+    const w = twoClassesWaiting();
+    w.ok('acknowledgeAutoPostFailureFromWeb');
+    w.ok('switchActiveClassFromWeb', w.second);
+    w.ok('saveAppSettings', { ...w.call('getAppSettings'), courseName: '5年1組', postHour: '16', autoPostHold });
+    w.call('getWeeklyPlansV2', [MONDAY]); // シートの一覧を覚える
+    w.sheet(w.second).title = '5年1組';
+    for (const time of ['1回め', '言われたとおり、もう一度', '3回め']) {
+      const answer = w.call('postScheduleToClassroomFromWeb', '', w.second);
+      assert.deepEqual([answer.success, answer.posted], [false, false], time);
+    }
+    assert.deepEqual(w.fire(), []);
+    assert.match(w.status().failure.message, /学級「5の1」のシート.*が見つかりません/);
+    // 画面がその学級にそろえば投稿できる。5の1の分は、待ったまま
+    assert.equal(w.ok('postScheduleToClassroomFromWeb', '', PLAN).posted, true);
+    assert.match(lastPost(w), /終業式 9:00〜/);
+    assert.equal(w.status().failure.sheet, w.second);
+  }
+});
+
 test('待っているあいだに連携クラス名を別の学級のものに変えていたら、投稿しない（別の学級の子どもに届くため）', () => {
   const w = twoClassesWaiting();
   w.course('5年1組');

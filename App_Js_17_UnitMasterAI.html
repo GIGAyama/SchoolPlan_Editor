@@ -185,9 +185,8 @@
                         confirmButtonColor: '#1a73e8'
                     });
                 });
-                STATE.umDataLoaded = false;
-                if (typeof loadUnitMasterData === 'function') loadUnitMasterData();
-                if (typeof invalidateMasterData === 'function') invalidateMasterData();
+                invalidateMasterData();
+                umReloadWhenFree();
             })
             .withFailureHandler(function (e) {
                 if (applyBtn) {
@@ -324,9 +323,8 @@
                         confirmButtonColor: '#1a73e8'
                     });
                 }
-                STATE.umDataLoaded = false;
-                if (typeof invalidateMasterData === 'function') invalidateMasterData();
-                if (typeof loadHoursSimulation === 'function') loadHoursSimulation();
+                invalidateMasterData();
+                umReloadWhenFree();
                 return;
             }
 

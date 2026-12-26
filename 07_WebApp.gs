@@ -143,128 +143,14 @@ function include(filename) {
 // ===================================================
 
 /**
- * 指定された週（月曜日の日付文字列 "yyyy/MM/dd"）の週案データをDBから取得します。
- * @param {string} mondayDateStr "yyyy/MM/dd" 形式の月曜日の日付
- * @returns {Object} { dates: string[], rows: Object[], found: number }
- */
-function getWeeklyPlanData(mondayDateStr) {
-  try {
-    validateParams_({ mondayDateStr }, {
-      mondayDateStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ }
-    });
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
-
-    // 振り返り・週まとめ列を保証（追加失敗時も週案表示は継続する）
-    let dbCols;
-    try {
-      dbCols = ensureReflectionColumns_();
-    } catch (colErr) {
-      logError('getWeeklyPlanData: 振り返り列の確認', colErr);
-      dbCols = getDbColumns();
-    }
-    const dbData = dbSheet.getDataRange().getValues();
-
-    // 月曜日を起点に月～日の7日間を準備
-    const monday = parseDate_(mondayDateStr);
-    const weekDates = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(monday);
-      d.setDate(monday.getDate() + i);
-      return d;
-    });
-
-    // DB全行をMapに変換 (key: "yyyy/MM/dd") および該当週の週番号を取得
-    const dbMap = new Map();
-    let weekNum = '?';
-
-    for (const row of dbData) {
-      if (row[dbCols.DATE - 1] instanceof Date) {
-        const dateStr = formatDate(row[dbCols.DATE - 1]);
-        dbMap.set(dateStr, row);
-        // 今回リクエストされた月曜日のデータをもとに週番号を取得
-        if (dateStr === formatDate(monday)) {
-          weekNum = row[dbCols.WEEK_NUM - 1] || '?';
-        }
-      }
-    }
-
-    // 祝日データ（yyyy/MM/dd → 祝日名）。各日に祝日名を付与し、UI・印刷で明示できるようにする。
-    const holidayMap = getHolidayMap_();
-
-    const DAY_LABELS = ['月', '火', '水', '木', '金', '土', '日'];
-    const days = weekDates.map((date, i) => {
-      const dateStr = formatDate(date);
-      const row = dbMap.get(dateStr);
-      return {
-        date: dateStr,
-        dayLabel: DAY_LABELS[i],
-        holiday: holidayMap[dateStr] || '',
-        event: row ? (row[dbCols.EVENT - 1] || '') : '',
-        preclass: (row && dbCols.PRECLASS) ? (row[dbCols.PRECLASS - 1] || '') : '',
-        morning: row ? (row[dbCols.MORNING - 1] || '') : '',
-        periods: row
-          ? [1, 2, 3, 4, 5, 6].map(n => ({
-              subject: row[dbCols['PERIOD' + n] - 1] || '',
-              unit: row[dbCols['UNIT' + n] - 1] || '',
-              content: row[dbCols['CONTENT' + n] - 1] || ''
-            }))
-          : [1, 2, 3, 4, 5, 6].map(() => ({ subject: '', unit: '', content: '' })),
-        recess1: row ? (row[dbCols.RECESS1 - 1] || '') : '',
-        recess2: row ? (row[dbCols.RECESS2 - 1] || '') : '',
-        afterschool: row ? (row[dbCols.AFTERSCHOOL - 1] || '') : '',
-        homework: row ? (row[dbCols.HOMEWORK - 1] || '') : '',
-        items: row ? (row[dbCols.ITEMS - 1] || '') : '',
-        reflection: (row && dbCols.REFLECTION) ? String(row[dbCols.REFLECTION - 1] || '') : '',
-        reflectionStatus: (row && dbCols.REFLECTION_STATUS) ? String(row[dbCols.REFLECTION_STATUS - 1] || '').trim() : '',
-        found: !!row
-      };
-    });
-
-    // 週まとめ（同一週番号の日曜日の行の振り返りセルに保存）を取得
-    let weekSummary = '';
-    if (dbCols.REFLECTION) {
-      const sundayIdx = findSundayRowIndexByWeek_(dbData, dbCols, mondayDateStr);
-      if (sundayIdx !== -1) weekSummary = readWeekSummaryFromRow_(dbData[sundayIdx], dbCols);
-    }
-
-    // 楽観ロック用リビジョン（この週の現在のDB内容のハッシュ）。保存時に競合検知に用いる。
-    const weekDateStrs = weekDates.map(d => formatDate(d));
-    const revision = computeWeekRevision_(dbData, dbCols, weekDateStrs);
-
-    return { success: true, days, mondayDateStr, weekNum, revision, weekSummary };
-  } catch (e) {
-    logError('getWeeklyPlanData', e);
-    return { success: false, error: e.message };
-  }
-}
-
-
-/**
  * 週番号からその週の月曜日の日付文字列を取得します。
+ * いまの画面は getWeekByNumberV2 を使います。更新の前から開いたままの画面のために残しています。
  * @param {number|string} weekNum 週番号
  * @returns {string|null} "yyyy/MM/dd" 形式の月曜日の日付文字列（見つからなければ null）
  */
 function getMondayStrByWeekNumber(weekNum) {
   try {
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
-
-    const dbCols = getDbColumns();
-    const dbData = dbSheet.getDataRange().getValues();
-    dbData.shift(); // ヘッダー行を除外
-
-    for (const row of dbData) {
-      if (row[dbCols.WEEK_NUM - 1] == weekNum) {
-        const dateObj = row[dbCols.DATE - 1];
-        if (dateObj instanceof Date) {
-          const m = getMondayOfWeek(dateObj);
-          return Utilities.formatDate(m, Session.getScriptTimeZone(), 'yyyy/MM/dd');
-        }
-      }
-    }
-    return null; // 見つからなかった場合
+    return p2MondayOfWeekNumber_(weekNum) || null;
   } catch (e) {
     // 他のWeb APIと同様、生の例外をクライアントへ投げず「見つからない」扱いに揃える
     logError('getMondayStrByWeekNumber', e);
@@ -275,7 +161,7 @@ function getMondayStrByWeekNumber(weekNum) {
 /**
  * Webアプリから受け取った週案データをDBに一括保存します。
  * @param {string} mondayDateStr "yyyy/MM/dd" 形式の月曜日の日付
- * @param {Object[]} days 保存するデータの配列（getWeeklyPlanDataと同じ形式）
+ * @param {Object[]} days 保存するデータの配列（getWeeklyPlanDataV2 と同じ形式）
  * @param {string} [baseRevision] 読み込み時に受け取ったリビジョン。指定時は楽観ロックで競合を検知する。
  * @returns {Object} { success: boolean, message?: string, revision?: string, conflict?: boolean, error?: string }
  */
@@ -325,23 +211,24 @@ function getUnitMasterForSuggest() {
   }
 }
 
-/**
- * [Webアプリ API] 指定された教科・単元名・時間目の学習活動を返します。
- * 手動編集時の単元マスタピッカーで使用されます。
- */
-function getActivityFromMaster(subject, unitName, hourNum) {
+/** [Webアプリ API] 1つの単元の学習活動を、時間目ごとに返します。編集中に単元をえらぶ画面で使います。 */
+function getUnitActivitiesFromMaster(subject, unitName) {
   try {
-    const ss = getSs_();
-    const masterSheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
+    const masterSheet = getSs_().getSheetByName(SHEET_NAME_UNIT_MASTER);
     if (!masterSheet) return { success: false, error: '単元マスタシートが見つかりません。' };
-
-    const masterData = umReadRows_(masterSheet.getDataRange());
-    const activity = findActivityFromMaster_(masterData, subject, unitName, hourNum);
-    return { success: true, activity: activity };
+    const found = findUnitActivities_(umReadRows_(masterSheet.getDataRange()), subject, unitName);
+    return { success: true, byHour: found.byHour, otherwise: found.otherwise };
   } catch (e) {
-    logError('getActivityFromMaster', e);
+    logError('getUnitActivitiesFromMaster', e);
     return { success: false, error: e.message };
   }
+}
+
+/** [Webアプリ API] 1時間ぶんの学習活動。アプリが新しくなる前に開いた画面が、まだ使っています。 */
+function getActivityFromMaster(subject, unitName, hourNum) {
+  const unit = getUnitActivitiesFromMaster(subject, unitName);
+  if (!unit.success) return unit;
+  return { success: true, activity: hourNum in unit.byHour ? unit.byHour[hourNum] : unit.otherwise };
 }
 
 /**
@@ -356,12 +243,7 @@ function getMonthlyHoursData(year, month) {
       year: { type: 'number', required: true, min: 2000, max: 2100 },
       month: { type: 'number', required: true, min: 1, max: 12 }
     });
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
-
-    const dbCols = getDbColumns();
-    const dbData = dbSheet.getDataRange().getValues();
+    const { cols: dbCols, data: dbData } = readWholePlan_();
 
     // モジュール学習設定（朝学習の1/3時間加算。週・年間の集計と同じルール）
     const moduleEnabled = tGetProp_('moduleEnabled') === 'true';
@@ -403,67 +285,85 @@ function getMonthlyHoursData(year, month) {
 }
 
 /**
- * 年間（4月〜翌年3月）の教科別・月別実施時数を集計して返します。
+ * [Webアプリ API] 「時数」の画面に出すもの（教科ごと・月ごとの時数と、年度末の見込み）を、まとめて返します。
+ * どちらも1年ぶんの週案から数えるので、読むのは1回にする。
  * @param {number} academicYear 対象年度（例: 2024 なら 2024年4月〜2025年3月）
- * @returns {Object} 教科別・月別時数オブジェクト
+ * @returns {{success: boolean, sheetName: string, hoursData: Object, simulation: Object}} hoursData は「教科 → 月 → 時数」、
+ *   simulation は getHoursSimulation の答え
  */
-function getAnnualHoursData(academicYear) {
+function getHoursViewFromWeb(academicYear) {
   try {
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
+    validateParams_({ academicYear }, {
+      academicYear: { type: 'number', required: true, min: 2000, max: 2100 }
+    });
+    const plan = readWholePlan_();
+    return {
+      success: true,
+      sheetName: plan.sheet.getName(),
+      hoursData: annualHours_(plan, academicYear),
+      simulation: getHoursSimulation(academicYear, plan)
+    };
+  } catch (e) {
+    logError('getHoursViewFromWeb', e);
+    return { success: false, error: e.message };
+  }
+}
 
-    const dbCols = getDbColumns();
-    const dbData = dbSheet.getDataRange().getValues();
+/** [Webアプリ API] 月ごとの時数だけ。アプリが新しくなる前に開いた画面が、まだ使っています。 */
+function getAnnualHoursData(academicYear) {
+  const view = getHoursViewFromWeb(academicYear);
+  return view.success ? { success: true, academicYear, hoursData: view.hoursData } : view;
+}
 
-    // モジュール学習設定（朝学習の1/3時間加算。週・月別の集計と同じルール）
-    const moduleEnabled = tGetProp_('moduleEnabled') === 'true';
-    const moduleSubjects = moduleEnabled ? getModuleCountableSubjects_() : null;
+/**
+ * 1年ぶんの週案から、教科ごと・月ごとの時数を数えます。
+ * @param {Object} plan readWholePlan_ の答え
+ * @param {number} academicYear 対象年度
+ * @returns {Object} { "国語": { "4": 15.3, "5": 20, ... }, "算数": ... }
+ */
+function annualHours_({ cols: dbCols, data: dbData }, academicYear) {
+  // モジュール学習設定（朝学習の1/3時間加算。週・月別の集計と同じルール）
+  const moduleEnabled = tGetProp_('moduleEnabled') === 'true';
+  const moduleSubjects = moduleEnabled ? getModuleCountableSubjects_() : null;
 
-    // hoursData: { "国語": { "4": 15.333, "5": 20, ... }, "算数": ... }
-    const hoursData = {};
+  const hoursData = {};
 
-    const periodCols = [dbCols.PERIOD1, dbCols.PERIOD2, dbCols.PERIOD3, dbCols.PERIOD4, dbCols.PERIOD5, dbCols.PERIOD6].filter(c => c);
+  const periodCols = [dbCols.PERIOD1, dbCols.PERIOD2, dbCols.PERIOD3, dbCols.PERIOD4, dbCols.PERIOD5, dbCols.PERIOD6].filter(c => c);
 
-    for (const row of dbData.slice(1)) {
-      const date = row[dbCols.DATE - 1];
-      if (!(date instanceof Date)) continue;
+  for (const row of dbData.slice(1)) {
+    const date = row[dbCols.DATE - 1];
+    if (!(date instanceof Date)) continue;
 
-      const year = date.getFullYear();
-      const month = date.getMonth() + 1;
+    const year = date.getFullYear();
+    const month = date.getMonth() + 1;
 
-      let rowAcademicYear = year;
-      if (month <= 3) rowAcademicYear -= 1;
+    let rowAcademicYear = year;
+    if (month <= 3) rowAcademicYear -= 1;
 
-      if (rowAcademicYear !== academicYear) continue;
+    if (rowAcademicYear !== academicYear) continue;
 
-      for (const col of periodCols) {
-        const parsed = parseSubjectHours_(row[col - 1]);
-        for (const { subject, fraction } of parsed) {
-          if (!hoursData[subject]) hoursData[subject] = {};
-          if (!hoursData[subject][month]) hoursData[subject][month] = 0;
-          hoursData[subject][month] += fraction;
-        }
-      }
-
-      // モジュール学習: 朝学習に教科名（標準時数の教科＋行事のみ）が入っていれば 1/3 時間を加算
-      if (moduleEnabled && dbCols.MORNING) {
-        const morningSubject = getModuleSubjectFromMorningCell_(row[dbCols.MORNING - 1], moduleSubjects);
-        if (morningSubject) {
-          if (!hoursData[morningSubject]) hoursData[morningSubject] = {};
-          hoursData[morningSubject][month] = (hoursData[morningSubject][month] || 0) + 1 / 3;
-        }
+    for (const col of periodCols) {
+      const parsed = parseSubjectHours_(row[col - 1]);
+      for (const { subject, fraction } of parsed) {
+        if (!hoursData[subject]) hoursData[subject] = {};
+        if (!hoursData[subject][month]) hoursData[subject][month] = 0;
+        hoursData[subject][month] += fraction;
       }
     }
 
-    // 表示用の教科名集約: 学活→特活、図書・書写→国語に合算
-    aggregateHoursData_(hoursData);
-
-    return { success: true, academicYear, hoursData };
-  } catch (e) {
-    logError('getAnnualHoursData', e);
-    return { success: false, error: e.message };
+    // モジュール学習: 朝学習に教科名（標準時数の教科＋行事のみ）が入っていれば 1/3 時間を加算
+    if (moduleEnabled && dbCols.MORNING) {
+      const morningSubject = getModuleSubjectFromMorningCell_(row[dbCols.MORNING - 1], moduleSubjects);
+      if (morningSubject) {
+        if (!hoursData[morningSubject]) hoursData[morningSubject] = {};
+        hoursData[morningSubject][month] = (hoursData[morningSubject][month] || 0) + 1 / 3;
+      }
+    }
   }
+
+  // 表示用の教科名集約: 学活→特活、図書・書写→国語に合算
+  aggregateHoursData_(hoursData);
+  return hoursData;
 }
 
 // ===================================================
@@ -744,7 +644,7 @@ function getTodaysMondayStr() {
  */
 function getNewsletterData(mondayDateStr) {
   try {
-    const result = getWeeklyPlanData(mondayDateStr);
+    const result = getWeeklyPlanDataV2(mondayDateStr);
     if (!result.success) return result;
 
     const days = result.days;
@@ -760,7 +660,8 @@ function getNewsletterData(mondayDateStr) {
       success: true,
       // 学級通信の表を1年生向けのひらがなにするかは学年で決める。
       // 起動時の設定の読み込み（getAppSettings）を待たずに、予定と一緒に渡しておく
-      grade: tGetProp_(SCRIPT_PROP_GRADE) || '3',
+      grade: usedClassGrade_() || '3',
+      sheetName: result.sheetName, // どの学級の予定か
       title: `今週のがんばり & 来週の予定`,
       date: Utilities.formatDate(monday, 'JST', 'yyyy年M月d日'),
       scheduleSummary: scheduleSummary,
@@ -1259,6 +1160,12 @@ const SP_KEY_HOLIDAYS = 'holidayDates';
 const SP_KEY_HOLIDAYS_UPDATED = 'holidayDatesUpdatedAt';
 // 祝日データの自動更新間隔（日）。この日数を超えていれば doGet で再取得する。
 const HOLIDAY_REFRESH_INTERVAL_DAYS = 25;
+// 覚えておくのは、ことしの何年前からか。内閣府の一覧は1955年からあり、全部（約40KB）を
+// 覚えようとすると、プロパティ1つに入る大きさ（9KB）を超えて、保存そのものが断られる。
+const HOLIDAY_YEARS_BACK_ = 2;
+// 取れなかったとき、次に取りに行くまでの時間（秒）。週案を開くたびに取り直すと、そのぶん待たされる。
+const HOLIDAY_RETRY_SECONDS_ = 3600;
+const CACHE_KEY_HOLIDAY_FAILED_ = 'holidayFetchFailed';
 
 /**
  * 日付文字列を「yyyy/MM/dd」（ゼロ埋め）形式に正規化します。
@@ -1302,6 +1209,7 @@ function fetchAndStoreHolidays(force) {
     }
     const csvText = response.getContentText('Shift_JIS');
     const lines = csvText.split('\n');
+    const firstYear = new Date().getFullYear() - HOLIDAY_YEARS_BACK_;
     const holidays = [];
     for (let i = 1; i < lines.length; i++) {
       const line = lines[i].trim();
@@ -1309,7 +1217,8 @@ function fetchAndStoreHolidays(force) {
       const parts = line.split(',');
       if (parts.length >= 2) {
         // DBの日付表記（ゼロ埋め yyyy/MM/dd）と一致させるため正規化して保存する
-        holidays.push({ date: normalizeDateStr_(parts[0]), name: parts[1].trim() });
+        const date = normalizeDateStr_(parts[0]);
+        if (parseInt(date, 10) >= firstYear) holidays.push({ date: date, name: parts[1].trim() });
       }
     }
     const holidaysJson = JSON.stringify(holidays);
@@ -1335,8 +1244,8 @@ function fetchAndStoreHolidays(force) {
 function getHolidayMap_() {
   try {
     let json = tGetScriptProp_(SP_KEY_HOLIDAYS);
-    if (!json) {
-      fetchAndStoreHolidays(true);
+    if (!json && !tCacheGet_(CACHE_KEY_HOLIDAY_FAILED_)) {
+      if (!fetchAndStoreHolidays(true)) tCachePut_(CACHE_KEY_HOLIDAY_FAILED_, '1', HOLIDAY_RETRY_SECONDS_);
       json = tGetScriptProp_(SP_KEY_HOLIDAYS);
     }
     const list = json ? JSON.parse(json) : [];
@@ -1429,19 +1338,13 @@ function getStandardHoursMaster(grade) {
 
 /**
  * [Webアプリ API] 担当学年を設定し、標準時数を初期化します。
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  */
-function saveGrade(gradeNum) {
+function saveGrade(gradeNum, shownSheetName) {
   try {
-    tSetProp_(SCRIPT_PROP_GRADE, gradeNum.toString());
-
     // 学年変更に伴い、標準時数をその学年のマスタで上書きする
     const newStandardHours = getStandardHoursMaster(gradeNum);
-    tSetProp_(SP_KEY_STANDARD_HOURS, JSON.stringify(newStandardHours));
-
-    // 複数学級モードでは、アクティブ学級のエントリにも学年・標準時数を保存する
-    if (isMultiClassEnabled_()) {
-      updateActiveClassEntry_({ grade: gradeNum.toString(), standardHours: newStandardHours });
-    }
+    changeClassSettings_({ grade: gradeNum.toString(), standardHours: newStandardHours }, shownSheetName);
 
     return { success: true, message: gradeNum + '年生の設定を適用しました。', data: newStandardHours };
   } catch (e) {
@@ -1455,7 +1358,7 @@ function saveGrade(gradeNum) {
  */
 function getGrade() {
   try {
-    const grade = tGetProp_(SCRIPT_PROP_GRADE) || "3"; // デフォルト3年
+    const grade = usedClassGrade_() || "3"; // デフォルト3年
     return { success: true, grade: parseInt(grade, 10) };
   } catch (e) {
     logError('getGrade', e);
@@ -1468,13 +1371,9 @@ function getGrade() {
  */
 function getStandardHours() {
   try {
-    const saved = tGetProp_(SP_KEY_STANDARD_HOURS);
-    if (saved) return { success: true, data: JSON.parse(saved) };
-
-    const grade = tGetProp_(SCRIPT_PROP_GRADE) || "3";
-    const defaults = getStandardHoursMaster(grade);
-    
-    return { success: true, data: defaults };
+    const standIn = standInClass_();
+    const saved = standIn ? standIn.standardHours : JSON.parse(tGetProp_(SP_KEY_STANDARD_HOURS) || 'null');
+    return { success: true, data: saved || getStandardHoursMaster(usedClassGrade_() || '3') };
   } catch (e) {
     logError('getStandardHours', e);
     return { success: false, error: e.message };
@@ -1483,16 +1382,12 @@ function getStandardHours() {
 
 /**
  * [Webアプリ API] 教科別標準時数データを保存します。
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  */
-function saveStandardHours(data) {
+function saveStandardHours(data, shownSheetName) {
   try {
     if (!data || !Array.isArray(data)) throw new Error('無効なデータ');
-    tSetProp_(SP_KEY_STANDARD_HOURS, JSON.stringify(data));
-
-    // 複数学級モードでは、アクティブ学級のエントリにも標準時数を保存する
-    if (isMultiClassEnabled_()) {
-      updateActiveClassEntry_({ standardHours: data });
-    }
+    changeClassSettings_({ standardHours: data }, shownSheetName);
 
     return { success: true, message: '標準時数を保存しました。' };
   } catch (e) {
@@ -1511,109 +1406,124 @@ function saveStandardHours(data) {
  * @param {string} mondayStr - 対象週の月曜日
  */
 function getHoursSummary(mondayStr) {
+  const result = getHoursSummaries([mondayStr]);
+  return result.success ? { success: true, data: result.weeks[0].data } : result;
+}
+
+/**
+ * [Webアプリ API] いくつかの週の時数集計を、まとめて返します。
+ *
+ * 累計を出すには1年ぶんの週案を読むので、1週ずつ頼むと、そのたびに同じものを読み直すことになる。
+ * 読むのは1回にして、週ごとに数える。
+ * @param {string[]} mondayStrs 月曜日の日付
+ * @returns {{success: boolean, sheetName: string, weeks: Array<{mondayDateStr: string, data: Object[]}>}}
+ */
+function getHoursSummaries(mondayStrs) {
   try {
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
+    const plan = readWholePlan_();
 
-    const dbCols = getDbColumns();
-    // 集計に使うのは日付・各校時・朝学習だけ。学習内容などの長い列まで読むと、
-    // 年度が進んで行が増えるほど週移動のたびの待ち時間が延びる。
-    const dbData = p2ReadColumnsForAllRows_(dbSheet, dbCols,
-      ['DATE', 'PERIOD1', 'PERIOD2', 'PERIOD3', 'PERIOD4', 'PERIOD5', 'PERIOD6', 'MORNING']);
-
-    // モジュール学習設定
-    const moduleEnabled = tGetProp_('moduleEnabled') === 'true';
-
-    // 標準時数を取得（集計結果の表示と、モジュール学習のカウント対象判定に使用）
+    // 標準時数（集計結果の表示と、モジュール学習のカウント対象判定に使用）
     const stdResult = getStandardHours();
     const standardHours = (stdResult.success && stdResult.data) ? stdResult.data : [];
-    const moduleSubjects = moduleEnabled ? getModuleCountableSubjects_(standardHours) : null;
 
-    // 対象週の月曜日
-    const targetMonday = new Date(mondayStr.replace(/-/g, '/'));
-    targetMonday.setHours(0,0,0,0);
-    const targetFriday = new Date(targetMonday);
-    targetFriday.setDate(targetFriday.getDate() + 4);
-
-    // 教科列のインデックス（1校時〜6校時）
-    const periodCols = [dbCols.PERIOD1, dbCols.PERIOD2, dbCols.PERIOD3, dbCols.PERIOD4, dbCols.PERIOD5, dbCols.PERIOD6].filter(c => c);
-
-    // 当週と累計を集計
-    const weeklyCount = {};
-    const cumulativeCount = {};
-
-    for (let i = 1; i < dbData.length; i++) {
-      const rowDate = dbData[i][dbCols.DATE - 1];
-      if (!(rowDate instanceof Date)) continue;
-      const d = new Date(rowDate);
-      d.setHours(0,0,0,0);
-
-      // 累計: 最初〜対象週の金曜まで
-      const isCumulative = d <= targetFriday;
-      // 当週: 月曜〜金曜
-      const isThisWeek = d >= targetMonday && d <= targetFriday;
-
-      if (!isCumulative) continue;
-
-      periodCols.forEach(col => {
-        const parsed = parseSubjectHours_(dbData[i][col - 1]);
-        for (const { subject, fraction } of parsed) {
-          if (!cumulativeCount[subject]) cumulativeCount[subject] = 0;
-          cumulativeCount[subject] += fraction;
-
-          if (isThisWeek) {
-            if (!weeklyCount[subject]) weeklyCount[subject] = 0;
-            weeklyCount[subject] += fraction;
-          }
-        }
-      });
-
-      // モジュール学習: 朝学習に教科名（標準時数の教科＋行事のみ）が入っていれば 1/3 時間を加算
-      if (moduleEnabled && dbCols.MORNING) {
-        const morningSubject = getModuleSubjectFromMorningCell_(dbData[i][dbCols.MORNING - 1], moduleSubjects);
-        if (morningSubject) {
-          const moduleFraction = 1 / 3;
-          cumulativeCount[morningSubject] = (cumulativeCount[morningSubject] || 0) + moduleFraction;
-          if (isThisWeek) {
-            weeklyCount[morningSubject] = (weeklyCount[morningSubject] || 0) + moduleFraction;
-          }
-        }
-      }
-    }
-
-    // 表示用の教科名集約: 学活→特活、図書・書写→国語に合算
-    aggregateSubjectCounts_(weeklyCount);
-    aggregateSubjectCounts_(cumulativeCount);
-
-    // 結果を構築
-    const summary = standardHours.map(sh => {
-      const subj = sh.subject;
-      // 標準時数側が「図工」等の別名で保存されていても集計結果（正式名キー）と突合できるよう正規化する
-      const key = normalizeSubjectName_(subj);
-      const std = sh.hours || 0;
-      const weekly = Math.round((weeklyCount[key] || 0) * 10) / 10;
-      const cumulative = Math.round((cumulativeCount[key] || 0) * 10) / 10;
-      const pct = std > 0 ? Math.round(cumulative / std * 100) : 0;
-      return { subject: subj, standard: std, weekly: weekly, cumulative: cumulative, percent: pct };
-    });
-
-    // 「行事」は標準時数マスタに行がないが集計対象（校時セルの分数入力・朝学習）のため、
-    // 実績がある場合のみ標準時数0の行として末尾に追加する
-    const hasGyojiRow = standardHours.some(sh => resolveAggregatedSubjectName_(sh.subject) === '行事');
-    if (!hasGyojiRow) {
-      const gyojiWeekly = Math.round((weeklyCount['行事'] || 0) * 10) / 10;
-      const gyojiCumulative = Math.round((cumulativeCount['行事'] || 0) * 10) / 10;
-      if (gyojiWeekly > 0 || gyojiCumulative > 0) {
-        summary.push({ subject: '行事', standard: 0, weekly: gyojiWeekly, cumulative: gyojiCumulative, percent: 0 });
-      }
-    }
-
-    return { success: true, data: summary };
+    return {
+      success: true,
+      sheetName: plan.sheet.getName(),
+      weeks: mondayStrs.map(mondayStr => (
+        { mondayDateStr: mondayStr, data: hoursUntilWeek_(plan.data, plan.cols, standardHours, mondayStr) }))
+    };
   } catch (e) {
-    logError('getHoursSummary', e);
+    logError('getHoursSummaries', e);
     return { success: false, error: e.message };
   }
+}
+
+/** 1年ぶんの週案から、その週の時数と、その週までの累計を数えます。 */
+function hoursUntilWeek_(dbData, dbCols, standardHours, mondayStr) {
+  // モジュール学習設定
+  const moduleEnabled = tGetProp_('moduleEnabled') === 'true';
+  const moduleSubjects = moduleEnabled ? getModuleCountableSubjects_(standardHours) : null;
+
+  // 対象週の月曜日
+  const targetMonday = new Date(mondayStr.replace(/-/g, '/'));
+  targetMonday.setHours(0,0,0,0);
+  const targetFriday = new Date(targetMonday);
+  targetFriday.setDate(targetFriday.getDate() + 4);
+
+  // 教科列のインデックス（1校時〜6校時）
+  const periodCols = [dbCols.PERIOD1, dbCols.PERIOD2, dbCols.PERIOD3, dbCols.PERIOD4, dbCols.PERIOD5, dbCols.PERIOD6].filter(c => c);
+
+  // 当週と累計を集計
+  const weeklyCount = {};
+  const cumulativeCount = {};
+
+  for (let i = 1; i < dbData.length; i++) {
+    const rowDate = dbData[i][dbCols.DATE - 1];
+    if (!(rowDate instanceof Date)) continue;
+    const d = new Date(rowDate);
+    d.setHours(0,0,0,0);
+
+    // 累計: 最初〜対象週の金曜まで
+    const isCumulative = d <= targetFriday;
+    // 当週: 月曜〜金曜
+    const isThisWeek = d >= targetMonday && d <= targetFriday;
+
+    if (!isCumulative) continue;
+
+    periodCols.forEach(col => {
+      const parsed = parseSubjectHours_(dbData[i][col - 1]);
+      for (const { subject, fraction } of parsed) {
+        if (!cumulativeCount[subject]) cumulativeCount[subject] = 0;
+        cumulativeCount[subject] += fraction;
+
+        if (isThisWeek) {
+          if (!weeklyCount[subject]) weeklyCount[subject] = 0;
+          weeklyCount[subject] += fraction;
+        }
+      }
+    });
+
+    // モジュール学習: 朝学習に教科名（標準時数の教科＋行事のみ）が入っていれば 1/3 時間を加算
+    if (moduleEnabled && dbCols.MORNING) {
+      const morningSubject = getModuleSubjectFromMorningCell_(dbData[i][dbCols.MORNING - 1], moduleSubjects);
+      if (morningSubject) {
+        const moduleFraction = 1 / 3;
+        cumulativeCount[morningSubject] = (cumulativeCount[morningSubject] || 0) + moduleFraction;
+        if (isThisWeek) {
+          weeklyCount[morningSubject] = (weeklyCount[morningSubject] || 0) + moduleFraction;
+        }
+      }
+    }
+  }
+
+  // 表示用の教科名集約: 学活→特活、図書・書写→国語に合算
+  aggregateSubjectCounts_(weeklyCount);
+  aggregateSubjectCounts_(cumulativeCount);
+
+  // 結果を構築
+  const summary = standardHours.map(sh => {
+    const subj = sh.subject;
+    // 標準時数側が「図工」等の別名で保存されていても集計結果（正式名キー）と突合できるよう正規化する
+    const key = normalizeSubjectName_(subj);
+    const std = sh.hours || 0;
+    const weekly = Math.round((weeklyCount[key] || 0) * 10) / 10;
+    const cumulative = Math.round((cumulativeCount[key] || 0) * 10) / 10;
+    const pct = std > 0 ? Math.round(cumulative / std * 100) : 0;
+    return { subject: subj, standard: std, weekly: weekly, cumulative: cumulative, percent: pct };
+  });
+
+  // 「行事」は標準時数マスタに行がないが集計対象（校時セルの分数入力・朝学習）のため、
+  // 実績がある場合のみ標準時数0の行として末尾に追加する
+  const hasGyojiRow = standardHours.some(sh => resolveAggregatedSubjectName_(sh.subject) === '行事');
+  if (!hasGyojiRow) {
+    const gyojiWeekly = Math.round((weeklyCount['行事'] || 0) * 10) / 10;
+    const gyojiCumulative = Math.round((cumulativeCount['行事'] || 0) * 10) / 10;
+    if (gyojiWeekly > 0 || gyojiCumulative > 0) {
+      summary.push({ subject: '行事', standard: 0, weekly: gyojiWeekly, cumulative: gyojiCumulative, percent: 0 });
+    }
+  }
+
+  return summary;
 }
 
 // ===================================================
@@ -2249,6 +2159,10 @@ function umTotalHoursValue_(v) {
  * 日付のまま画面へ返すと google.script.run の戻り値が全体で null になり、単元タブが読み込み中のまま止まる。
  */
 function umReadRows_(range) {
+  // 日付に変わったマス（「4-2」と打ったなど）があるかは、まず数の大きさで見分ける。日付は、
+  // シートの中では4万くらいの数になっている。どの列が日付かを調べると、1回よけいに通信する
+  const raw = range.getValues({ dateColumns: [] });
+  if (!raw.some(row => row.some(v => v instanceof Date || (typeof v === 'number' && v >= 1000)))) return raw;
   const values = range.getValues();
   if (!values.some(row => row.some(v => v instanceof Date))) return values;
   const shown = range.getDisplayValues();
@@ -2346,12 +2260,7 @@ function umResolveRow_(sheet, rowIndex, expected) {
 function umFailure_(name, e) {
   logError(name, e);
   if (e && e.umStale) return { success: false, stale: true, error: e.message };
-  // ロックを取れなかったときの GAS の文は英語（Lock timeout: another process was holding…）。
-  // 先生には何が起きたのか分からないので、言い直す。
-  const message = /lock timeout/i.test(String(e && e.message))
-    ? '前の操作がまだ終わっていません。少し待ってから、もう一度お試しください。'
-    : (e && e.message) || String(e);
-  return { success: false, error: message };
+  return { success: false, error: (e && e.message) || String(e) };
 }
 
 /**
@@ -2500,12 +2409,7 @@ function searchWeeklyPlans(keyword) {
     const query = String(keyword).trim().toLowerCase();
     if (!query) throw new Error('検索キーワードを入力してください。');
 
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
-
-    const dbCols = getDbColumns();
-    const dbData = dbSheet.getDataRange().getValues();
+    const { cols: dbCols, data: dbData } = readWholePlan_();
 
     // 検索対象の列（存在する列のみ）。ラベルは結果表示用。
     const searchFields = [
@@ -2584,19 +2488,15 @@ function searchWeeklyPlans(keyword) {
  * 「今日までに実施済みの時数」と「明日以降に入力済みの予定時数」を教科別に集計し、
  * 現在の年間予定をすべて実施した場合の年度末見込みと標準時数との差を返します。
  * @param {number} academicYear 対象年度（例: 2025 なら 2025年4月〜2026年3月）
+ * @param {Object} [plan] もう読んである週案（readWholePlan_ の答え）
  * @returns {Object} { success, academicYear, asOf, remainingWeeks, rows }
  */
-function getHoursSimulation(academicYear) {
+function getHoursSimulation(academicYear, plan) {
   try {
     validateParams_({ academicYear }, {
       academicYear: { type: 'number', required: true, min: 2000, max: 2100 }
     });
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
-
-    const dbCols = getDbColumns();
-    const dbData = dbSheet.getDataRange().getValues();
+    const { cols: dbCols, data: dbData } = plan || readWholePlan_();
 
     // 標準時数（%と過不足の基準）
     const stdResult = getStandardHours();

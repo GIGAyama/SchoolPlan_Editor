@@ -35,6 +35,8 @@ function clearDatabaseDataProtectedFromWeb(shownSheetName) {
     return { success: false, error: '他の保存処理が進行中です。少し待ってから再度お試しください。' };
   }
   try {
+    // 学級のシートが、直接消されたり名前が変わったりしたばかりかもしれない。覚えている一覧で確かめると、別の学級を消してしまう
+    getSs_().refresh_();
     requireShownClass_(shownSheetName);
     ensureDataProtectionReady_();
     const backup = p3CreateFullBackup_('データベースクリア直前');
@@ -169,8 +171,10 @@ function p3IntegrityCheck_() {
   if (report.duplicateTaskIds.length) report.warnings.push('TaskIDの重複があります。');
 
   report.healthy = report.warnings.length === 0;
-  p3MetaSet_(ss, 'lastIntegrityCheckAt', report.checkedAt);
-  p3MetaSet_(ss, 'lastIntegrityCheckResult', report.healthy ? 'healthy' : 'warning');
+  p3MetaSetAll_(ss, {
+    lastIntegrityCheckAt: report.checkedAt,
+    lastIntegrityCheckResult: report.healthy ? 'healthy' : 'warning'
+  });
   p3RecordAudit_(
     'INTEGRITY_CHECK',
     'database',
@@ -193,6 +197,24 @@ function runDataIntegrityCheckFromWeb() {
   }
 }
 
+/**
+ * 1日1回の手入れ（保全用のシートの点検・期限切れの片づけ・自動バックアップ）をします。
+ *
+ * 画面が落ちついているときに、裏で呼ばれます。その日のぶんが済んでいれば、1回読むだけで
+ * 終わります。保全の状態の一覧（件数など）は返しません。設定の画面が開かれたときに
+ * `getDataProtectionStatusFromWeb` が調べます。
+ */
+function runDailyMaintenanceFromWeb() {
+  try {
+    ensureDataProtectionReady_();
+    const daily = p3MaybeCreateDailyBackup_();
+    return { success: true, created: daily.created, reason: daily.reason };
+  } catch (e) {
+    logError('runDailyMaintenanceFromWeb', e);
+    return { success: false, error: describeAuthError_(e, '自動バックアップ') };
+  }
+}
+
 function getDataProtectionStatusFromWeb(runDailyBackup) {
   try {
     const migration = ensureDataProtectionReady_();
@@ -209,18 +231,16 @@ function getDataProtectionStatusFromWeb(runDailyBackup) {
 
     const ss = getSs_();
     const sheets = p3EnsureInternalSheets_(ss);
+    // 件数を数えるのに、中身（復元ポイントなら1件で何万字もある）までは読まない
+    ss.prefetchRanges_([{ sheetName: P3_META_SHEET_, row: 2, column: 1, numColumns: 2 }]
+      .concat([P3_SNAPSHOT_SHEET_, P3_TRASH_SHEET_, P3_AUDIT_SHEET_].map(sheetName => (
+        { sheetName, row: 2, column: 1, numColumns: 1 }))), { formatted: true });
+    const idsIn = sheet => sheet.getValuesToEnd(2, 1, 1, { formatted: true, reuse: true })
+      .map(row => row[0]).filter(Boolean);
     const backups = p3GetBackupIndex_(ss);
-    let snapshotCount = 0;
-    if (sheets.snapshots.getLastRow() >= 2) {
-      const snapshotIds = sheets.snapshots
-        .getRange(2, 1, sheets.snapshots.getLastRow() - 1, 1)
-        .getDisplayValues()
-        .map(row => row[0])
-        .filter(Boolean);
-      snapshotCount = new Set(snapshotIds).size;
-    }
-    const trashCount = Math.max(0, sheets.trash.getLastRow() - 1);
-    const auditCount = Math.max(0, sheets.audit.getLastRow() - 1);
+    const snapshotCount = new Set(idsIn(sheets.snapshots)).size;
+    const trashCount = idsIn(sheets.trash).length;
+    const auditCount = idsIn(sheets.audit).length;
     const warnings = [];
     const schemaDiagnostics = getDbSchemaDiagnosticsFromWeb();
 
@@ -240,7 +260,7 @@ function getDataProtectionStatusFromWeb(runDailyBackup) {
       schemaVersion: migration.version,
       currentSchemaVersion: P3_SCHEMA_VERSION_,
       protectionMode: dailyBackupEnabled
-        ? '初回起動時の日次バックアップ + 30分間隔の週復元ポイント'
+        ? '1日1回の自動バックアップ + 30分間隔の週復元ポイント'
         : '手動バックアップ + 30分間隔の週復元ポイント',
       lastBackupAt: p3MetaGet_(ss, 'lastBackupAt'),
       lastDailyBackupDate: p3MetaGet_(ss, 'lastDailyBackupDate'),

@@ -241,10 +241,8 @@ function processBulkTransferWithExclusion(dates, shownSheetName) {
  */
 function getDefaultExclusionDates() {
   try {
-    const ss = getSs_();
-    const databaseSheet = getDbSheet_(ss);
-    if (!databaseSheet) throw new Error("データベースシートが見つかりません");
-    
+    const { cols: dbCols, data } = readWholePlan_();
+
     // 年度を現在の日付から算出（4月始まり）。冬休み・春休みも年度基準で算出する
     //（1〜3月にアクセスした場合、暦年基準だと1年未来の日付になってしまうため）
     const now = new Date();
@@ -258,22 +256,8 @@ function getDefaultExclusionDates() {
     
     let springEnd = new Date(springStart);
     
-    const dbCols = getDbColumns();
-    const dateColumnValues = databaseSheet.getRange(2, dbCols.DATE, Math.max(1, databaseSheet.getLastRow()-1), 1).getValues();
-    let lastRowWithDate = 0;
-    for (let i = dateColumnValues.length - 1; i >= 0; i--) {
-      if (dateColumnValues[i][0] instanceof Date) {
-        lastRowWithDate = i + 2;
-        break;
-      }
-    }
-
-    if (lastRowWithDate >= 2) {
-      const lastDateValue = databaseSheet.getRange(lastRowWithDate, dbCols.DATE).getValue();
-      if (lastDateValue instanceof Date) {
-        springEnd = new Date(lastDateValue);
-      }
-    }
+    const dates = data.slice(1).map(row => row[dbCols.DATE - 1]).filter(value => value instanceof Date);
+    if (dates.length > 0) springEnd = new Date(dates[dates.length - 1]);
 
     const formatDateForInput = (date) => {
         if (!(date instanceof Date) || isNaN(date.getTime())) return "";
@@ -441,35 +425,32 @@ function findTaskRow_(sheet, taskId) {
 }
 
 /**
- * タスク一覧を取得します。
+ * タスク一覧を取得します。読めなければ例外を投げます（空で返すと、タスクが1つも無いように見えてしまう）。
  * @returns {Object[]}
  */
 function getTaskData() {
-  try {
-    const sheet = initTaskSheet_(getSs_());
-    return readTaskRows_(sheet).map(texts => ({
-      id: texts[0],
-      content: texts[1],
-      resource: texts[2],
-      dueDate: texts[3],
-      source: texts[4],
-      status: texts[5] || '未着手',
-      priority: texts[6] || '中',
-      memo: texts[7]
-    })).filter(t => t.id); // IDが空の行は除外
-  } catch (e) {
-    logError('getTaskData', e);
-    return [];
-  }
+  const sheet = initTaskSheet_(getSs_());
+  return readTaskRows_(sheet).map(texts => ({
+    id: texts[0],
+    content: texts[1],
+    resource: texts[2],
+    dueDate: texts[3],
+    source: texts[4],
+    status: texts[5] || '未着手',
+    priority: texts[6] || '中',
+    memo: texts[7]
+  })).filter(t => t.id); // IDが空の行は除外
 }
 
 /**
  * 新しいタスク（複数可）をDBに一括保存します。
+ * 同じ番号のタスクがもうあれば、足しません（書けていて返事だけが届かず、画面が送り直してきた）。
  * @param {Object[]} tasks
  * @returns {boolean}
  *
- * タスクのシートへ書く処理は、どれも ocTracked_（21_OutsideChanges.gs）で包む。ロックの中で
- * 動くので同時に操作しても行がずれず、書いた内容が「アプリの外で変わった所」にも数えられない。
+ * タスクのシートへ書く処理は、どれも ocTracked_（21_OutsideChanges.gs）で包み、シートを読むのも
+ * その中で行う。ロックの中で動くので同時に操作しても行がずれず、書いた内容が
+ * 「アプリの外で変わった所」にも数えられない。
  */
 function saveTasksBulk(tasks) {
   try {
@@ -485,9 +466,6 @@ function saveTasksBulk(tasks) {
       }
     });
 
-    const ss = getSs_();
-    const sheet = initTaskSheet_(ss);
-
     const newRows = tasks.map(t => [
       t.id || 'tsk_' + Utilities.getUuid().split('-')[0],
       String(t.content).substring(0, 5000),
@@ -500,7 +478,11 @@ function saveTasksBulk(tasks) {
     ]);
 
     ocTracked_(SHEET_NAME_TASK, () => {
-      sheet.getRange(sheet.getLastRow() + 1, 1, newRows.length, 8).setValues(newRows);
+      const sheet = initTaskSheet_(getSs_());
+      const lastRow = sheet.getLastRow();
+      const known = lastRow < 2 ? [] : sheet.getRange(2, 1, lastRow - 1, 1).getValues().map(([id]) => String(id).trim());
+      const rows = newRows.filter(([id]) => !known.includes(String(id).trim()));
+      if (rows.length) sheet.getRange(lastRow + 1, 1, rows.length, TASK_COLUMN_COUNT_).setValues(rows);
     });
     return true;
   } catch (e) {
@@ -529,8 +511,8 @@ function isSameTaskId_(a, b) {
  */
 function updateTask(taskId, updates) {
   try {
-    const sheet = initTaskSheet_(getSs_());
     return ocTracked_(SHEET_NAME_TASK, () => {
+      const sheet = initTaskSheet_(getSs_());
       const found = findTaskRow_(sheet, taskId);
       if (!found) return false;
 
@@ -564,8 +546,8 @@ function updateTask(taskId, updates) {
  */
 function updateTaskStatus(taskId, newStatus) {
   try {
-    const sheet = initTaskSheet_(getSs_());
     return ocTracked_(SHEET_NAME_TASK, () => {
+      const sheet = initTaskSheet_(getSs_());
       const found = findTaskRow_(sheet, taskId);
       if (!found) return false;
       sheet.getRange(found.rowNumber, 6).setValue(newStatus);
@@ -584,8 +566,8 @@ function updateTaskStatus(taskId, newStatus) {
  */
 function deleteTask(taskId) {
   try {
-    const sheet = initTaskSheet_(getSs_());
     return ocTracked_(SHEET_NAME_TASK, () => {
+      const sheet = initTaskSheet_(getSs_());
       const found = findTaskRow_(sheet, taskId);
       if (!found) return false;
       sheet.deleteRow(found.rowNumber);

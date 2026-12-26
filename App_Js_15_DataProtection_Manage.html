@@ -11,25 +11,27 @@
                 return '<div style="padding:9px 0;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;text-align:left;">'
                     + '<div style="flex:1;"><strong>[' + escHtml(p3EntityLabel(item.entityType)) + '] ' + escHtml(item.label || item.entityId) + '</strong>'
                     + '<div style="font-size:0.72rem;color:var(--text-sub);">削除 ' + escHtml(item.deletedAt) + ' / 期限 ' + escHtml(item.expiresAt) + '</div></div>'
-                    + '<button class="btn btn-outline btn-sm" onclick="p3RestoreTrashUI(' + escJsArg(item.id) + ')">復元</button>'
+                    + '<button class="btn btn-outline btn-sm" onclick="p3RestoreTrashUI(' + escJsArg(item.id) + ', this)">復元</button>'
                     + '<button class="btn btn-outline btn-sm" style="color:var(--danger-text);border-color:var(--danger-text);" onclick="p3PurgeTrashUI(' + escJsArg(item.id) + ')">完全削除</button></div>';
             }).join('') : '<p>ごみ箱は空です。</p>';
             Swal.fire({ title: 'ごみ箱（30日間保持）', html: '<div style="max-height:440px;overflow:auto;">' + html + '</div>', width: 820, showConfirmButton: false, showCloseButton: true });
         }).catch(_onCommError);
     }
 
-    function p3RestoreTrashUI(trashId) {
+    function p3RestoreTrashUI(trashId, btn) {
+        p3SetBusy(btn, true, '復元中...');
         p3CallServer('restoreTrashItemFromWeb', trashId).then(function (res) {
+            p3SetBusy(btn, false);
             if (!res || !res.success) { showToast('error', (res && res.error) || '復元失敗'); return; }
             showToast('success', res.message);
             Swal.close();
             if (res.entityType === 'task' && typeof loadTasks === 'function') loadTasks();
-            if (res.entityType === 'unitMaster' && typeof loadUnitMasterData === 'function') {
-                loadUnitMasterData();
-                if (typeof invalidateMasterData === 'function') invalidateMasterData(); // 週案サジェストへ反映
+            if (res.entityType === 'unitMaster') {
+                invalidateMasterData(); // 週案サジェストへ反映
+                umReloadWhenFree();
             }
             p3LoadProtectionStatus(false);
-        }).catch(_onCommError);
+        }).catch(function (e) { p3SetBusy(btn, false); _onCommError(e); });
     }
 
     function p3PurgeTrashUI(trashId) {

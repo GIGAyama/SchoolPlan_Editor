@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bootClient, makeDays, setWeek, scriptBody } from './helpers/webapp-sandbox.mjs';
+import { createDocument, createSwal } from './helpers/tiny-dom.mjs';
 
 // 編集モードで打った文字が、先生の知らないうちに消えないことの検査。
 //
@@ -220,6 +221,7 @@ test('「編集」のボタンは、編集しているあいだは見えない',
 
 function askAutoFill() {
   const app = open({ serverMethods: ['calculateAutoFillForWebApp'] });
+  app.STATE.multiClass.activeSheet = 'データベース';
   type(app, '頼む前に打った行事');
   app.run('runAutoFillRequest({});');
   const call = last(app, 'calculateAutoFillForWebApp');
@@ -284,7 +286,8 @@ test('ダイアログを開いているあいだに表が描き直されたら�
   const app = open();
   app.context.__field = gone;
   app.run('refreshTaskViews = function () {};');
-  app.run('applySelectedTasksToTextarea(__field, [{ id: "t1", content: "プリント", status: "未着手" }]);');
+  app.STATE.allTaskData = [{ id: 't1', content: 'プリント', status: '未着手' }];
+  app.run('applySelectedTasksToTextarea(__field, STATE.allTaskData);');
   assert.equal(calls(app, 'updateTaskStatusFromWebApp').length, 0, '週案に入っていないタスクを「進行中」にしています');
   app.answer = { isConfirmed: true, value: { url: 'https://example.com', text: '' } };
   app.run('openLinkInsertDialog(__field);');
@@ -293,7 +296,7 @@ test('ダイアログを開いているあいだに表が描き直されたら�
   assert.deepEqual(app.toasts.map(toast => toast[1]), Array(2).fill('週案の表示が変わったため、入れられませんでした。もう一度お試しください。'));
 
   gone.isConnected = true;
-  app.run('applySelectedTasksToTextarea(__field, [{ id: "t1", content: "プリント", status: "未着手" }]);');
+  app.run('applySelectedTasksToTextarea(__field, STATE.allTaskData);');
   assert.equal(gone.value, '☐プリント');
   assert.equal(calls(app, 'updateTaskStatusFromWebApp').length, 1);
 });
@@ -388,7 +391,7 @@ test('学級の切り替えを待つあいだは編集に入れず、切り替�
 
   // 切り替えを頼む前から読んでいた、前の学級の週が届いても、編集に入れるようにはしない
   const app = open();
-  app.run('doLoadWeeklyPlan();');
+  app.run('p2ForgetWeeks_(); doLoadWeeklyPlan();');
   const older = last(app, 'getWeeklyPlanDataV2');
   app.run('switchMultiClass("2組");');
   older.handlers.ok({ success: true, mondayDateStr: MONDAY, days: makeDays(), revision: 'r1' });
@@ -567,7 +570,7 @@ const useClass = (app, activeSheet) => app.run(`STATE.multiClass = ${JSON.string
 
 /** 振り返り（19日）か、週まとめを保存しているところ。 */
 const REFLECTION_SAVES = {
-  saveDailyReflection: 'saveReflectionAndFollowUp("2026/08/19", "打った文", "完了", expectedClassSheetName());',
+  saveDailyReflection: 'saveReflectionAndFollowUp("2026/08/19", "打った文", "完了", expectedClassSheetName(), [""]);',
   saveWeeklySummary: 'saveWeekSummaryText_("2026/08/17", "打った文", expectedClassSheetName());'
 };
 function openReflectionSave(method) {
@@ -591,20 +594,63 @@ test('振り返りと週まとめは、保存できなければ、打った文�
       assert.equal(calls(app, method).length, 2, method);
       const again = [...last(app, method).args];
       assert.ok(again.includes('直した文'));
-      assert.equal(again.at(-1), 'データベース');
+      assert.ok(again.includes('データベース'));
     }
   }
 });
 
-test('編集中に保存した振り返りは、「キャンセル」しても、記入ずみのまま', () => {
+test('保存できなかった文を直しているあいだに、別のダイアログに置きかわったら、それが閉じてから、直した文でもう一度出す', async () => {
   const app = openReflectionSave('saveWeeklySummary');
+  const doc = createDocument('<div id="view-plan"></div>');
+  const swal = app.context.Swal = createSwal(doc, app.clock.setTimeout);
+  app.context.document = doc;
+  last(app, 'saveWeeklySummary').handlers.ok({ success: false, error: 'だめでした' });
+  app.clock.advance(0);
+  const box = doc.getElementById('unsavedText');
+  box.value = '20分かけて直した文';
+  box.send('input');
+  app.run('Swal.fire({ title: "ほかの確かめ" });');
+  app.clock.advance(5000);
+  assert.deepEqual(swal.asked.map(dialog => dialog.title).slice(1), ['ほかの確かめ']);
+  swal.close();
+  app.clock.advance(2000);
+  assert.equal(swal.asked.length, 3);
+  assert.match(swal.asked[2].html, /だめでした[^]*20分かけて直した文<\/textarea>/);
+});
+
+test('転記の確かめ（時間割を読んでから出す）は、ほかのダイアログに書いているあいだは待つ', async () => {
+  const app = open({ extraFiles: ['App_Js_10_Settings.html'], serverMethods: ['getTimetableForEditor', 'applyTimetableToWeek'] });
+  let writing = false;
+  app.context.Swal.isVisible = () => writing;
+  app.run('renderTimetablePreviewHtml = function () { return ""; }; applyTimetableToCurrentWeek();');
+  await settle();
+  writing = true; // 時間割を読んでいるあいだに、保存できなかった文を出し直した
+  const before = app.dialogs.length;
+  last(app, 'getTimetableForEditor').handlers.ok({ success: true, data: [] });
+  await settle();
+  app.clock.advance(3000);
+  assert.equal(app.dialogs.length, before);
+  writing = false;
+  app.clock.advance(1000);
+  await settle();
+  assert.equal(app.dialogs.length, before + 1);
+});
+
+test('編集中に保存した振り返りは、「元に戻す」「やり直す」「キャンセル」をしても、記入ずみのまま', () => {
+  const app = openReflectionSave('saveWeeklySummary');
+  app.run('toggleEditMode(); pushUndo();');
   type(app);
   app.run(REFLECTION_SAVES.saveDailyReflection);
   last(app, 'saveDailyReflection').handlers.ok({ success: true });
-  assert.equal(app.STATE.weekData.days[0].event, '打ったばかりの行事');
-  app.run('cancelEdit();');
-  const [monday, , wednesday] = app.STATE.weekData.days;
-  assert.deepEqual([monday.event, wednesday.reflection, wednesday.reflectionStatus], ['', '打った文', '完了']);
+  const look = press => {
+    if (press) app.run(press);
+    const [monday, , wednesday] = app.STATE.weekData.days;
+    return [monday.event, wednesday.reflection, wednesday.reflectionStatus];
+  };
+  assert.deepEqual(look(), ['打ったばかりの行事', '打った文', '完了']);
+  assert.deepEqual(look('undo();'), ['', '打った文', '完了']);
+  assert.deepEqual(look('redo();'), ['打ったばかりの行事', '打った文', '完了']);
+  assert.deepEqual(look('cancelEdit();'), ['', '打った文', '完了']);
 });
 
 test('ほかのダイアログに書いているあいだは、閉じるまで待つ（置きかわると、書いている文が消える）', () => {
@@ -655,28 +701,27 @@ test('あとから届いた知らせは、書いているダイアログが閉�
 test('振り返りは、書きはじめたときの学級へ保存する。切り替えを待つあいだは、書きはじめられない', async () => {
   const wizard = open({ extraFiles: ['App_Js_04_Reflection.html'], serverMethods: ['getReflectionContext', 'saveDailyReflection', 'deferReflection'] });
   useClass(wizard, 'データベース');
-  const day = { success: true, date: '2026/08/19', dayLabel: '水', hasLessons: true, periods: [], reflection: '前に書いた文' };
+  const day = { success: true, date: '2026/06/03', dayLabel: '水', hasLessons: true, periods: [], reflection: '前に書いた文' };
 
   wizard.answer = new Promise(resolve => { wizard.finish = value => resolve({ isConfirmed: true, value }); });
-  wizard.run('openReflectionWizard("2026/08/19", {});');
-  assert.deepEqual([...last(wizard, 'getReflectionContext').args], ['2026/08/19', 'データベース']);
+  wizard.run('openReflectionWizard("2026/06/03", {});');
+  assert.deepEqual([...last(wizard, 'getReflectionContext').args], ['2026/06/03', 'データベース']);
   last(wizard, 'getReflectionContext').handlers.ok(day);
-  await settle();
-  assert.equal(wizard.dialogs.length, 1);
+  assert.equal(wizard.dialogs.length, 2, '待つあいだの画面と、書く画面');
   useClass(wizard, '2組'); // 書いているあいだに、切り替わった
   wizard.finish('1組で打った文');
   await settle();
-  assert.deepEqual([...last(wizard, 'saveDailyReflection').args], ['2026/08/19', '1組で打った文', '完了', 'データベース']);
+  assert.deepEqual([...last(wizard, 'saveDailyReflection').args].slice(0, 4), ['2026/06/03', '1組で打った文', '完了', 'データベース']);
 
-  wizard.run('switchMultiClass("2組"); openReflectionWizard("2026/08/19", {});');
+  wizard.run('switchMultiClass("2組"); openReflectionWizard("2026/06/03", {});');
   assert.equal(calls(wizard, 'getReflectionContext').length, 1);
   assert.match(toastText(wizard), /学級を切り替えています。終わってから/);
 
   const late = open({ extraFiles: ['App_Js_04_Reflection.html'], serverMethods: ['getReflectionContext'] });
-  late.run('openReflectionWizard("2026/08/19", {}); switchMultiClass("2組");');
+  late.answer = new Promise(() => {});
+  late.run('openReflectionWizard("2026/06/03", {}); switchMultiClass("2組");');
   last(late, 'getReflectionContext').handlers.ok(day);
-  await settle();
-  assert.equal(late.dialogs.length, 0);
+  assert.equal(late.dialogs.length, 1, '待つあいだの画面だけ');
 });
 
 test('振り返りの保存を待つあいだに学級を切り替えたら、いまの学級の週には写さない', () => {

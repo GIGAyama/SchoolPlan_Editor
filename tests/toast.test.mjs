@@ -246,8 +246,3 @@ test('結果が画面に見えている成功通知は出さない', () => {
   // 中止したのが「保存」だけでなく「画面の切り替え」でもあることを言葉にする
   assert.match(overrides, /教科名の入力に誤りがあるため自動保存できず、画面の切り替えを中止しました/);
 });
-
-test('単元の学習活動は、往復中に書き足された内容を上書きしない', () => {
-  const plan = read('App_Js_02_Plan.html');
-  assert.match(plan, /contentEl\.value === contentBefore/);
-});

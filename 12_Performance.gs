@@ -26,6 +26,9 @@ const P2_REQUIRED_WRITE_KEYS_ = [
   'AFTERSCHOOL', 'HOMEWORK', 'ITEMS'
 ];
 
+// 画面から届く月曜日の日付の形
+const P2_MONDAY_RULE_ = { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ };
+
 function p2WeekDateStrings_(mondayDateStr) {
   const monday = parseDate_(mondayDateStr);
   return Array.from({ length: 7 }, (_, i) => {
@@ -58,12 +61,38 @@ function p2MappedWidth_(cols) {
 }
 
 /**
- * 「日付 → 行番号」の対応を覚えておくためのキー（利用者ごと・シートごと）。
- * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
- * @returns {string}
+ * 「日付 → 行番号」の対応を覚えておく場所（利用者ごと）。
+ * 中身は { id: スプレッドシートのID, runs: { シート名: [先頭の日付, その行番号, 続く行数] } }。
+ *
+ * 以前は6時間で消えるキャッシュに置いていたので、毎朝いちばん最初の起動だけが、日付の列を
+ * 読み直すぶん遅かった。プロパティなら消えず、起動のときに全部まとめて読んであるので、
+ * 見るための通信も要らない。
  */
-function p2CalendarCacheKey_(sheet) {
-  return 'p2Calendar::' + sheet.getParent().getId() + '::' + sheet.getName();
+const UP_KEY_CALENDAR_RUNS = 'up_calendarRuns';
+
+/** 覚えている並びを、シートごとに返します（ほかのスプレッドシートのものなら、無いのと同じ）。 */
+function p2CalendarRuns_(sheet) {
+  try {
+    const saved = JSON.parse(tGetUserProp_(UP_KEY_CALENDAR_RUNS) || 'null');
+    if (saved && saved.id === sheet.getParent().getId() && saved.runs) return saved.runs;
+  } catch (e) { /* 読めなければ、覚えていないのと同じ */ }
+  return {};
+}
+
+/**
+ * このシートの並びを覚えます。run が null なら忘れます。
+ * 前と同じなら書きません（年度の外の週を開くたびに、書き直すことになるため）。
+ */
+function p2StoreCalendarRun_(sheet, run) {
+  const runs = p2CalendarRuns_(sheet);
+  const name = sheet.getName();
+  const next = run ? [run.firstDate, run.firstRow, run.count] : undefined;
+  if (JSON.stringify(runs[name]) === JSON.stringify(next)) return;
+  if (next) runs[name] = next;
+  else delete runs[name];
+  try {
+    tSetProp_(UP_KEY_CALENDAR_RUNS, JSON.stringify({ id: sheet.getParent().getId(), runs: runs }));
+  } catch (e) { /* 覚えられなくても、走査すれば同じ結果になる */ }
 }
 
 /**
@@ -89,14 +118,7 @@ function p2CalendarCacheKey_(sheet) {
  * @param {Array<{dateStr: string, rowNumber: number}>} scanned 走査で分かった対応（行番号昇順）
  */
 function p2RememberCalendar_(sheet, scanned) {
-  const run = p2LongestCalendarRun_(scanned);
-  if (!run) return;
-  try {
-    tCachePut_(
-      p2CalendarCacheKey_(sheet),
-      JSON.stringify({ firstDate: run.firstDate, firstRow: run.firstRow, count: run.count }),
-      P2_CALENDAR_CACHE_SECONDS_);
-  } catch (e) { /* 覚えられなくても、走査すれば同じ結果になる */ }
+  p2StoreCalendarRun_(sheet, p2LongestCalendarRun_(scanned));
 }
 
 /**
@@ -135,33 +157,25 @@ function p2LongestCalendarRun_(scanned) {
 
 /** 覚えている並びから、日付に対応する行番号を出します。分からなければ null。 */
 function p2GuessRowNumbers_(sheet, dateStrs) {
-  let remembered = null;
-  try {
-    const raw = tCacheGet_(p2CalendarCacheKey_(sheet));
-    remembered = raw ? JSON.parse(raw) : null;
-  } catch (e) {
-    return null;
-  }
-  if (!remembered || !remembered.firstDate || !remembered.firstRow) return null;
+  const [firstDate, firstRow, count] = p2CalendarRuns_(sheet)[sheet.getName()] || [];
+  if (!firstDate || !firstRow) return null;
 
-  const firstTime = parseDate_(remembered.firstDate).getTime();
+  const firstTime = parseDate_(firstDate).getTime();
   const guessed = new Map();
   for (const dateStr of dateStrs) {
     const offset = Math.round((parseDate_(dateStr).getTime() - firstTime) / 86400000);
     // **1日でも範囲の外に出たら、この週は覚えている並びで扱わない。**
     // 一部だけ返すと、残りの日は「DBに無い日」として扱われ、入力できたはずの日が
     // 保存されないまま「保存しました」になる。覚えている範囲の端の週で起きる。
-    if (offset < 0 || offset >= remembered.count) return null;
-    guessed.set(dateStr, remembered.firstRow + offset);
+    if (offset < 0 || offset >= count) return null;
+    guessed.set(dateStr, firstRow + offset);
   }
   return guessed.size > 0 ? guessed : null;
 }
 
 /** 覚えている並びを捨てます（カレンダーを作り直したときなど）。 */
 function p2ForgetCalendar_(sheet) {
-  try {
-    tCacheRemove_(p2CalendarCacheKey_(sheet));
-  } catch (e) { /* 消せなくても、次の読み取りで食い違いに気づいて捨て直す */ }
+  p2StoreCalendarRun_(sheet, null);
 }
 
 /**
@@ -209,22 +223,30 @@ function p2ReadRowsByRememberedCalendar_(sheet, cols, dateStrs) {
  * @param {string[]} dateStrs 対象週の日付
  */
 function p2PrefetchWeek_(sheet, dateStrs) {
-  const width = Math.max(1, sheet.getMaxColumns());
-  const specs = [{ row: 1, column: 1, numRows: 1, numColumns: width }];
+  // 行はまるごと読む（列の数は聞かない。理由は 00_config.gs の scanDbHeaderForSheet_）
+  const wholeRows = (row, numRows) => ({ row: row, column: 1, numRows: numRows, numColumns: Infinity });
+  const specs = [wholeRows(1, 1)];
   const guessed = p2GuessRowNumbers_(sheet, dateStrs);
   if (guessed) {
     for (const group of p2GroupConsecutiveNumbers_([...guessed.values()])) {
-      specs.push({ row: group[0], column: 1, numRows: group.length, numColumns: width });
+      specs.push(wholeRows(group[0], group.length));
     }
   }
-  sheet.prefetchRanges(specs);
+  try {
+    sheet.prefetchRanges(specs);
+  } catch (e) {
+    // 覚えている並びの行が、いまのシートにはもう無い（年度の終わりの行を、シートで消したあと）。
+    // 並びを忘れれば、続く読み取りが日付の列から調べ直す
+    if (!guessed || !ocIsMissingRangeError_(e)) throw e;
+    p2ForgetCalendar_(sheet);
+  }
 }
 
 /**
  * 対象週の行を読みます。
  *
  * 覚えている並びが使えれば日付列（370行）を読まずに済みます。読んだ行の日付が
- * 食い違ったら、覚えていたものを捨てて従来どおり日付列を走査し直します。
+ * 食い違ったら、日付列を走査し直して、覚え直します。
  * **食い違ったまま進むことはありません**（別の日の行を読み書きしてしまうため）。
  *
  * @param {GoogleAppsScript.Spreadsheet.Sheet} sheet
@@ -233,10 +255,8 @@ function p2PrefetchWeek_(sheet, dateStrs) {
  * @returns {Object} rowState
  */
 function p2LoadWeekRows_(sheet, cols, dateStrs) {
-  const remembered = p2ReadRowsByRememberedCalendar_(sheet, cols, dateStrs);
-  if (remembered) return remembered;
-  p2ForgetCalendar_(sheet);
-  return p2ReadRowsForDates_(sheet, cols, dateStrs);
+  return p2ReadRowsByRememberedCalendar_(sheet, cols, dateStrs)
+    || p2ReadRowsForDates_(sheet, cols, dateStrs);
 }
 
 /**
@@ -376,69 +396,6 @@ function p2BuildWeekDays_(rowState, dbCols, weekDateStrs, holidayMap) {
   });
 }
 
-// 読み込む列をまとめる際に、間に挟んでよい不要列の数。
-// 校時列は「校時・単元・学習内容」の3列おきに並ぶため、2列までまたげば
-// 1〜6校時を1回の読み込みにまとめられる。
-const P2_READ_SPAN_MAX_GAP_ = 2;
-
-// 「日付 → 行番号」の対応を覚えておく時間（秒）。
-// カレンダーはめったに変わらないが、覚えたまま行が動くと危ないので長すぎないようにする。
-// 食い違いは読み取り時に必ず検出されるため、これは安全弁ではなく効き目の調整値。
-const P2_CALENDAR_CACHE_SECONDS_ = 21600; // 6時間
-
-/**
- * 連続した番号を、間に許容ギャップを挟んでまとめた範囲に分けます。
- * @param {number[]} numbers
- * @param {number} maxGap 間に挟んでよい番号の数
- * @returns {{start: number, length: number}[]}
- */
-function p2MergeNumberSpans_(numbers, maxGap) {
-  const sorted = [...new Set((numbers || []).filter(n => Number.isFinite(n)))].sort((a, b) => a - b);
-  const spans = [];
-  for (const n of sorted) {
-    const last = spans[spans.length - 1];
-    const lastEnd = last ? last.start + last.length - 1 : null;
-    if (last && n - lastEnd <= maxGap + 1) last.length = n - last.start + 1;
-    else spans.push({ start: n, length: 1 });
-  }
-  return spans;
-}
-
-/**
- * 全データ行を、指定した論理列だけ読み込みます。
- *
- * 年間集計のように「全行 × 一部の列」が必要な処理向け。シート全体を読むと
- * 学習内容など長い文字列の列まで転送するため、行が増えるほど待ち時間が延びる。
- *
- * 読み込み範囲は少数の連続範囲にまとめる。列ごとに読むと、転送量は減っても
- * 呼び出し回数ぶんの往復が増えて逆に遅くなるため。
- *
- * 戻り値はシート全体を読んだときと同じ形（0番目がヘッダー行、以降がデータ行、
- * 各行は物理列順）にそろえてあり、読み込まなかった列は空文字になる。
- * 呼び出し側の `row[cols.XXX - 1]` はそのまま使える。
- *
- * @param {string[]} keys 読み込む論理列キー
- * @returns {Array[]}
- */
-function p2ReadColumnsForAllRows_(sheet, cols, keys) {
-  const lastRow = sheet.getLastRow();
-  const width = Math.max(1, sheet.getLastColumn());
-  const dataRowCount = Math.max(0, lastRow - 1);
-  const rows = Array.from({ length: dataRowCount + 1 }, () => new Array(width).fill(''));
-  if (dataRowCount === 0) return rows;
-
-  const columns = (keys || []).map(key => cols[key]).filter(Boolean);
-  for (const span of p2MergeNumberSpans_(columns, P2_READ_SPAN_MAX_GAP_)) {
-    const length = Math.min(span.length, width - span.start + 1);
-    if (length <= 0) continue;
-    const values = sheet.getRange(2, span.start, dataRowCount, length).getValues();
-    values.forEach((line, rowOffset) => line.forEach((value, colOffset) => {
-      rows[rowOffset + 1][span.start - 1 + colOffset] = value;
-    }));
-  }
-  return rows;
-}
-
 // 単元・学習内容だけを書き換える処理（一括自動入力・単元のずらし）が使う列。
 const P2_UNIT_CONTENT_KEYS_ = [
   'UNIT1', 'CONTENT1', 'UNIT2', 'CONTENT2', 'UNIT3', 'CONTENT3',
@@ -491,7 +448,7 @@ function p2AssertWritableSchema_(cols, sheetName) {
  * 起動時の重要データを1回の通信で返します。
  * 初期表示に不要な時数・設定・タスク・振り返りは遅延取得します。
  */
-function getAppBootstrapV2() {
+function getAppBootstrapV2(options) {
   const startedAt = Date.now();
   try {
     const tenant = getTenantStatus();
@@ -500,18 +457,26 @@ function getAppBootstrapV2() {
     }
 
     const mondayStr = getTodaysMondayStr();
-    const weeklyPlan = getWeeklyPlanDataV2(mondayStr);
-    const masterData = getUnitMasterForSuggest();
+    // 週案が早く出るように、起動では、すぐに要るものだけを読む。単元マスタは画面があとから取りに来る。
+    // すぐ隣の週は、同じ1回の通信で読めるので、いっしょに返す（開いてすぐ、めくられることが多い）。
+    const quick = !!(options && options.quick);
+    const plans = quick
+      ? getWeeklyPlansV2([mondayStr, p2ShiftWeek_(mondayStr, 1), p2ShiftWeek_(mondayStr, -1)]) : null;
+    const weeklyPlan = !quick ? getWeeklyPlanDataV2(mondayStr) : plans.success ? plans.weeks[0] : plans;
+    const masterData = quick ? null : getUnitMasterForSuggest();
     const multiClass = getMultiClassSettings();
 
     return {
       success: true,
       linked: true,
       tenant,
+      now: Date.now(), // 端末の時計が合っているかを、画面が調べる（App_Js_14_MultiClass の isClockRight）
       mondayStr,
       weeklyPlan,
+      nearWeeks: plans && plans.success ? plans.weeks.slice(1) : [],
       masterData,
       multiClass,
+      settings: quick ? p2SettingsForStart_() : null,
       elapsedMs: Date.now() - startedAt,
       // 内訳（Sheets API を何回叩き、合計何ミリ秒待ったか）。
       // elapsedMs との差が GAS 側の処理時間になる。
@@ -551,60 +516,155 @@ function getDeferredBootstrapV2() {
   };
 }
 
+/** 起動の答えに添える設定（学年など）。プロパティを読むだけで、通信は増えない。読めなくても起動は止めない。 */
+function p2SettingsForStart_() {
+  try {
+    return getAppSettings();
+  } catch (e) {
+    return null;
+  }
+}
+
+/** 何週か前後の月曜日（"yyyy/MM/dd"）。 */
+function p2ShiftWeek_(mondayDateStr, weeks) {
+  const monday = parseDate_(mondayDateStr);
+  monday.setDate(monday.getDate() + weeks * 7);
+  return formatDate(monday);
+}
+
+/** 列マップ。振り返りの列が無ければ足す（足せなくても、週案は読めるようにする）。 */
+function p2ColumnsForWeek_() {
+  try {
+    return ensureReflectionColumns_();
+  } catch (colErr) {
+    logError('振り返り列の確認', colErr);
+    return getDbColumns();
+  }
+}
+
+/** 読んだ行から、画面へ返す1週ぶんの答えを組み立てます。 */
+function p2WeekAnswer_(sheet, mondayDateStr, rows, dbCols) {
+  const weekDateStrs = p2WeekDateStrings_(mondayDateStr);
+  const mondayRow = rows.rowByDate.get(mondayDateStr);
+  const sundayRow = rows.rowByDate.get(weekDateStrs[6]);
+  const weekRows = weekDateStrs.map(dateStr => rows.rowByDate.get(dateStr)).filter(Boolean);
+  return {
+    success: true,
+    days: p2BuildWeekDays_(rows, dbCols, weekDateStrs, getHolidayMap_()),
+    mondayDateStr,
+    // どの学級の週か。ほかのタブで学級を切り替えたあとに届くと、別の学級の週になっている
+    sheetName: sheet.getName(),
+    weekNum: mondayRow && dbCols.WEEK_NUM ? (mondayRow[dbCols.WEEK_NUM - 1] || '?') : '?',
+    revision: computeWeekRevision_(weekRows, dbCols, weekDateStrs),
+    weekSummary: sundayRow && dbCols.REFLECTION ? readWeekSummaryFromRow_(sundayRow, dbCols) : ''
+  };
+}
+
 /**
  * 対象週7日分だけを読み込む週案取得API。
  */
 function getWeeklyPlanDataV2(mondayDateStr) {
   const startedAt = Date.now();
   try {
-    validateParams_({ mondayDateStr }, {
-      mondayDateStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ }
-    });
+    validateParams_({ mondayDateStr }, { mondayDateStr: P2_MONDAY_RULE_ });
 
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
+    const dbSheet = getDbSheet_(getSs_());
     if (!dbSheet) throw new Error(dbSheetMissingMessage_());
 
     // 見出しと対象週の行を1回でまとめて取る（以降の読み取りは通信なしで済む）
-    p2PrefetchWeek_(dbSheet, p2WeekDateStrings_(mondayDateStr));
-
-    let dbCols;
-    try {
-      dbCols = ensureReflectionColumns_();
-    } catch (colErr) {
-      logError('getWeeklyPlanDataV2: 振り返り列の確認', colErr);
-      dbCols = getDbColumns();
-    }
-
     const weekDateStrs = p2WeekDateStrings_(mondayDateStr);
+    p2PrefetchWeek_(dbSheet, weekDateStrs);
+
+    const dbCols = p2ColumnsForWeek_();
     const rows = p2LoadWeekRows_(dbSheet, dbCols, weekDateStrs);
-    const holidayMap = getHolidayMap_();
-    const days = p2BuildWeekDays_(rows, dbCols, weekDateStrs, holidayMap);
-
-    const mondayRow = rows.rowByDate.get(mondayDateStr);
-    const weekNum = mondayRow && dbCols.WEEK_NUM ? (mondayRow[dbCols.WEEK_NUM - 1] || '?') : '?';
-    const sundayRow = rows.rowByDate.get(weekDateStrs[6]);
-    const weekSummary = sundayRow && dbCols.REFLECTION
-      ? readWeekSummaryFromRow_(sundayRow, dbCols)
-      : '';
-    const revision = computeWeekRevision_([...rows.rowByDate.values()], dbCols, weekDateStrs);
-
-    return {
-      success: true,
-      days,
-      mondayDateStr,
-      weekNum,
-      revision,
-      weekSummary,
+    return Object.assign(p2WeekAnswer_(dbSheet, mondayDateStr, rows, dbCols), {
       performance: Object.assign({
         api: 'v2',
         rowsRead: rows.rowNumbers.length,
         elapsedMs: Date.now() - startedAt
       }, sheetsFetchStats_())
-    };
+    });
   } catch (e) {
     logError('getWeeklyPlanDataV2', e);
     return { success: false, error: e.message, performance: { api: 'v2', elapsedMs: Date.now() - startedAt } };
+  }
+}
+
+// 1回にまとめて読む週の数の上限。画面が頼むのは、出ている週と前後4週の9週まで。
+const P2_WEEKS_PER_CALL_ = 12;
+
+/**
+ * [Web API] いくつかの週を、**1回の通信で**まとめて読みます。
+ *
+ * 画面が、出ている週の前後を先に用意しておくために呼びます。1週ずつの中身は
+ * getWeeklyPlanDataV2 の答えと同じです。
+ *
+ * 先頭の週は、先生がいま待っている週なので、かならず返します。ほかの週は、年間カレンダーの
+ * 外にかかるものだけ、返さずに `skipped` に入れます。行があるかどうかは、日付の列を
+ * 読み直さないと分からず、先に用意しておくだけのために、そこまで通信を増やしたくないためです
+ * （その週を開いたときに、画面があらためて頼みます）。
+ *
+ * @param {string[]} mondayDateStrs 月曜日の日付（"yyyy/MM/dd"）。先頭がいちばん要る週
+ * @returns {{success: boolean, sheetName: string, weeks: Object[], skipped: string[]}}
+ */
+function getWeeklyPlansV2(mondayDateStrs) {
+  const startedAt = Date.now();
+  try {
+    validateParams_({ mondayDateStrs }, { mondayDateStrs: { required: true, isArray: true } });
+    const mondays = [...new Set(mondayDateStrs)].slice(0, P2_WEEKS_PER_CALL_);
+    if (mondays.length === 0) throw new Error('読み込む週が指定されていません。');
+    mondays.forEach(mondayDateStr => validateParams_({ mondayDateStr }, { mondayDateStr: P2_MONDAY_RULE_ }));
+
+    const dbSheet = getDbSheet_(getSs_());
+    if (!dbSheet) throw new Error(dbSheetMissingMessage_());
+
+    const datesOf = list => [].concat(...list.map(p2WeekDateStrings_));
+    const isKnown = monday => !!p2GuessRowNumbers_(dbSheet, p2WeekDateStrings_(monday));
+    // 先頭の週の行が分からなければ、どのみち日付の列を読む。そのときは全部の週がいちどに分かる
+    const wanted = isKnown(mondays[0]) ? mondays.filter(isKnown) : mondays;
+
+    p2PrefetchWeek_(dbSheet, datesOf(wanted));
+    const dbCols = p2ColumnsForWeek_();
+    const rows = p2LoadWeekRows_(dbSheet, dbCols, datesOf(wanted));
+    return {
+      success: true,
+      sheetName: dbSheet.getName(),
+      weeks: wanted.map(monday => p2WeekAnswer_(dbSheet, monday, rows, dbCols)),
+      skipped: mondays.filter(monday => wanted.indexOf(monday) === -1),
+      performance: Object.assign({
+        api: 'weeks',
+        rowsRead: rows.rowNumbers.length,
+        elapsedMs: Date.now() - startedAt
+      }, sheetsFetchStats_())
+    };
+  } catch (e) {
+    logError('getWeeklyPlansV2', e);
+    return { success: false, error: e.message, performance: { api: 'weeks', elapsedMs: Date.now() - startedAt } };
+  }
+}
+
+/** 週番号（第N週）の行をさがし、その週の月曜日を返します。無ければ空文字。 */
+function p2MondayOfWeekNumber_(weekNum) {
+  const { cols, data } = readWholePlan_();
+  const row = data.slice(1).find(cells => cells[cols.WEEK_NUM - 1] == weekNum && cells[cols.DATE - 1] instanceof Date);
+  return row ? formatDate(getMondayOfWeek(row[cols.DATE - 1])) : '';
+}
+
+/**
+ * [Web API] 週番号（第N週）の週を、すぐ前後の週といっしょに返します。
+ *
+ * 番号をさがすのにシートをまるごと読むので、週の中身はそこから切り出せます（通信は1回のまま）。
+ * @param {number|string} weekNum 週番号
+ * @returns {Object} getWeeklyPlansV2 と同じ形（先頭がその週）。見つからなければ weeks が空
+ */
+function getWeekByNumberV2(weekNum) {
+  try {
+    const monday = p2MondayOfWeekNumber_(weekNum);
+    if (!monday) return { success: true, weeks: [], skipped: [] };
+    return getWeeklyPlansV2([monday, p2ShiftWeek_(monday, 1), p2ShiftWeek_(monday, -1)]);
+  } catch (e) {
+    logError('getWeekByNumberV2', e);
+    return { success: false, error: e.message };
   }
 }
 
@@ -964,7 +1024,8 @@ function getDbSchemaDiagnosticsFromWeb() {
     const ss = getSs_();
     const sheet = getDbSheet_(ss);
     if (!sheet) throw new Error('データベースシートが見つかりません');
-    const headers = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getDisplayValues()[0];
+    // 見出しの行だけを読む（getLastColumn() は、1年分のシートを全部読んでしまう）
+    const headers = sheet.getWholeRow_(1, { formatted: true });
     const columns = buildDbColumnMapFromHeaders_(headers, sheet.getName());
     const normalizedToColumns = {};
     headers.forEach((header, index) => {

@@ -23,6 +23,48 @@ function getActiveClassSheetName_() {
 }
 
 /**
+ * いま週案を読み書きしている学級のシート名を返します。
+ *
+ * 選んである学級のシートが見つからないとき（別のデータベースに付けかえた・シートの名前を直接変えた）は、
+ * 「データベース」のシートを読み書きする（resolveDbSheet_）。画面にもそう伝えないと、学級の名前と中身が
+ * 食いちがい、週を移ることも保存もできなくなる。見つからないことは、別に知らせる（ocMissingClassNote_）。
+ * @returns {string}
+ */
+function usedClassSheetName_() {
+  const chosen = isMultiClassEnabled_() ? getActiveClassSheetName_() : SHEET_NAME_DATABASE;
+  if (chosen === SHEET_NAME_DATABASE) return chosen;
+  try {
+    return getSs_().getSheetByName(chosen) ? chosen : SHEET_NAME_DATABASE;
+  } catch (e) {
+    return chosen; // スプレッドシートを開けないので、確かめられない
+  }
+}
+
+/**
+ * 選んである学級のシートが見つからず、代わりに「データベース」の学級を出しているとき、その学級の登録を返します。
+ * ふだんは null。
+ *
+ * ユーザープロパティにある担当学年と標準時数は、選んである学級のもの。代わりに出しているあいだにそれを読み書きすると、
+ * 出ている学級とちがう時数が画面に並び、保存すると、選んである学級のものが消えてしまう。
+ * @returns {?Object}
+ */
+function standInClass_() {
+  if (!isMultiClassEnabled_()) return null;
+  const used = usedClassSheetName_();
+  if (used === getActiveClassSheetName_()) return null;
+  return getClassList_().find(c => c.sheetName === used) || null;
+}
+
+/**
+ * 画面に出している学級の担当学年を返します。
+ * @returns {string} 決めていなければ空
+ */
+function usedClassGrade_() {
+  const standIn = standInClass_();
+  return String((standIn ? standIn.grade : tGetProp_(SCRIPT_PROP_GRADE)) || '');
+}
+
+/**
  * 画面に出ている学級が、いま開いている学級とちがうときは、書きこむ前に止めます。
  * 別の窓で学級を切り替えると、前の学級を出したままの画面から、別の学級のシートへ書いてしまうためです。
  * シートを選ぶのと同じ実行の中で呼ぶこと。
@@ -70,18 +112,29 @@ function applyClassSettings_(entry) {
 }
 
 /**
- * アクティブ学級のエントリを部分更新します（saveGrade / saveStandardHours からのフック用）。
- * @param {Object} patch 更新するフィールド（grade / standardHours）
+ * いま開いている学級の、担当学年・標準時数を書きかえます（saveGrade / saveStandardHours）。
+ * @param {Object} patch 書きかえるもの（standardHours と、学年も変えるなら grade）
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  */
-function updateActiveClassEntry_(patch) {
+function changeClassSettings_(patch, shownSheetName) {
+  const lock = tDataLock_();
+  lock.waitLock(30000); // 全消去や年間の一括転記は、終わるまで鍵を持ちつづける
   try {
-    const list = getClassList_();
-    const entry = list.find(c => c.sheetName === getActiveClassSheetName_());
-    if (!entry) return;
-    Object.assign(entry, patch);
-    saveClassList_(list);
-  } catch (e) {
-    logError('updateActiveClassEntry_', e);
+    tRereadUserProps_(); // 待つあいだに、ほかの画面で学級が切り替わったかもしれない
+    requireShownClass_(shownSheetName);
+    // 学級の一覧にも写しておく。別の学級へ移って戻ったときに、ここから元に戻す
+    const list = isMultiClassEnabled_() ? getClassList_() : [];
+    const used = usedClassSheetName_();
+    const entry = list.find(c => c.sheetName === used);
+    if (entry) {
+      Object.assign(entry, patch);
+      saveClassList_(list);
+    }
+    if (standInClass_()) return; // 選んである学級のものは、シートの名前が戻ったときのために残す
+    if (patch.grade) tSetProp_(SCRIPT_PROP_GRADE, patch.grade);
+    tSetProp_(SP_KEY_STANDARD_HOURS, JSON.stringify(patch.standardHours));
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -101,7 +154,7 @@ function getMultiClassSettings() {
     return {
       success: true,
       enabled: enabled,
-      activeSheet: enabled ? getActiveClassSheetName_() : SHEET_NAME_DATABASE,
+      activeSheet: usedClassSheetName_(),
       classes: classes
     };
   } catch (e) {
@@ -121,6 +174,7 @@ function setMultiClassEnabledFromWeb(enabled) {
   const lock = tDataLock_();
   try {
     lock.waitLock(10000);
+    tRereadUserProps_();
 
     if (enabled) {
       let list = getClassList_();
@@ -177,6 +231,7 @@ function addClassFromWeb(name, grade) {
   const lock = tDataLock_();
   try {
     lock.waitLock(10000);
+    tRereadUserProps_();
     if (!isMultiClassEnabled_()) throw new Error('複数学級モードが有効になっていません。');
 
     validateParams_({ name }, {
@@ -232,6 +287,7 @@ function deleteClassFromWeb(sheetName) {
   const lock = tDataLock_();
   try {
     lock.waitLock(10000);
+    tRereadUserProps_();
     if (!isMultiClassEnabled_()) throw new Error('複数学級モードが有効になっていません。');
     if (sheetName === SHEET_NAME_DATABASE) throw new Error('既定の学級（データベースシート）は削除できません。');
 
@@ -271,12 +327,22 @@ function deleteClassFromWeb(sheetName) {
  * [Web API] アクティブ学級を切り替えます。
  * 現在の担当学年・標準時数を切替前の学級に保存し、切替先の学級の設定を適用します。
  * @param {string} sheetName 切り替え先の学級のシート名
- * @returns {Object} getMultiClassSettings() と同形式
+ * @param {string[]} [mondayDateStrs] いっしょに読んでほしい週（先頭が、画面に出す週）
+ * @returns {Object} getMultiClassSettings() と同形式。週を頼まれたら、その答え
+ *   （getWeeklyPlansV2 と同じ）を plans に入れる
  */
-function switchActiveClassFromWeb(sheetName) {
+function switchActiveClassFromWeb(sheetName, mondayDateStrs) {
+  const switched = switchActiveClass_(sheetName);
+  if (!switched.success || !Array.isArray(mondayDateStrs) || mondayDateStrs.length === 0) return switched;
+  // 切り替えた学級の週案まで返せば、画面はもう1往復待たなくてよい
+  return Object.assign(switched, { plans: getWeeklyPlansV2(mondayDateStrs) });
+}
+
+function switchActiveClass_(sheetName) {
   const lock = tDataLock_();
   try {
     lock.waitLock(10000);
+    tRereadUserProps_();
     if (!isMultiClassEnabled_()) throw new Error('複数学級モードが有効になっていません。');
 
     const list = getClassList_();
@@ -294,7 +360,6 @@ function switchActiveClassFromWeb(sheetName) {
     applyClassSettings_(target);
     saveClassList_(list);
 
-    logInfo(`アクティブ学級を「${target.name}」に切り替えました。`);
     return getMultiClassSettings();
   } catch (e) {
     logError('switchActiveClassFromWeb', e);
@@ -314,6 +379,7 @@ function renameClassFromWeb(sheetName, newName) {
   const lock = tDataLock_();
   try {
     lock.waitLock(10000);
+    tRereadUserProps_();
     if (!isMultiClassEnabled_()) throw new Error('複数学級モードが有効になっていません。');
 
     validateParams_({ newName }, {

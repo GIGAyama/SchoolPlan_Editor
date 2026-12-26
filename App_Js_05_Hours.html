@@ -9,56 +9,67 @@
     // ヘッダーの「更新」ボタン。週案を保存した後などに、タブを離れずに
     // 年間時数・シミュレーション・週の時数集計を最新化する。
     function refreshHoursView() {
+        if (document.getElementById('hoursRefreshBtn').classList.contains('is-busy')) return;
+        p2ForgetCounts_(); // ほかの端末での変更も数えられるように、かならず読み直す
         loadAnnualHoursView();
-        if (STATE.mondayStr && typeof loadHoursSummary === 'function') loadHoursSummary();
+        if (STATE.mondayStr) loadHoursSummary();
     }
 
+    /** 年間の時数と、年度末の見込みを出します。前に読んだものがあれば先に出しておき、数え直したものと入れかえます。 */
     function loadAnnualHoursView() {
-        document.getElementById('yearLabel').textContent = STATE.hoursYear + '年度';
-        var content = document.getElementById('hoursContent');
-        content.innerHTML = '<div class="loading-state"><div class="spinner-lg"></div><p>時数データを集計しています...</p></div>';
-        google.script.run
-            .withSuccessHandler(function (data) {
-                if (!data.success) { content.innerHTML = '<div class="hours-empty">取得失敗: ' + escHtml(data.error) + '</div>'; return; }
-                renderAnnualHoursTable(data.hoursData);
-            })
-            .withFailureHandler(function (e) {
-                // 失敗時にローディング表示が残らないよう、内容領域にエラーを表示する
-                content.innerHTML = '<div class="hours-empty">通信エラー: ' + escHtml(e && e.message ? e.message : '取得に失敗しました') + '</div>';
-            })
-            .getAnnualHoursData(STATE.hoursYear);
-        loadHoursSimulation();
+        var year = STATE.hoursYear;
+        document.getElementById('yearLabel').textContent = year + '年度';
+        var last = hoursViewStore_.last(String(year));
+        if (last) {
+            renderHoursView_(last);
+        } else {
+            var waiting = '<div class="loading-state"><div class="spinner-lg"></div><p>';
+            document.getElementById('hoursContent').innerHTML = waiting + '時数データを集計しています...</p></div>';
+            document.getElementById('hoursSimContent').innerHTML = waiting + 'シミュレーションを計算しています...</p></div>';
+        }
+        var isReading = hoursViewStore_.check(String(year), P2_SHOWN_FRESH_MS, function (view) {
+            if (STATE.hoursYear !== year) return; // 待つあいだに、ほかの年度へ移った
+            markHoursReading_(false);
+            if (view) {
+                if (JSON.stringify(view) !== JSON.stringify(last)) renderHoursView_(view);
+            } else if (last) {
+                showToast('error', '時数を読み直せませんでした。出ているのは、前に読んだ時数です。');
+            } else {
+                document.getElementById('hoursContent').innerHTML = '<div class="hours-empty">時数を読み込めませんでした。「更新」を押すと、もう一度読み込みます。</div>';
+                document.getElementById('hoursSimContent').innerHTML = hoursSimNote_('時数を読み込めませんでした。');
+            }
+        });
+        markHoursReading_(isReading);
+    }
+
+    /** 数え直しているあいだは、「更新」ボタンで分かるようにします（前に読んだ時数が出ているため）。 */
+    function markHoursReading_(isReading) {
+        var button = document.getElementById('hoursRefreshBtn');
+        button.classList.toggle('is-busy', isReading);
+        button.querySelector('.btn-label').textContent = isReading ? '更新中…' : '更新';
+    }
+
+    function renderHoursView_(view) {
+        renderAnnualHoursTable(view.hoursData);
+        renderHoursSimulation(view.simulation);
     }
 
     // ===== 時数シミュレーション（年度末着地予測） =====
 
-    /** 年度末の時数過不足シミュレーションを取得して描画します。 */
-    function loadHoursSimulation() {
-        var content = document.getElementById('hoursSimContent');
-        if (!content) return;
-        content.innerHTML = '<div class="loading-state"><div class="spinner-lg"></div><p>シミュレーションを計算しています...</p></div>';
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (!res.success) {
-                    content.innerHTML = '<p style="font-size:0.82rem;color:var(--text-sub);text-align:center;padding:16px;">'
-                        + escHtml(res.error || 'シミュレーションの計算に失敗しました') + '</p>';
-                    return;
-                }
-                renderHoursSimulation(res);
-            })
-            .withFailureHandler(function (e) {
-                content.innerHTML = '<p style="font-size:0.82rem;color:var(--text-sub);text-align:center;padding:16px;">通信エラー: '
-                    + escHtml(e && e.message ? e.message : '取得に失敗しました') + '</p>';
-            })
-            .getHoursSimulation(STATE.hoursYear);
+    function hoursSimNote_(text) {
+        return '<p style="font-size:0.82rem;color:var(--text-sub);text-align:center;padding:16px;">' + escHtml(text) + '</p>';
     }
 
     /** シミュレーション結果（警告サマリー＋教科別テーブル）を描画します。 */
     function renderHoursSimulation(res) {
         var content = document.getElementById('hoursSimContent');
+        if (!res.success) {
+            content.innerHTML = hoursSimNote_(res.error || 'シミュレーションの計算に失敗しました');
+            return;
+        }
         var rows = res.rows || [];
         if (rows.length === 0) {
-            content.innerHTML = '<p style="font-size:0.82rem;color:var(--text-sub);text-align:center;padding:16px;">標準時数が設定されていません。</p>';
+            content.innerHTML = hoursSimNote_('標準時数が設定されていません。');
             return;
         }
 
@@ -286,17 +297,19 @@
         // 使用中のデータベース（マルチテナント）の現在状態を表示
         if (typeof loadTenantInfo === 'function') loadTenantInfo();
         google.script.run
-            .withSuccessHandler(function (settings) {
-                if (settings) {
-                    var el = document.getElementById('settingCourseNameDisp');
-                    if (el) el.textContent = settings.courseName || '未設定';
-                    STATE.grade = parseInt(settings.grade, 10) || 3;
-                    // 学級通信がもう描かれていたら、学年に合った表記（1年はひらがな）で描き直す
-                    if (typeof NW !== 'undefined' && NW.onGradeKnown_) NW.onGradeKnown_(settings.grade);
-                }
-            })
+            .withSuccessHandler(applyAppSettings_)
             .withFailureHandler(_onCommError)
             .getAppSettings();
+    }
+
+    /** サーバーの設定のうち、どの画面でも要るもの（コース名・学年）をそろえます。 */
+    function applyAppSettings_(settings) {
+        if (!settings) return;
+        var el = document.getElementById('settingCourseNameDisp');
+        if (el) el.textContent = settings.courseName || '未設定';
+        STATE.grade = parseInt(settings.grade, 10) || 3;
+        // 学級通信がもう描かれていたら、学年に合った表記（1年はひらがな）で描き直す
+        if (typeof NW !== 'undefined' && NW.onGradeKnown_) NW.onGradeKnown_(settings.grade);
     }
 
 </script>

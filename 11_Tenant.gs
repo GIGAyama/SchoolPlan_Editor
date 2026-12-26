@@ -63,6 +63,17 @@ function tScriptProps_() {
   return T_SCRIPT_PROPS_;
 }
 
+/**
+ * 利用者の設定を読み直します。読めなければ例外を投げます。
+ *
+ * 学級の一覧のように「読んで、直して、書く」設定では、鍵を取ったあとに呼ぶこと。覚えているのは
+ * この実行がはじめに読んだ内容なので、そのあとほかの画面が足した分を、古い内容で消してしまう。
+ * 読めないまま進むと、何も入っていない設定だと思って、学級の一覧を空で上書きしてしまう。
+ */
+function tRereadUserProps_() {
+  T_USER_PROPS_ = PropertiesService.getUserProperties().getProperties();
+}
+
 /** 覚えている内容を捨てます（テスト・障害時の保険）。 */
 function tResetPropsCache_() {
   T_USER_PROPS_ = null;
@@ -371,7 +382,14 @@ function tReentrantLock_(kind) {
   return {
     waitLock: function (timeoutMs) {
       if (held) return;
-      if (T_LOCK_DEPTH_[kind] === 0) real().waitLock(timeoutMs);
+      if (T_LOCK_DEPTH_[kind] === 0) {
+        try {
+          real().waitLock(timeoutMs);
+        } catch (e) {
+          // GAS の文は英語（Lock timeout: another process was holding…）で、先生には何が起きたのか分からない
+          throw new Error('前の操作がまだ終わっていません。少し待ってから、もう一度お試しください。');
+        }
+      }
       T_LOCK_DEPTH_[kind]++;
       held = true;
     },

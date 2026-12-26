@@ -62,7 +62,7 @@ test('weekly V2 transport reads targeted rows instead of the full database range
 test('client bootstrap uses one critical request and V2 week APIs', async () => {
   const source = await readFile(new URL('../App_Js_14_MultiClass.html', import.meta.url), 'utf8');
 
-  assert.match(source, /\.getAppBootstrapV2\(\)/);
+  assert.match(source, /\.getAppBootstrapV2\(\{ quick: true \}\)/);
   assert.match(source, /\.getDeferredBootstrapV2\(\)/);
   assert.match(source, /\.getWeeklyPlanDataV2\(mondayStr\)/);
   assert.match(source, /\.saveWeeklyPlanDataV2\(/);
@@ -81,13 +81,13 @@ test('サーバを呼ぶ週案の経路は、すべて所要時間を記録す�
     .filter(name => /^App_Js_.*\.html$/.test(name));
   assert.ok(files.length > 0, 'フロントエンドのファイルが見つからない');
 
-  const WEEK_APIS = /\.(saveWeeklyPlanDataProtected|saveWeeklyPlanDataV2|getWeeklyPlanDataV2|getAppBootstrapV2)\(/;
+  const WEEK_APIS = /\.(saveWeeklyPlanDataProtected|saveWeeklyPlanDataV2|getWeeklyPlanDataV2|getWeeklyPlansV2|getAppBootstrapV2)\(/;
   const missing = [];
 
   for (const file of files) {
     const source = await readFile(new URL(`../${file}`, import.meta.url), 'utf8');
-    // google.script.run で分ける。分けたひと切れが「1回の呼び出しの連鎖」にあたる。
-    source.split('google.script.run').slice(1).forEach((chain, index) => {
+    // 頼みはじめる所で分ける。分けたひと切れが「1回の呼び出しの連鎖」にあたる。
+    source.split(/google\.script\.run|p2RunWithin_\(/).slice(1).forEach((chain, index) => {
       if (!WEEK_APIS.test(chain)) return;
       if (chain.indexOf('p2LogTiming(') >= 0) return;
       missing.push(`${file} の ${index + 1} 本目`);
@@ -105,6 +105,6 @@ test('計測は往復回数と待ち時間まで返す', async () => {
   assert.match(facade, /SHEETS_FETCH_COUNT_\+\+/);
 
   const performance = await readFile(new URL('../12_Performance.gs', import.meta.url), 'utf8');
-  // 読み込み・保存・起動のいずれもが内訳を返すこと
-  assert.equal((performance.match(/sheetsFetchStats_\(\)/g) || []).length, 3);
+  // 読み込み（1週・何週か）・保存・起動のいずれもが内訳を返すこと
+  assert.equal((performance.match(/sheetsFetchStats_\(\)/g) || []).length, 4);
 });

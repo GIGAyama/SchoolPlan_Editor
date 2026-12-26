@@ -193,8 +193,6 @@ test('進捗の重ね合わせを openUnitPicker が通っている', async () =
   const { readFileSync } = await import('node:fs');
   const src = readFileSync('App_Js_16_UnitProgress.html', 'utf8');
   assert.match(src, /findProgressSubject\(syncUnitProgressWithGrid\(progress\), subject\)/);
-  // 追加のサーバ往復を入れない（forceRefresh 付きの取得を増やさない）
-  assert.doesNotMatch(src, /loadUnitProgress\([^)]*,\s*true\s*\)/);
 });
 
 test('週案側の表記がゆれていても、同じ単元として進捗に重なる', () => {

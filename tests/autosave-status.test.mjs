@@ -149,11 +149,11 @@ function bootClient(options) {
   sandbox.globalThis = sandbox;
 
   const context = vm.createContext(sandbox);
-  const files = ['App_Js_09_Utils.html', 'App_Js_01_Core.html', 'App_Js_02_Plan.html', 'App_Js_14_MultiClass.html'];
+  const files = ['App_Js_09_Utils.html', 'App_Js_01_Core.html', 'App_Js_02_Plan.html', 'App_Js_14_MultiClass.html', 'App_Js_20_Background.html'];
   if (useProtected) files.push('App_Js_15_DataProtection_Overrides.html');
   for (const file of files) vm.runInContext(scriptBody(file), context, { filename: file });
   if (useProtected) {
-    vm.runInContext('p3InjectProtectionCard = function () {}; p3LoadProtectionStatus = function () {};', context);
+    vm.runInContext('p3InjectProtectionCard = p3LoadProtectionStatus = p3RunDailyMaintenance_ = function () {};', context);
     vm.runInContext('p3InstallProtectedOverrides();', context);
   }
 
@@ -164,6 +164,7 @@ function bootClient(options) {
     collectCurrentEditData = function () { return STATE.weekData ? STATE.weekData.days : null; };
     updateWeekHeader = function () {};
     renderWeeklyTaskPanel = function () {};
+    p2PrepareUnitProgress_ = function () {};
   `, context);
   sandbox.__toasts = toasts;
 

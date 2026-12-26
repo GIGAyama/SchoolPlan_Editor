@@ -16,6 +16,8 @@
         // 印刷項目のチェック状態をすべて復元し、毎週の再設定を不要にする
         var storedOpts = {};
         try { storedOpts = JSON.parse(localStorage.getItem('weeklyPrintOpts') || '{}') || {}; } catch (e) { }
+        // 時数の表は、累計を数えるのに時間がかかる。どれを刷るか選んでもらっているあいだに頼んでおく
+        p2WithHours_(displayedWeekMondayStr(), function () { });
         var po_ = function (key, def) { return storedOpts[key] === undefined ? def : !!storedOpts[key]; };
         var storedFontSize = parseInt(storedOpts.fontSize, 10) || 10;
         var weekendNote = '土曜: ' + (STATE.showSat ? '含める' : '含めない') + ' ／ 日曜: ' + (STATE.showSun ? '含める' : '含めない');
@@ -113,8 +115,49 @@
             };
             // 次回のためにチェック状態を保存する(復元は po_ 経由)
             try { localStorage.setItem('weeklyPrintOpts', JSON.stringify(opts)); } catch (e) { }
-            printWeeklyPlanExec(opts);
+            printWhenReady_(opts);
         });
+    }
+
+    /** 印刷する前に、刷るものがそろうのを待つ、いちばん長い時間。 */
+    var PRINT_WAIT_MS = 8 * 1000;
+
+    /**
+     * 刷るものがそろってから印刷します。開いたばかりの週は、いまの中身かを確かめている途中のことがある。
+     * 時数の表は、その週の時数が届くまで待つ（待たずに刷ると、前に出していた週の時数が載る）。
+     */
+    function printWhenReady_(opts) {
+        var mondayStr = displayedWeekMondayStr();
+        var print = function (hours) {
+            setPrintButtonBusy_(false);
+            if (!STATE.weekData || STATE.weekLoading || displayedWeekMondayStr() !== mondayStr) {
+                showToast('info', '別の週に移ったため、印刷をやめました。もう一度「印刷」を押してください。');
+                return;
+            }
+            STATE.hoursSummaryData = hours;
+            printWeeklyPlanExec(opts);
+        };
+        setPrintButtonBusy_(true);
+        p2AfterWeekCheck_(p2Within_(PRINT_WAIT_MS, function () {
+            if (!opts.stats) { print(null); return; }
+            p2WithHours_(mondayStr, p2Within_(PRINT_WAIT_MS, function (hours) {
+                var last = hours || hoursStore_.last(mondayStr);
+                if (!hours) {
+                    showToast('warning', last ? '時数を読み直せなかったので、前に読んだ時数で印刷します。'
+                        : '時数を読み込めなかったので、時数の表は空のまま印刷します。');
+                }
+                print(last);
+            }));
+        }));
+    }
+
+    function setPrintButtonBusy_(busy) {
+        var btn = document.getElementById('printBtn');
+        if (!btn) return;
+        btn.disabled = busy;
+        btn.innerHTML = busy
+            ? '<span class="material-symbols-outlined fs-6">hourglass_empty</span> 準備中...'
+            : '<span class="material-symbols-outlined fs-6">print</span> 印刷';
     }
 
     // Chrome の印刷ダイアログが収まる画面の高さの目安。実測ではないので厳密な境界ではなく、
@@ -585,11 +628,7 @@
     }
 
     function printWeeklyPlanExec(opts) {
-        var btn = document.getElementById('printBtn');
-        if (btn) {
-            btn.disabled = true;
-            btn.innerHTML = '<span class="material-symbols-outlined fs-6">hourglass_empty</span> 準備中...';
-        }
+        setPrintButtonBusy_(true);
 
         // display:none だと要素がレイアウトを持たず高さ測定(scrollHeight)が0になり自動縮小が効かない。
         // レイアウトを保ったまま画面から隠す必要がある。横幅は印刷可能領域(A4縦, 左右10mm余白)に合わせる。
@@ -915,7 +954,7 @@
         html += '<div class="todo-box">';
         html += '<div class="todo-title">Todoリスト</div>';
         html += '<div class="todo-list-wrap">';
-        var tasks = STATE.tasks || [];
+        var tasks = STATE.allTaskData;
         // 当該週の次の週末日（日曜日）を算出 → 印刷対象の期日上限
         var currentSunStr = days[6].date; // "yyyy/MM/dd"
         var sunParts = currentSunStr.split('/');
@@ -1082,10 +1121,7 @@
             if (printed) return;
             printed = true;
             try { fitPagesToPrintArea(); } catch (e) { /* 測定失敗時はそのまま印刷 */ }
-            if (btn) {
-                btn.disabled = false;
-                btn.innerHTML = '<span class="material-symbols-outlined fs-6">print</span> 印刷';
-            }
+            setPrintButtonBusy_(false);
             // ファイル名の出どころはブラウザによって違う。刷る文書（iframe）の <title> を
             // 見るものと、いちばん外側のページの題を見るもの（Chrome はこちら）がある。
             // 外側の題は画面のタブに出ているものなので、刷るあいだだけ差し替えて必ず戻す。

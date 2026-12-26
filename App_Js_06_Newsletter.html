@@ -547,11 +547,10 @@
     NW.quickStart = function (preset) {
         NW.blocks = [];
         NW.nextId = 1;
+        NW.scheduleData = null; // 前に読んだ予定は、ほかの週や学級のもの・直す前のものかもしれない
         switch (preset) {
             case 'letter':
-                NW.buildLetterLayout_(NW.scheduleData);
-                // 週案がまだ読めていなければ読みにいく（表と発行日がその週で埋まる）
-                if (!NW.scheduleData) NW.loadScheduleData();
+                NW.buildLetterLayout_(null);
                 break;
             case 'basic':
                 NW.addBlock('heading', null, { content: '学級通信', fontSize: 20, align: 'center' });
@@ -586,6 +585,8 @@
         NW._historyIdx = -1;
         NW.pushHistory();
         showToast('success', 'レイアウトを作成しました');
+        // 予定の表と発行日を、いまの週案で埋める
+        if (NW.blocks.some(function (b) { return b.type === 'schedule'; })) NW.loadScheduleData();
     };
 
     /**
@@ -3350,8 +3351,9 @@
                 .withSuccessHandler(function (res) {
                     if (!res.success) { showToast('error', 'AI生成失敗: ' + res.error); return; }
                     if (NW.blocks.length === 0) {
-                        NW.buildLetterLayout_(NW.scheduleData);
-                        if (!NW.scheduleData) NW.loadScheduleData();
+                        NW.scheduleData = null; // quickStart と同じ
+                        NW.buildLetterLayout_(null);
+                        NW.loadScheduleData();
                     }
                     NW.insertArticles_(res.articles || [], true);
                     showToast('success', 'お知らせを ' + (res.articles || []).length + ' 本書きました。読み直して整えてください');
@@ -3923,51 +3925,64 @@
     NW.loadScheduleData = function () {
         var mondayStr = NW.mondayStr || STATE.mondayStr;
         if (!mondayStr) { showToast('error', '週を選択してください'); return; }
-        showToast('info', '週案データを読み込み中...');
+        // 手元にある週なら、先に入れておく。そのうえでいまの週案を読み、変わっていたときだけ入れ直す
+        var kept = STATE.gradeKnown ? p2GetCachedWeek(mondayStr) : null;
+        if (kept) NW.takeWeek_(kept, '週案データを読み込みました');
+        else showToast('info', '週案データを読み込み中...');
         google.script.run
             .withSuccessHandler(function (data) {
+                if ((NW.mondayStr || STATE.mondayStr) !== mondayStr) return; // 待つあいだに、ほかの週へ移った
                 if (!data.success) { showToast('error', 'データ取得失敗: ' + data.error); return; }
+                if (p2IsOtherClass_(data.sheetName)) { p2FollowClass_(function () { }); return; }
                 // 予定と一緒に届く学年で、表記（1年はひらがな）を決め直す。表を組む前に入れる
                 if (data.grade) {
                     var gNum = parseInt(data.grade, 10);
                     if (gNum >= 1 && gNum <= 6) { STATE.grade = gNum; STATE.gradeKnown = true; }
                 }
-                // 表に出す欄だけを持つ。先生の振り返りを、下書き（この端末）や保存した通信に残さない
-                data = NW.cleanWeek_(data) || { days: [] };
-                NW.scheduleData = data;
-                showToast('success', '週案データを読み込みました');
-                var hasSchedule = NW.blocks.some(function (b) { return b.type === 'schedule'; });
-                if (hasSchedule) {
-                    // 週が変わると表の中身も変わるので、その週だけの書き替え（セルの上書き）は捨てる。
-                    // 発行日（自動のもの）は描き直すときに新しい週から決まる
-                    var weekChanged = false;
-                    NW.blocks.forEach(function (b) {
-                        if (b.type !== 'schedule') return;
-                        var sameWeek = b.weekData && b.weekData.days && data.days
-                            && b.weekData.days[0] && data.days[0] && b.weekData.days[0].date === data.days[0].date;
-                        if (!sameWeek) { b.cellOverrides = {}; weekChanged = true; }
-                        b.weekData = data;
-                    });
-                    // 前の週に手で直した発行日は、新しい週には持ちこまない
-                    if (weekChanged) {
-                        NW.blocks.forEach(function (b) {
-                            if (b.type !== 'masthead') return;
-                            b.dateAuto = true;
-                            b.dateText = '';
-                            var dEl = document.querySelector('[data-block-id="' + b.id + '"] .nw-masthead-date');
-                            if (dEl) { dEl.textContent = NW.mastheadDate_(b); dEl.setAttribute('data-auto', dEl.textContent); }
-                        });
-                    }
-                    NW.render();
-                } else if (NW.blocks.length === 0) {
-                    // 何も無いところへ読み込んだら「いつもの学級通信」の形で組む
-                    NW.buildLetterLayout_(data);
-                } else {
-                    NW.render();
+                if (!kept) NW.takeWeek_(data, '週案データを読み込みました');
+                else if (JSON.stringify(NW.cleanWeek_(data)) !== JSON.stringify(NW.cleanWeek_(kept))) {
+                    NW.takeWeek_(data, '週案が変わっていたので、いまの内容に入れ直しました');
                 }
             })
             .withFailureHandler(_onCommError)
             .getNewsletterData(mondayStr);
+    };
+
+    /** 週案の1週ぶんを、表に入れます。 */
+    NW.takeWeek_ = function (data, message) {
+        // 表に出す欄だけを持つ。先生の振り返りを、下書き（この端末）や保存した通信に残さない
+        data = NW.cleanWeek_(data) || { days: [] };
+        NW.scheduleData = data;
+        showToast('success', message);
+        var hasSchedule = NW.blocks.some(function (b) { return b.type === 'schedule'; });
+        if (hasSchedule) {
+            // 週が変わると表の中身も変わるので、その週だけの書き替え（セルの上書き）は捨てる。
+            // 発行日（自動のもの）は描き直すときに新しい週から決まる
+            var weekChanged = false;
+            NW.blocks.forEach(function (b) {
+                if (b.type !== 'schedule') return;
+                var sameWeek = b.weekData && b.weekData.days && data.days
+                    && b.weekData.days[0] && data.days[0] && b.weekData.days[0].date === data.days[0].date;
+                if (!sameWeek) { b.cellOverrides = {}; weekChanged = true; }
+                b.weekData = data;
+            });
+            // 前の週に手で直した発行日は、新しい週には持ちこまない
+            if (weekChanged) {
+                NW.blocks.forEach(function (b) {
+                    if (b.type !== 'masthead') return;
+                    b.dateAuto = true;
+                    b.dateText = '';
+                    var dEl = document.querySelector('[data-block-id="' + b.id + '"] .nw-masthead-date');
+                    if (dEl) { dEl.textContent = NW.mastheadDate_(b); dEl.setAttribute('data-auto', dEl.textContent); }
+                });
+            }
+            NW.render();
+        } else if (NW.blocks.length === 0) {
+            // 何も無いところへ読み込んだら「いつもの学級通信」の形で組む
+            NW.buildLetterLayout_(data);
+        } else {
+            NW.render();
+        }
     };
 
     // ---- Build print-ready HTML (shared between print and Classroom post) ----
