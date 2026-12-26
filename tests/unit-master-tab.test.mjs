@@ -18,7 +18,8 @@ const answer = rows => ({ success: true, rows, subjects: [] });
 const settle = async () => { for (let i = 0; i < 6; i++) await null; };
 
 function boot() {
-  const doc = createDocument(`<button class="nav-btn" data-view="plan"></button><button class="nav-btn" data-view="unitmaster"></button>
+  const doc = createDocument(`<div id="app"></div>
+    <button class="nav-btn" data-view="plan"></button><button class="nav-btn" data-view="unitmaster"></button>
     <div id="view-plan" class="view"></div><div id="view-unitmaster" class="view"></div>
     <select id="umFilterSubject"></select><input id="umFilterUnit"><span id="umRowCount"></span>
     <div class="um-table-wrapper"><table><tbody id="umTableBody"></tbody></table></div>`);
@@ -187,6 +188,123 @@ test('行を足したら、すぐ下に入れて、下の行の番号をくり�
   assert.deepEqual(app.shown().slice(-2), [[5, '折れ線グラフ1'], [6, '回路を作る']]);
   assert.deepEqual(app.subjects(), ['', '国語', '算数', '理科']);
   assert.deepEqual([app.isBusy(), app.count(ROWS)], [false, 0]);
+});
+
+// ===== 「行追加」に打った行 =====
+
+const TYPED = { subject: '理科', unitName: '電池の"はたらき"', totalHours: '4', hourNum: '2', activity: '<b>回路を"作る"' };
+const FIELDS = { subject: 'swalUmSubject', unitName: 'swalUmUnit', totalHours: 'swalUmTotal', hourNum: 'swalUmHour', activity: 'swalUmActivity' };
+/** 「行追加」の画面に入っている文字。 */
+const inDialog = app => Object.fromEntries(Object.entries(FIELDS).map(([name, id]) => [name, app.context.document.getElementById(id).value]));
+/** 「行追加」に打って「追加」を押し、送られたところ。 */
+async function addTyped(app, data = TYPED) {
+  app.run('showAddUnitMasterRow()');
+  await settle();
+  app.swal.confirm({ ...data });
+  await settle();
+  app.clock.advance(1000);
+}
+const asked = app => app.swal.asked.at(-1);
+
+test('「行追加」を断られたら、一覧を読み直してから、打った行をわけといっしょにもう一度出す', async () => {
+  for (const [refusal, reason] of [
+    [{ success: false, error: 'ほかの処理が動いています。' }, /（ほかの処理が動いています）。/],
+    [{ success: false, stale: true, error: '一覧を読み直しました' }, /一覧を読み直しました/],
+    [null, /応答がありません/],
+    [{ success: false }, /応答がありません/]
+  ]) {
+    const app = boot();
+    app.openWith(units());
+    await addTyped(app);
+    app.reply(INSERT, refusal);
+    assert.equal(app.swal.isVisible(), false, '読み直して確かめるまでは、出さない');
+    app.reply(ROWS, answer(units()));
+    await settle();
+    assert.equal(app.swal.isVisible(), true);
+    assert.deepEqual(inDialog(app), TYPED);
+    assert.match(asked(app).html, reason);
+    assert.match(asked(app).html, /まだ追加できていません/);
+
+    // そのまま「追加」を押せば、足される。次に開く「行追加」は、空の欄
+    app.swal.confirm({ ...TYPED });
+    await settle();
+    app.clock.advance(1000);
+    app.reply(INSERT, { success: true, newRowIndex: 5 });
+    assert.deepEqual(app.shown().at(-1), [5, TYPED.activity]);
+    app.run('showAddUnitMasterRow()');
+    await settle();
+    assert.deepEqual(inDialog(app), { subject: '', unitName: '', totalHours: '1', hourNum: '1', activity: '' });
+    assert.doesNotMatch(asked(app).html, /まだ追加できていません/);
+  }
+});
+
+test('返事が来なかった「行追加」は、読み直した一覧に入っていれば、もう一度は出さない', async () => {
+  const app = boot();
+  app.openWith(units());
+  await addTyped(app);
+  app.take(INSERT).handlers.fail(new Error('NetworkError'));
+  app.reply(ROWS, answer([...units(), { rowIndex: 5, ...TYPED, totalHours: 4, hourNum: 2 }]));
+  await settle();
+  assert.equal(app.swal.isVisible(), false, '足した行を、もう一度足させようとしています');
+  assert.match(app.toastText(), /行は、追加できていました/);
+
+  // 前から同じ中身の行があっただけなら、入っていない
+  const twin = boot();
+  twin.openWith([...units(), { rowIndex: 5, ...TYPED }]);
+  await addTyped(twin);
+  twin.take(INSERT).handlers.fail(new Error('NetworkError'));
+  twin.reply(ROWS, answer([...units(), { rowIndex: 5, ...TYPED }]));
+  await settle();
+  assert.deepEqual(inDialog(twin), TYPED);
+  assert.match(asked(twin).html, /通信エラー: NetworkError/);
+});
+
+test('一覧も読み直せなかったら、読めたときに、打った行を出す。「行追加」を押したときも、先に確かめる', async () => {
+  for (const again of ['loadUnitMasterData()', 'showAddUnitMasterRow()']) {
+    const app = boot();
+    app.openWith(units());
+    await addTyped(app);
+    app.take(INSERT).handlers.fail(new Error('NetworkError'));
+    app.take(ROWS).handlers.fail(new Error('NetworkError'));
+    await settle();
+    assert.equal(app.swal.isVisible(), false);
+    app.run(again);
+    await settle();
+    assert.equal(app.swal.isVisible(), false);
+    app.reply(ROWS, answer(units()));
+    await settle();
+    assert.deepEqual(inDialog(app), TYPED, again);
+  }
+});
+
+test('ほかのダイアログに書いているあいだは、打った行を出すのを待つ', async () => {
+  const app = boot();
+  app.openWith(units());
+  await addTyped(app);
+  app.reply(INSERT, { success: false, error: '混みあっています' });
+  app.run('Swal.fire({ title: "書いているところ" });');
+  app.reply(ROWS, answer(units()));
+  await settle();
+  assert.equal(asked(app).title, '書いているところ');
+  app.swal.close();
+  app.clock.advance(3000);
+  await settle();
+  assert.deepEqual(inDialog(app), TYPED);
+});
+
+test('前の操作を反映しているあいだに「追加」を押しても、画面を閉じず、打った行を消さない', async () => {
+  const app = boot();
+  app.openWith(units());
+  app.run('insertUmRowAfter(2); showAddUnitMasterRow();');
+  await settle();
+  let shown = '';
+  app.swal.showValidationMessage = text => { shown = text; };
+  app.context.document.getElementById('swalUmSubject').value = '理科';
+  assert.equal(asked(app).preConfirm(), false);
+  assert.match(shown, /前の操作を反映しています/);
+  app.reply(INSERT, { success: true, newRowIndex: 3 });
+  assert.equal(asked(app).preConfirm().subject, '理科');
+  assert.equal(asked(app).allowOutsideClick, false);
 });
 
 test('1行も無いところへも足せる', async () => {

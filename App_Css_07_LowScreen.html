@@ -1,0 +1,98 @@
+<style>
+    /* =========================================================
+       低い画面（横向きのスマホ・大きく拡大して見ている画面）
+
+       週案の表には、画面の高さから、上の帯・週の移動・ツールバー・下の帯を引いた残りをあてている。
+       横向きのスマホでは残りがほとんど無く、表は 20px ほどしか見えなかった。
+       そこで、上の帯と週の移動は1行ずつにまとめ、下の帯は画面の外の下へ出して、表に高さをゆずる。
+       タスクの欄は、横に細長く置く（App_Css.html の「週案レイアウト: 縦方向」は、低い画面では使わない）。
+
+       幅の下限は、縦向きのスマホで文字を打つときのため。キーボードの分だけ画面が低くなる端末でも、
+       打っている途中で、画面の形を変えない。
+       App_Css.html のあとに読み込むこと。
+       ========================================================= */
+    @media screen and (max-height: 500px) and (min-width: 480px) {
+        .app-header {
+            height: 48px;
+            min-height: 48px;
+            padding: 0 12px;
+            flex-wrap: nowrap;
+        }
+
+        .app-logo,
+        .app-title,
+        .app-subtitle {
+            display: none;
+        }
+
+        .header-nav {
+            flex: 1 1 auto;
+            padding-bottom: 0;
+        }
+
+        .nav-btn {
+            height: 44px;
+        }
+
+        .nav-btn.theme-toggle {
+            width: 44px;
+            height: 44px;
+        }
+
+        /* 1行に入りきらない分は、上の帯と同じく、横に送って出す */
+        .week-nav {
+            position: static; /* 知らせの帯が出て、画面を縦に送ったときは、保存ボタンのあるツールバーのほうを残す */
+            z-index: auto; /* すぐ下のツールバーのボタンの、当たり判定の上の端を、おおわない */
+            flex-shrink: 0;
+            flex-wrap: nowrap !important;
+            gap: 6px !important;
+            overflow-x: auto;
+            padding: 6px 12px;
+        }
+
+        .week-nav > * {
+            flex-shrink: 0;
+            margin-left: 0 !important;
+        }
+
+        .week-nav > div:not(.week-info) {
+            padding-left: 8px !important;
+        }
+
+        .week-range {
+            margin-top: 0;
+            white-space: nowrap;
+        }
+
+        .edit-toolbar {
+            padding: 4px 12px;
+        }
+
+        .week-grid-wrapper {
+            padding: 4px 6px;
+        }
+
+        /* 知らせの帯が出ているとき（App_Css_06_OutsideChanges.html）。縦に送ると、表が、ツールバーの下にちょうどおさまる */
+        .outside-notice:not([hidden]) ~ .plan-layout,
+        .outside-notice:not([hidden]) ~ .view .plan-layout {
+            min-height: calc(100dvh - 88px);
+        }
+
+        /* 下の帯は、場所を取らずに、画面のすぐ下に置く。画面を下まで送ると出る。
+           高さは、週の移動の行より低くする（出したときに上へかくれるのが、その行だけになり、ツールバーは残る） */
+        #app {
+            overflow-y: auto;
+        }
+
+        footer.giga-footer {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            box-sizing: border-box;
+            height: 48px;
+            margin-bottom: -48px;
+            padding: 0 !important;
+        }
+    }
+</style>

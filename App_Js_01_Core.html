@@ -736,6 +736,7 @@
             document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
             document.getElementById('view-' + viewName).classList.add('active');
             document.querySelector('.nav-btn[data-view="' + viewName + '"]').classList.add('active');
+            document.getElementById('app').scrollTop = 0; // 低い画面で、下の帯まで送ってあっても、開いた画面の上の端から見せる
             STATE.view = viewName;
             p2FollowClassLater_();
             if (viewName === 'newsletter') {

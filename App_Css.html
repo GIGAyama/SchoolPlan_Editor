@@ -4404,45 +4404,6 @@
             padding: 4px 8px;
         }
 
-        /* 週案レイアウト: 縦方向 */
-        .plan-layout {
-            flex-direction: column;
-        }
-
-        /* サイドバーを下部に固定幅100% */
-        .weekly-task-sidebar {
-            width: 100% !important;
-            max-height: 200px;
-            border-left: none !important;
-            border-top: 1px solid var(--border);
-        }
-
-        /* モバイル収納時はヘッダーバー(タイトル付き)のみ表示。縦書きラベルは使わない */
-        .weekly-task-sidebar.collapsed {
-            max-height: none;
-        }
-
-        .weekly-task-sidebar.collapsed .weekly-task-sidebar-header {
-            justify-content: flex-start;
-            padding: 10px 16px;
-        }
-
-        .weekly-task-sidebar.collapsed .weekly-task-sidebar-title,
-        .weekly-task-sidebar.collapsed .weekly-task-sidebar-tabs {
-            display: flex !important;
-        }
-
-        /* 縦並びでは横幅を広げる余地が無いので全幅のまま。
-           ただし行事予定PDFは縦に潰れると読めないので、下パネルを高めに取る */
-        .weekly-task-sidebar.pane-event:not(.collapsed) {
-            width: 100% !important;
-            max-height: 55vh;
-        }
-
-        .weekly-task-sidebar.collapsed .weekly-task-collapsed-label {
-            display: none;
-        }
-
         /* グリッド最小幅 */
         .week-grid {
             min-width: 600px;
@@ -4518,6 +4479,49 @@
         footer.giga-footer {
             font-size: 0.7rem;
             padding: 6px 0;
+        }
+    }
+
+    /* 低い画面（横向きのスマホ）では、縦に積むと表がつぶれるので使わない。App_Css_07_LowScreen.html の範囲の裏返し */
+    @media (max-width: 768px) and (min-height: 500.1px), (max-width: 479.9px) {
+
+        /* 週案レイアウト: 縦方向 */
+        .plan-layout {
+            flex-direction: column;
+        }
+
+        /* サイドバーを下部に固定幅100% */
+        .weekly-task-sidebar {
+            width: 100% !important;
+            max-height: 200px;
+            border-left: none !important;
+            border-top: 1px solid var(--border);
+        }
+
+        /* モバイル収納時はヘッダーバー(タイトル付き)のみ表示。縦書きラベルは使わない */
+        .weekly-task-sidebar.collapsed {
+            max-height: none;
+        }
+
+        .weekly-task-sidebar.collapsed .weekly-task-sidebar-header {
+            justify-content: flex-start;
+            padding: 10px 16px;
+        }
+
+        .weekly-task-sidebar.collapsed .weekly-task-sidebar-title,
+        .weekly-task-sidebar.collapsed .weekly-task-sidebar-tabs {
+            display: flex !important;
+        }
+
+        /* 縦並びでは横幅を広げる余地が無いので全幅のまま。
+           ただし行事予定PDFは縦に潰れると読めないので、下パネルを高めに取る */
+        .weekly-task-sidebar.pane-event:not(.collapsed) {
+            width: 100% !important;
+            max-height: 55vh;
+        }
+
+        .weekly-task-sidebar.collapsed .weekly-task-collapsed-label {
+            display: none;
         }
     }
 

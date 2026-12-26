@@ -262,9 +262,20 @@ test('振り返り状態は「完了」「保留」、空の3つ。完了だけ�
 
 test('週のまとめは、その週の日曜日の「振り返り」に書くと、その週の画面に出る', () => {
   const w = outsideWorld();
-  w.put(SUN, '振り返り', '小数でつまずく子が多い。');
-  assert.equal(w.ok('getWeeklyPlanDataV2', MONDAY).weekSummary, '小数でつまずく子が多い。');
+  const { example } = row(w, '週のまとめ');
+  const [heading, text] = example.split('\n');
+  const summary = () => w.ok('getWeeklyPlanDataV2', MONDAY).weekSummary;
+  w.put(SUN, '振り返り', example);
+  assert.equal(summary(), text);
   assert.equal(w.ok('getWeeklyPlanDataV2', NEXT_MON).weekSummary, '');
+  // 見出しより上は、日曜日の振り返り
+  w.put(SUN, '1校時', '学活');
+  w.put(SUN, '振り返り', `運動会は晴れた。\n\n${example}`);
+  assert.deepEqual([summary(), w.ok('getReflectionContext', SUN).reflection], [text, '運動会は晴れた。']);
+  // 見出しを忘れても、振り返りのまだ無い日曜日なら、週のまとめとして読む
+  w.put(SUN, '振り返り', '小数でつまずく子が多い。');
+  assert.equal(summary(), '小数でつまずく子が多い。');
+  assert.ok(row(w, '週のまとめ').rule.includes(`見出し「${heading}」の行を入れ、その下に書きます`));
 });
 
 // ---------------------------------------------------------------- 単元マスタ・タスク

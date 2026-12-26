@@ -257,8 +257,15 @@
         });
     }
 
-    /** 日曜日の欄で、日々の振り返りと週まとめを分ける見出し（09_Reflection.gs と同じ）。 */
+    /** 日曜日の「振り返り」の欄で、ここから下が週まとめ、という見出し（09_Reflection.gs と同じ）。 */
     var WEEK_SUMMARY_MARKER = '【週まとめ】';
+
+    /** その日の振り返りだけを取り出します（日曜日の欄には、週まとめも入る。09_Reflection.gs の splitReflectionCell_ と同じ分け方）。 */
+    function dailyReflection_(day) {
+        var parts = (day.reflection || '').split(WEEK_SUMMARY_MARKER);
+        if (parts.length > 1) return parts[0].trimEnd();
+        return day.dayLabel === '日' && !day.reflectionStatus ? '' : parts[0];
+    }
 
     /** 手元に控えてある、授業のある日なら、読みに行かずに、その日の計画と振り返りを返します（getReflectionContext と同じ形）。 */
     function keptReflectionContext_(dateStr) {
@@ -268,7 +275,7 @@
         return {
             success: true, date: dateStr, dayLabel: day.dayLabel, event: day.event, periods: day.periods,
             hasLessons: true, status: day.reflectionStatus,
-            reflection: (day.reflection || '').split(WEEK_SUMMARY_MARKER)[0].trimEnd()
+            reflection: dailyReflection_(day)
         };
     }
 

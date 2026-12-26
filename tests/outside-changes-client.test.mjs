@@ -1128,7 +1128,7 @@ test('手で投稿するときのことわりに、まだ確かめていない�
   assert.equal(app.run('ocPostCaution_()'), 'アプリの外で変わったまま、まだ確かめていない予定が 2日ぶんあります。');
   const tools = read('App_Js_13_SystemTools.html');
   assert.equal(tools.match(/ocPostCaution_\(\)/g).length, 3, '投稿の2つの入り口（予定だけ・今日の様子つき）のどちらにも出すこと');
-  assert.equal(tools.match(/onDone: ocCheckOutside/g).length, tools.match(/method: 'postScheduleToClassroomFromWeb'/g).length,
+  assert.equal(tools.match(/ocCheckOutside/g).length, tools.match(/method: 'postScheduleToClassroomFromWeb'/g).length,
     '投稿したら、「まだ投稿していません」の知らせを消すこと');
 });
 

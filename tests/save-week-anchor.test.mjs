@@ -246,10 +246,10 @@ test('週まとめの保存も、サーバーで学級を照らし合わせる',
   assert.deepEqual(sundays(), ['', '']);
 
   assert.equal(call('saveWeeklySummary', ['2026/08/24', '2組のまとめ', second]).value.success, true);
-  assert.deepEqual(sundays(), ['', '2組のまとめ']);
+  assert.deepEqual(sundays(), ['', '【週まとめ】\n2組のまとめ']);
   // 複数学級を使わない先生（学級名を送らない）は、いままでどおり
   assert.equal(call('saveWeeklySummary', ['2026/08/24', '直した', '']).value.success, true);
-  assert.deepEqual(sundays(), ['', '直した']);
+  assert.deepEqual(sundays(), ['', '【週まとめ】\n直した']);
 });
 
 test('週の取り違えを防ぐ拠り所が、サーバ応答に入っている', () => {

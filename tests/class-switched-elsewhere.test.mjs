@@ -21,7 +21,7 @@ const settle = async () => { for (let i = 0; i < 20; i++) await null; };
 
 /** 1組の週を出している画面。 */
 function boot(options = {}) {
-  const doc = createDocument('<div id="view-plan"></div><div id="view-settings"></div>'
+  const doc = createDocument('<div id="app"></div><div id="view-plan"></div><div id="view-settings"></div>'
     + '<button class="nav-btn" data-view="plan"></button><button class="nav-btn" data-view="settings"></button>'
     + '<input id="mcNewClassName"><input id="mcNewClassGrade" value="4"><button id="saveBtn"></button>');
   const app = bootClient({ protectedOverrides: true, document: doc, ...options });
