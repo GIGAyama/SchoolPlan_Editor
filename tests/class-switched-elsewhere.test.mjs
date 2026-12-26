@@ -17,7 +17,7 @@ const CLASSES = [{ sheetName: 'データベース', name: '1組', grade: '3' }, 
 const now = activeSheet => ({ success: true, enabled: true, activeSheet, classes: CLASSES });
 const calls = (app, name) => app.inflight.filter(call => call.name === name);
 const last = (app, name) => calls(app, name).at(-1);
-const settle = async () => { for (let i = 0; i < 8; i++) await null; };
+const settle = async () => { for (let i = 0; i < 20; i++) await null; };
 
 /** 1組の週を出している画面。 */
 function boot(options = {}) {
@@ -50,6 +50,15 @@ test('確かめの画面を開いているあいだは、別の学級へ移ら�
   assert.match(app.toastText(), /「2組」を表示します/);
 });
 
+test('見えていないタブでは、答えたダイアログの閉じる動きが終わらない。それを待って、学級を何度も聞き直さない', () => {
+  const app = boot();
+  app.run('Swal.fire({ title: "データベースをクリア" });');
+  app.swal.popup.classList.add('swal2-hide');
+  app.run('p2FollowClass_(function () {});');
+  last(app, 'getMultiClassSettings').handlers.ok(now('2組'));
+  assert.deepEqual([app.shownClass(), calls(app, 'getMultiClassSettings').length], ['2組', 1]);
+});
+
 test('設定を開いているあいだは移らずに、1回だけ知らせる。ほかの画面へ出たら移る', () => {
   const app = boot();
   app.run('STATE.view = "settings"; __others = 0; p2FollowClass_(function () { __others++; });');
@@ -66,6 +75,30 @@ test('設定を開いているあいだは移らずに、1回だけ知らせる�
   assert.equal(app.shownClass(), '2組');
   app.run('switchView("settings"); switchView("plan");');
   assert.equal(calls(app, 'getMultiClassSettings').length, 3, 'もうそろっているのに、また聞いています');
+});
+
+test('この画面で切り替えている途中なら、決まってから調べ直す。「ほかの画面で切り替えられた」とは言わない', () => {
+  const app = boot({ serverMethods: ['getOutsideChangesFromWeb'] });
+  app.run('__others = 0; p2FollowClass_(function () { __others++; }); switchMultiClass("2組");');
+  const asked = () => calls(app, 'getMultiClassSettings').length;
+  last(app, 'getMultiClassSettings').handlers.ok(now('2組'));
+  app.clock.advance(5000);
+  assert.deepEqual([app.shownClass(), app.run('__others'), asked()], ['データベース', 0, 1], '決まらないうちに、あきらめるか、聞き直しています');
+
+  last(app, 'switchActiveClassFromWeb').handlers.ok(now('2組'));
+  assert.equal(app.shownClass(), '2組');
+  app.clock.advance(1000);
+  assert.equal(asked(), 2);
+  last(app, 'getMultiClassSettings').handlers.ok(now('2組'));
+  assert.equal(app.run('__others'), 1);
+  assert.doesNotMatch(app.toastText(), /ほかの画面で/);
+
+  // 切り替えているあいだに頼まれたものも、決まってから調べる
+  app.run('switchMultiClass("データベース"); p2FollowClass_(function () { __others++; });');
+  assert.equal(asked(), 2);
+  last(app, 'switchActiveClassFromWeb').handlers.ok({ success: false, error: 'だめでした' });
+  app.clock.advance(1000);
+  assert.equal(asked(), 3);
 });
 
 /** まとめて書きかえる操作。start で確かめの画面まで開く。sheetOf は、頼みに添えた学級。 */
@@ -188,6 +221,41 @@ test('学級を足す・名前を変える・消すときの答えで、出し�
     assert.equal(free.shownClass(), '2組', name);
     assert.equal(last(free, 'getWeeklyPlanDataV2').args[0], MONDAY, `${name}：学級の欄だけが2組で、週は1組のままです`);
   }
+});
+
+test('学級を消したあと、同じ名前の学級をまた作って開いても、消した学級の週案は出ない', async () => {
+  const NEXT = '2026/08/24';
+  const week = (mondayDateStr, sheetName, event) => {
+    const days = makeDays({ firstDay: Number(mondayDateStr.slice(-2)) });
+    days[0].event = event;
+    return { success: true, mondayDateStr, sheetName, days, revision: `${sheetName}${event}` };
+  };
+  const app = boot({ serverMethods: ['deleteClassProtectedFromWeb'] });
+  app.run('p2PrepareWeeks_ = function () {}; ocCheckOutside = function () {};');
+  const open = (sheetName, weeks) => {
+    app.run(`switchMultiClass(${JSON.stringify(sheetName)});`);
+    last(app, 'switchActiveClassFromWeb').handlers.ok({ ...now(sheetName), plans: { success: true, sheetName, weeks, skipped: [] } });
+  };
+  open('2組', [week(MONDAY, '2組', '前の2組'), week(NEXT, '2組', '前の2組の、次の週')]);
+  open('データベース', [week(MONDAY, 'データベース', '1組'), week(NEXT, 'データベース', '1組の、次の週')]);
+  app.run('deleteMultiClass("2組", "2組");');
+  await settle();
+  app.swal.confirm();
+  await settle();
+  app.clock.advance(1000);
+  last(app, 'deleteClassProtectedFromWeb').handlers.ok({ ...now('データベース'), classes: CLASSES.slice(0, 1) });
+
+  open('2組', [week(MONDAY, '2組', '新しい2組')]); // また作って、開いた
+  const event = () => app.STATE.weekData && app.STATE.weekData.days[0].event;
+  assert.equal(event(), '新しい2組');
+  app.run('navigateWeek(1);');
+  assert.deepEqual([last(app, 'getWeeklyPlanDataV2')?.args[0], app.STATE.weekLoading], [NEXT, true], '消した学級の週案が出ています');
+  last(app, 'getWeeklyPlanDataV2').handlers.ok(week(NEXT, '2組', ''));
+  assert.equal(event(), '');
+
+  open('データベース', [week(MONDAY, 'データベース', '1組')]); // 消していない学級の分は、捨てない
+  app.run('navigateWeek(0);');
+  assert.equal(event(), '1組の、次の週');
 });
 
 test('学年と標準時数は、画面に出ている学級のものだけを書きかえる', () => {

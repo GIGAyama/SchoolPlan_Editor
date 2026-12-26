@@ -348,7 +348,7 @@
             + (hasUnsavedChanges() ? '<p style="margin:6px 0 0;">いま打ってある内容は、先に保存します。</p>' : ''));
         if (!timetable) return;
         // 転記のあとは週を読み直す。先に保存しておかないと、打ってあった行事や宿題が消える
-        if (hasUnsavedChanges() && !(await saveCurrentWeekOnce('timetable'))) return;
+        if (!(await saveAllFirst_('timetable', { closesWeek: true }))) return;
         if (STATE.editMode) exitEditMode();
         holdWeek_({ quiet: true });
 
@@ -405,7 +405,7 @@
             '年間一括転記',
             '<p style="margin:0;">長期休業期間を除外し、来週以降のすべての週に保存済みの固定時間割を転記します。'
             + '対象週の時程・朝学習・各校時は上書きされます。</p>');
-        if (!timetable) return;
+        if (!timetable || !(await saveAllFirst_('bulk-transfer'))) return;
 
         var statusEl = document.getElementById('bulkTransferStatus');
         statusEl.textContent = '一括転記を実行中...（数分かかることがあります）';
@@ -1023,6 +1023,7 @@
             showToast('error', '対象年度と第1週目の月曜日を入力してください。');
             return;
         }
+        if (!(await saveAllFirst_('calendar'))) return;
 
         // まず「何が起きるか」をサーバに確かめる（ここでは何も書かない）
         showToast('info', 'いまのカレンダーを確かめています...');
@@ -1047,7 +1048,8 @@
             cancelButtonText: 'キャンセル',
             confirmButtonColor: '#b45309'
         });
-        if (!swalResult.isConfirmed) return;
+        // 確かめているあいだに、週案の画面へ移って打っていることがある。作り直すと、出ている週は読み直しになる
+        if (!swalResult.isConfirmed || !(await saveAllFirst_('calendar', { closesWeek: true }))) return;
 
         Swal.fire({
             title: 'カレンダーを作り直しています',
@@ -1262,7 +1264,7 @@
     /** 別の既存スプレッドシートを自分のDBとして紐付け直します（linkMyDatabase）。 */
     async function switchMyDatabaseUI() {
         var source = await chooseDatabaseSource_();
-        if (!source) return;
+        if (!source || !(await saveAllFirst_('change-database', { closesWeek: true }))) return;
 
         Swal.fire({
             title: '確認中...',
@@ -1321,7 +1323,7 @@
             confirmButtonText: '作成して切替',
             confirmButtonColor: '#1a73e8'
         });
-        if (!input.isConfirmed) return;
+        if (!input.isConfirmed || !(await saveAllFirst_('change-database', { closesWeek: true }))) return;
 
         Swal.fire({
             title: '作成中...',
@@ -1375,7 +1377,7 @@
             cancelButtonText: 'キャンセル',
             confirmButtonColor: 'var(--danger, #d33)'
         });
-        if (!res.isConfirmed) return;
+        if (!res.isConfirmed || !(await saveAllFirst_('change-database', { closesWeek: true }))) return;
 
         google.script.run
             .withSuccessHandler(function (r) {

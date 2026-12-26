@@ -28,7 +28,7 @@ function boot({ settings = false } = {}) {
   harness.run(`
     Swal = {
       fire: function (o) { __swal.push(o); return Promise.resolve({ isConfirmed: true, value: 'テストDB' }); },
-      showLoading: function () {}, close: function () {}
+      showLoading: function () {}, close: function () {}, isVisible: function () { return false; }
     };
     startAppInit = function () { __calls.push('startAppInit'); };
     reopenOnboarding = function () { __calls.push('reopenOnboarding'); };

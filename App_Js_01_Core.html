@@ -722,8 +722,8 @@
     window.addEventListener('beforeunload', function (e) {
         // 固定時間割の未保存は「保存したつもりで転記して前の時間割が入る」原因になるため、
         // 週案の未保存と同じように離脱前に知らせる。
-        // 送信中の保存も、応答が返る前に閉じるとシートへ入らないので未保存として扱う。
-        if (hasUnsavedChanges() || hasUnsavedTimetableChanges() || isSaveInFlight() || hasUnsavedTasks_()) {
+        // 週案の保存・タスクの記録は裏で送っている。シートに入る前に閉じると消えるので、未保存として扱う。
+        if (hasUnsavedChanges() || hasUnsavedTimetableChanges() || hasUnsavedWeeks_() || hasUnsavedTasks_()) {
             e.preventDefault();
             e.returnValue = '';
         }
@@ -876,9 +876,9 @@
             loadWeeklyPlan();
             return;
         }
-        var from = weekInView_();
+        var from = STATE.mondayStr;
         p2RunWithin_(function (mondayStr) {
-            if (weekInView_() !== from) return; // 待つあいだに、ほかの週へ移っている
+            if (STATE.mondayStr !== from) return; // 待つあいだに、ほかの週へ移っている
             STATE.mondayStr = mondayStr;
             loadWeeklyPlan();
         }, function (e) {
@@ -890,7 +890,7 @@
 
     function navigateWeek(delta) {
         if (!STATE.mondayStr) return;
-        var parts = weekInView_().split('/');
+        var parts = STATE.mondayStr.split('/');
         var d = new Date(+parts[0], +parts[1] - 1, +parts[2]);
         d.setDate(d.getDate() + delta * 7);
         STATE.mondayStr = formatDateLocal(d);
@@ -923,7 +923,7 @@
         }
 
         document.getElementById('weekLabel').textContent = '検索中...';
-        var from = weekInView_();
+        var from = STATE.mondayStr;
         var read = ++STATE.performance.readSeq;
         var settle = function (error) {
             input.value = '';
@@ -936,7 +936,7 @@
             if (!res.weeks.length) { settle('指定された週が見つかりませんでした'); return; }
             settle();
             p2TakeWeeks_(res, read);
-            if (weekInView_() !== from) return; // 待つあいだに、ほかの週へ移っている
+            if (STATE.mondayStr !== from) return; // 待つあいだに、ほかの週へ移っている
             STATE.mondayStr = res.weeks[0].mondayDateStr;
             loadWeeklyPlan();
         }, function (e) { settle('検索エラー: ' + e.message); }).getWeekByNumberV2(weekNum);
@@ -984,10 +984,11 @@
         statusEl.textContent = '「' + keyword + '」を検索しています...';
         resultsEl.innerHTML = '';
 
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(function (res) {
                 if (!res.success) { statusEl.textContent = '検索エラー: ' + res.error; return; }
                 renderPlanSearchResults(res, statusEl, resultsEl);
+                if (hasUnsavedWeeks_()) statusEl.textContent += ' まだ保存できていない週案は、検索に入っていません。';
             })
             .withFailureHandler(function (e) {
                 statusEl.textContent = '通信エラー: ' + e.message;
@@ -1048,58 +1049,21 @@
         loadWeeklyPlan();
     }
 
-    // 自動保存が済むのを待っている、移動先の週（月曜日）。navigateWeek と reloadWeeklyPlan が読む。
-    var pendingWeekMove_ = null;
-    // 週を開こうとした回数。待っているあいだに別の週が選ばれたら、先の移動はやめる。
-    var weekMoveSeq_ = 0;
-
     /**
-     * 先生がいま開いている週（自動保存を待って移るところなら、その行き先）。
-     * STATE.mondayStr は移動が決まるまで動かないので、そこから数えると、続けて2回押しても1週しか進まない。
-     */
-    function weekInView_() { return pendingWeekMove_ || STATE.mondayStr; }
-
-    /**
-     * サーバー側で週が書き換わったあと、表示中の週を読み直します（先に p2InvalidateWeekCache() を呼ぶこと）。
-     * 週の移動を待っているあいだは何もしません。移動先はこのあと新しい内容で読み込まれるので、
-     * ここで読み直しを始めると、待っている移動のほうが取り消されてしまいます。
+     * STATE.mondayStr の週を出します。編集中なら、先に、書いた内容を保存待ちに入れます。
+     * サーバー側で週が書き換わったあとに読み直すときは、先に p2InvalidateWeekCache() を呼ぶこと。
      * @param {Object} [opts] { quiet: true } なら、届くまで、いまの週を画面に出しておく
      */
-    function reloadWeeklyPlan(opts) {
-        if (!pendingWeekMove_) loadWeeklyPlan(opts);
-    }
-
     function loadWeeklyPlan(opts) {
-        var seq = ++weekMoveSeq_;
-        if (STATE.editMode) {
-            // 移動できると決まるまで、STATE.mondayStr は画面に出ている週に戻しておく。
-            // 先に移動先へ変えたままにすると、教科名の誤りや通信の失敗で移動が止まった
-            // ときに「画面は移動元・STATE.mondayStr は移動先」という食いちがいが残り、
-            // 次の操作がとなりの週に効く（週まとめが、となりの週のまとめを上書きしていた）。
-            var target = STATE.mondayStr;
-            pendingWeekMove_ = target;
-            STATE.mondayStr = displayedWeekMondayStr();
-            autoSaveAndThen(function () {
-                if (seq !== weekMoveSeq_) return;
-                STATE.mondayStr = target;
-                doLoadWeeklyPlan();
-            });
-            // 移動できても、止まっても、保存が片づいたら待っている行き先は忘れる
-            (function forget() {
-                if (isSaveInFlight()) { whenSaveIdle(forget); return; }
-                if (pendingWeekMove_ === target) pendingWeekMove_ = null;
-            })();
-            return;
-        }
-        // 送った保存の応答を待ってから読み込む。待たずに読むと、保存がシートへ入る前の
-        // 内容を読み込んでキャッシュに残してしまい、その週へ戻ったときに変更が消えて見える。
-        // 保存が飛んでいるのは直前まで編集していたときだけなので、通常の週移動は待たされない。
-        if (typeof isSaveInFlight === 'function' && isSaveInFlight()) {
-            if (typeof p2ShowWeekLoading === 'function') p2ShowWeekLoading(opts);
-            whenSaveIdle(function () { loadWeeklyPlan(opts); });
-            return;
-        }
-        doLoadWeeklyPlan(opts);
+        // 移れると決まるまで、STATE.mondayStr は画面に出ている週に戻しておく。教科名の誤りで
+        // 止まったとき、「画面は移動元・STATE.mondayStr は移動先」という食いちがいが残り、
+        // 次の操作がとなりの週に効く（週まとめが、となりの週のまとめを上書きしていた）。
+        var target = STATE.mondayStr;
+        if (STATE.editMode) STATE.mondayStr = displayedWeekMondayStr();
+        autoSaveAndThen(function () {
+            STATE.mondayStr = target;
+            doLoadWeeklyPlan(opts);
+        });
     }
 
     // doLoadWeeklyPlan は App_Js_14_MultiClass の V2 版が正規実装

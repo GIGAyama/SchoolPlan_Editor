@@ -438,9 +438,9 @@ function p2Cell_(row, cols, key) {
 function p2AssertWritableSchema_(cols, sheetName) {
   const missing = P2_REQUIRED_WRITE_KEYS_.filter(key => !cols[key]);
   if (missing.length > 0) {
-    throw new Error(
-      `シート「${sheetName}」の列構成を確認してください。週案保存に必要な列が見つかりません: ${missing.join(', ')}`
-    );
+    const headings = missing.map(key => Object.keys(DB_HEADER_KEY_MAP_).find(name => DB_HEADER_KEY_MAP_[name] === key));
+    throw new Error(`シート「${sheetName}」の1行目に、「${headings.join('」「')}」の見出しが見つかりません。`
+      + 'スプレッドシートを開いて、見出しを元の名前に戻してください。');
   }
 }
 
@@ -713,6 +713,13 @@ function p2DayHasText_(day) {
     .some(value => value !== null && value !== undefined && String(value).trim() !== '');
 }
 
+/** 画面には欄があるのに、シートに列が無くて、書いた文字を入れられない所の名前（「登校前」など）。 */
+function p2HeadingsWithoutColumn_(days, cols) {
+  return [['PRECLASS', 'preclass'], ['RECESS1', 'recess1'], ['RECESS2', 'recess2']]
+    .filter(([key, field]) => !cols[key] && days.some(day => day && String(day[field] || '').trim() !== ''))
+    .map(([key]) => ocKeyLabel_(key));
+}
+
 /** 「12/24(木)、12/25(金)」の形にします。多いときは「4/5(月) など 7日」。 */
 function p2DateLabels_(dateStrs) {
   const label = dateStr => {
@@ -771,15 +778,27 @@ function p2WriteChangedWeekRows_(sheet, cols, rowState, changedRowNumbers, write
  * 保存前スナップショットと監査ログは必ず作成される。省略できるのはサーバ内部の
  * 復元処理だけで、その経路はクライアントから呼べない saveWeeklyPlanWeek_ を使う。
  *
- * @param {string} [expectedSheetName] クライアントが書き込むつもりだった学級シート名。
- *   保存先はサーバ側の「アクティブな学級」で決まるため、学級を切り替えた直後に
- *   前の学級の保存が届くと別の学級のシートへ書かれてしまう。食い違いを弾く。
+ * @param {string} [expectedSheetName] 先生が書いた学級のシート（p2SheetToSave_）
  */
 function saveWeeklyPlanDataV2(mondayDateStr, days, baseRevision, expectedSheetName) {
   return saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, {
     source: 'web',
     expectedSheetName: expectedSheetName
   });
+}
+
+/**
+ * 週案を保存するシートを返します。
+ *
+ * 保存は裏で送るので、学級を切り替えたあとに、前の学級で書いた内容が届くことがあります。
+ * いまの学級のシートへ書くと、その学級の週案を壊します。先生が書いた学級のシートへ書きます。
+ * @param {string} [sheetName] 先生が書いた学級のシートの名前。省けば、いまの学級
+ * @returns {Object|null} その学級がもう無ければ null
+ */
+function p2SheetToSave_(ss, sheetName) {
+  const active = getDbSheet_(ss);
+  if (!sheetName || (active && active.getName() === sheetName)) return active;
+  return isDbSheetName_(sheetName) ? ss.getSheetByName(sheetName) : null;
 }
 
 /**
@@ -791,8 +810,9 @@ function saveWeeklyPlanDataV2(mondayDateStr, days, baseRevision, expectedSheetNa
  * 旧来の形では ScriptLock(保存・クリア) → UserLock(migration) の順で取る。逆順で取らないこと。
  *
  * @param {Object} [options] { protect:false } でスナップショット省略(サーバ内部の復元専用)、
- *   { source } で監査ログの操作元、{ expectedSheetName } で保存先学級の照合。
+ *   { source } で監査ログの操作元、{ expectedSheetName } で保存する学級（p2SheetToSave_）。
  *   末尾のアンダースコアによりクライアントからは呼び出せない。
+ * @returns {Object} 書けなかったときの busy: true は、待てば書ける見こみ（画面が、あとで送り直す）
  */
 function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
   const startedAt = Date.now();
@@ -810,7 +830,7 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
     locked = true;
     phase.lockMs = since(lockAt);
   } catch (lockErr) {
-    return { success: false, error: '他の保存処理が進行中です。少し待ってから再度お試しください。' };
+    return { success: false, busy: true, error: '他の保存処理が進行中です。少し待ってから再度お試しください。' };
   }
 
   try {
@@ -820,26 +840,21 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
     });
 
     const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error(dbSheetMissingMessage_());
-
-    // 保存先の学級が、クライアントが書き込むつもりだった学級と同じか確かめる。
-    // 学級を切り替えた直後に前の学級の保存が届くと、別の学級の週案を壊してしまう。
     const expectedSheetName = options && options.expectedSheetName;
-    if (expectedSheetName && expectedSheetName !== dbSheet.getName()) {
-      return {
-        success: false,
-        error: `保存先の学級が「${dbSheet.getName()}」に切り替わっているため、`
-          + `「${expectedSheetName}」の変更を保存できませんでした。`
-          + '元の学級へ戻してから、もう一度保存してください。'
-      };
+    const dbSheet = p2SheetToSave_(ss, expectedSheetName);
+    if (!dbSheet) {
+      throw new Error(expectedSheetName && expectedSheetName !== SHEET_NAME_DATABASE
+        ? `この学級（シート「${expectedSheetName}」）は、いまは使われていません。`
+          + 'シートの名前を変えたときと、複数学級モードを無効にしたときは、元に戻してから、もう一度送ってください。'
+          + '学級を削除したときは、「書いた内容を捨てる」を押すと出る一覧から、残したい文字を写してください。'
+        : dbSheetMissingMessage_());
     }
     const readAt = Date.now();
     const weekDateStrs = p2WeekDateStrings_(mondayDateStr);
     // 見出しと対象週の行を1回でまとめて取る（以降の読み取りは通信なしで済む）
     p2PrefetchWeek_(dbSheet, weekDateStrs);
 
-    const dbCols = getDbColumns();
+    const dbCols = scanDbHeaderForSheet_(dbSheet);
     p2AssertWritableSchema_(dbCols, dbSheet.getName());
 
     const rowState = p2LoadWeekRows_(dbSheet, dbCols, weekDateStrs);
@@ -913,6 +928,15 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
           + 'この日の文字を消すと、ほかの日は保存できます。'
       };
     }
+    // 「登校前」などの列が無い、前に作ったシートや手作りのシートでも、同じ
+    const noColumns = protect ? p2HeadingsWithoutColumn_(days, dbCols).join('」「') : '';
+    if (noColumns) {
+      return {
+        success: false,
+        error: `シート「${dbSheet.getName()}」に「${noColumns}」の列が無いので、そこに書いた文字を保存できません。`
+          + `スプレッドシートを開いて列を足し、1行目に「${noColumns}」と入れるか、書いた文字を消してください。`
+      };
+    }
 
     // 教科の書きかたの検査。シートにもう書いてある文字は通す（validateDaysSubjects_）。
     // 競合の判定よりあとに置くこと。先に見ると、開いたあとにシート側で直された教科が
@@ -929,7 +953,7 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
     if (uniqueChangedRows.length > 0 && protect) {
       try {
         ensureDataProtectionReady_();
-        const scope = p3WeekScope_(mondayDateStr);
+        const scope = p3WeekScope_(mondayDateStr, dbSheet);
         if (p3ShouldCreateAutoSnapshot_(scope)) {
           restorePointId = p3CreateSnapshot_('week', scope, '自動: 週案保存前', {
             schemaVersion: P3_SCHEMA_VERSION_,
@@ -939,8 +963,10 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
           });
         }
       } catch (protectErr) {
-        throw new Error('保存前の復元ポイントを作成できなかったため保存を中止しました（'
+        const failure = new Error('保存前の復元ポイントを作成できなかったため保存を中止しました（'
           + protectErr.message + '）。設定画面の「保全基盤を更新」を実行してから再度お試しください。');
+        failure.isBusy = protectErr.isBusy;
+        throw failure;
       }
     }
 
@@ -1010,7 +1036,7 @@ function saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, options) {
     };
   } catch (e) {
     logError('saveWeeklyPlanWeek_', e);
-    return { success: false, error: e.message, performance: { api: 'v2', elapsedMs: Date.now() - startedAt } };
+    return { success: false, busy: !!e.isBusy, error: e.message, performance: { api: 'v2', elapsedMs: Date.now() - startedAt } };
   } finally {
     if (locked) lock.releaseLock();
   }

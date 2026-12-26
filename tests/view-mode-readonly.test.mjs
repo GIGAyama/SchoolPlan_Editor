@@ -27,8 +27,8 @@ const CELL_OPS = [
 ];
 
 /** 閲覧モードで、月曜1校時を選んだ状態のクライアントを用意する。 */
-function bootViewMode(options) {
-  const c = bootClient(options);
+function bootViewMode() {
+  const c = bootClient();
   setWeek(c, '2026/08/17', makeDays());
   // コマを1つコピーしておく（ペーストが「貼るものが無い」で素通りしないように）
   c.run('setEditMode(true); selectCell(0, 3, "period0"); copyCellData(); exitEditMode();');
@@ -37,22 +37,15 @@ function bootViewMode(options) {
   return c;
 }
 
-for (const variant of [
-  { label: 'V2保存', options: {} },
-  { label: '保護版保存', options: { protectedOverrides: true } },
-]) {
-
-test(`閲覧モードのセル操作は、週データを書き換えず案内だけ出す（${variant.label}）`, () => {
-  const c = bootViewMode(variant.options);
+test('閲覧モードのセル操作は、週データを書き換えず案内だけ出す', () => {
+  const c = bootViewMode();
   const before = JSON.stringify(c.STATE.weekData.days);
-  const seqBefore = c.run('weekDaysMutationSeq()');
   c.toasts.length = 0;
 
   for (const op of CELL_OPS) c.run(op);
   c.clock.advance();
 
   assert.equal(JSON.stringify(c.STATE.weekData.days), before, '週データを書き換えてはいけない');
-  assert.equal(c.run('weekDaysMutationSeq()'), seqBefore, '書き換えの記録も増えないこと');
   assert.equal(c.inflight.length, 0, '閲覧モードから保存を送ってはいけない');
   assert.equal(c.clock.pending, 0, '遅延保存のタイマーを仕掛けてはいけない');
   assert.ok(c.toasts.some(([type, msg]) => type === 'info' && /閲覧モード/.test(msg)),
@@ -61,15 +54,13 @@ test(`閲覧モードのセル操作は、週データを書き換えず案内�
   assert.equal(c.STATE.editMode, false);
 });
 
-test(`編集モードにすれば、同じセル操作が効いて手動保存に載る（${variant.label}）`, () => {
-  const c = bootViewMode(variant.options);
+test('編集モードにすれば、同じセル操作が効いて手動保存に載る', () => {
+  const c = bootViewMode();
   c.run('setEditMode(true)');
-  const seqBefore = c.run('weekDaysMutationSeq()');
 
   c.run("handleContextAction('clearDay', 0, 0)");
   assert.ok(c.STATE.weekData.days[0].periods.every(p => !p.subject && !p.unit && !p.content),
     '編集モードならクリアが効くこと');
-  assert.ok(c.run('weekDaysMutationSeq()') > seqBefore);
   // セル操作だけでは送らない。保存は「保存する」を押したときだけ。
   c.clock.advance();
   assert.equal(c.inflight.length, 0);
@@ -81,8 +72,8 @@ test(`編集モードにすれば、同じセル操作が効いて手動保存�
   assert.ok(sent[0].periods.every(p => !p.subject), 'クリアした内容が送られること');
 });
 
-test(`閲覧モードでは、タスクをセルへ書き込まない（${variant.label}）`, () => {
-  const c = bootViewMode(variant.options);
+test('閲覧モードでは、タスクをセルへ書き込まない', () => {
+  const c = bootViewMode();
   c.STATE.allTaskData = [{ id: 't1', title: '色鉛筆を用意', status: '未着手' }];
   const before = JSON.stringify(c.STATE.weekData.days);
   c.toasts.length = 0;
@@ -94,19 +85,19 @@ test(`閲覧モードでは、タスクをセルへ書き込まない（${varian
   assert.ok(c.toasts.some(([type, msg]) => type === 'info' && /閲覧モード/.test(msg)));
 });
 
-test(`閲覧モードでは、セル操作メニューを開かない（${variant.label}）`, () => {
-  const c = bootViewMode(variant.options);
+test('閲覧モードでは、セル操作メニューを開かない', () => {
+  const c = bootViewMode();
   let created = 0;
   c.context.document.createElement = () => { created++; return Object.create({}); };
   c.run("showContextMenu({ pageX: 10, pageY: 10 }, 0, 0, 'period0')");
   assert.equal(created, 0, '閲覧モードではメニューを組み立てないこと');
 });
 
-test(`編集モードを抜けるときは、ツールバーだけでなくグリッドも描き直す（${variant.label}）`, () => {
+test('編集モードを抜けるときは、ツールバーだけでなくグリッドも描き直す', () => {
   // 報告された不具合そのもの。タブ切替の autoSaveAndThen が「保存するものが無い」で
   // 抜ける経路で、以前は STATE.editMode を落として updateEditUI() を呼ぶだけだった。
   // グリッドは編集用の入力欄を抱えたまま残り、そこへ打った文字は保存されずに消えていた。
-  const c = bootViewMode(variant.options);
+  const c = bootViewMode();
   c.run('setEditMode(true)');
   const before = c.renders.length;
 
@@ -118,11 +109,11 @@ test(`編集モードを抜けるときは、ツールバーだけでなくグ�
   assert.ok(c.renders.length > before, 'モードを落としたのにグリッドを描き直していない');
 });
 
-test(`編集モードを抜けると、取り消し履歴も持ち越さない（${variant.label}）`, () => {
+test('編集モードを抜けると、取り消し履歴も持ち越さない', () => {
   // exitEditMode は days を編集開始時のスナップショットへ巻き戻す。その途中の状態を
   // 指す履歴を残すと、次に編集モードへ入って「元に戻す」を押した瞬間に、
   // 捨てたはずの変更が復活してしまう。
-  const c = bootViewMode(variant.options);
+  const c = bootViewMode();
   c.run('setEditMode(true)');
   c.run("handleContextAction('clearDay', 0, 0)");
   assert.ok(c.STATE.undoStack.length > 0);
@@ -133,28 +124,20 @@ test(`編集モードを抜けると、取り消し履歴も持ち越さない�
   assert.ok(c.STATE.weekData.days[0].periods[0].subject, 'キャンセルで内容が戻ること');
 });
 
-}
-
-test('保存の往復中に使ったセル操作が、保存応答の取り込みで消えない', () => {
-  // 「保存する」を押したあともグリッドは操作できる。応答（＝保存した時点の内容）で
-  // 手元を上書きすると、待つあいだに行ったセル操作がまとめて巻き戻る。
-  const c = bootClient({ protectedOverrides: true });
+test('保存を送っているあいだに、また編集を始めて使ったセル操作は、保存の答えが届いても消えない', () => {
+  const c = bootClient();
   setWeek(c, '2026/08/17', makeDays());
-  c.run('setEditMode(true)');
-  const sentDays = clone(c.STATE.weekData.days);
-
-  c.run('saveWeeklyPlan()');
+  c.run('setEditMode(true); STATE.weekData.days[0].event = "避難訓練"; saveWeeklyPlan();');
   assert.equal(c.inflight.length, 1);
 
-  // 応答を待つあいだに水曜をクリアする
-  c.run("handleContextAction('clearDay', 2, 0)");
+  // 答えを待つあいだに、水曜をクリアする
+  c.run("toggleEditMode(); handleContextAction('clearDay', 2, 0)");
   const call = c.inflight.shift();
-  call.handlers.ok({ success: true, message: 'saved', revision: 'r2', days: sentDays });
-  c.clock.advance();
+  call.handlers.ok({ success: true, message: 'saved', updatedCount: 1, revision: 'r2', days: clone(call.args[1]) });
+  assert.ok(c.STATE.weekData.days[2].periods.every(p => !p.subject), '保存の答えを取りこむときに、クリアが消えています');
 
-  assert.ok(c.STATE.weekData.days[2].periods.every(p => !p.subject),
-    '保存応答の取り込みでクリアが消えてはいけない');
-  // 間に合わなかった分は、そのまま1回だけ保存し直す
-  assert.equal(c.inflight.length, 1, '取りこぼした変更を保存し直すこと');
-  assert.ok(c.inflight[0].args[1][2].periods.every(p => !p.subject));
+  c.run('saveWeeklyPlan()');
+  const [next] = c.inflight.filter(sent => sent.name === 'saveWeeklyPlanDataProtected');
+  assert.ok(next.args[1][2].periods.every(p => !p.subject));
+  assert.deepEqual([next.args[1][0].event, next.args[2]], ['避難訓練', 'r2']);
 });

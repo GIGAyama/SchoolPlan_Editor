@@ -86,6 +86,11 @@ function boot({ classes } = {}) {
     app.STATE.weekData.revision = revision;
     return call;
   };
+  /** 週案の保存に、サーバーが答えたところ（送ったとおりに入った）。 */
+  app.weekSaved = revision => app.reply('saveWeeklyPlanDataProtected', {
+    success: true, updatedCount: 1, message: '1日分を保存しました', revision,
+    days: JSON.parse(JSON.stringify(app.inflight.find(call => call.name === 'saveWeeklyPlanDataProtected').args[1]))
+  });
   app.check = value => { app.run('ocCheckOutside()'); return app.reply(CHECK, value); };
   /** ほかの画面から戻ってくる（この2つがほとんど同時に起きる）。 */
   app.back = () => {
@@ -113,6 +118,22 @@ function boot({ classes } = {}) {
 }
 
 // ---------------------------------------------------------------- いつ調べるか
+
+test('打っているときに帯が出ても、その欄は、見えていた所から動かない', () => {
+  const app = boot();
+  app.doc.body.insertAdjacentHTML('beforeend', '<div class="view"><div id="box"><input id="field"></div></div>');
+  const [box, field, bar] = ['box', 'field', 'outsideNotice'].map(id => app.doc.getElementById(id));
+  const top = () => 300 + (bar.hidden ? 0 : 60) - box.scrollTop;
+  field.getBoundingClientRect = () => ({ top: top(), bottom: top() + 30 });
+  field.scrollIntoView = () => {};
+  app.context.innerHeight = 600;
+  app.context.getComputedStyle = el => ({ overflowY: el === box ? 'auto' : 'visible' });
+  box.scrollTop = 100;
+  field.focus();
+  app.check(oneDay());
+  assert.notEqual(app.notice(), '');
+  assert.deepEqual([box.scrollTop, top()], [160, 200]);
+});
 
 test('控えを作っている途中は、続けて呼ぶ。知らせは最後にまとめて出す', () => {
   const app = boot();
@@ -298,7 +319,7 @@ test('知らせている所を、アプリの中で直して保存したら、�
     const save = text => {
       app.run(`toggleEditMode(); STATE.weekData.days[3].homework = "${text}";`);
       app.run(method);
-      app.reply('saveWeeklyPlanDataProtected', { success: true, revision: 'r2', message: '保存しました' });
+      app.weekSaved('r2');
       app.wait(2000);
     };
     save('計算ドリル');
@@ -375,23 +396,18 @@ test('画面の週が古くなっていたら読み直す。同じ版なら読�
 });
 
 test('裏で週を読み直すあいだも、いまの週を出しておく（読んでいた所を見失わせない）。編集には、届くまで入れない', () => {
-  // saving: 振り返りなどの保存を送っている途中に、読み直しが始まるとき
-  for (const saving of [false, true]) {
-    const app = boot();
-    const grid = app.doc.getElementById('weekGrid');
-    grid.innerHTML = '<p>いまの週</p>';
-    if (saving) app.run('beginSaveRequest()');
-    app.check(oneDay({ weekRevision: 'r2' }));
-    if (saving) app.run('endSaveRequest()');
-    app.wait(0);
-    assert.equal(app.count(WEEK), 1);
-    assert.equal(grid.textContent, 'いまの週');
-    app.run('toggleEditMode()');
-    assert.equal(app.STATE.editMode, false, '古い内容を直しはじめて、保存のときに食いちがわないようにする');
-    app.weekArrives('r2');
-    app.run('toggleEditMode()');
-    assert.equal(app.STATE.editMode, true);
-  }
+  const app = boot();
+  const grid = app.doc.getElementById('weekGrid');
+  grid.innerHTML = '<p>いまの週</p>';
+  app.check(oneDay({ weekRevision: 'r2' }));
+  assert.equal(app.count(WEEK), 1);
+  assert.equal(grid.textContent, 'いまの週');
+  app.run('toggleEditMode()');
+  assert.equal(app.STATE.editMode, false, '古い内容を直しはじめて、保存のときに食いちがわないようにする');
+  app.weekArrives('r2');
+  app.run('toggleEditMode()');
+  assert.equal(app.STATE.editMode, true);
+
   const moved = boot(); // 先生が週を移ったときは、読み込み中だと分かるようにする
   moved.run(`STATE.mondayStr = '${NEXT_MONDAY}'; loadWeeklyPlan();`);
   assert.match(moved.doc.getElementById('weekGrid').textContent, /読み込み中/);
@@ -523,22 +539,11 @@ test('古いと分かったあとで、保存や読み込みで新しくなっ�
     const app = boot();
     app.run('ocCheckOutside(); toggleEditMode(); STATE.weekData.days[0].homework = "音読"; saveWeeklyPlan();');
     app.reply(CHECK, answer({ weekRevision: checked }));
-    app.reply('saveWeeklyPlanDataProtected', { success: true, revision: saved, message: '保存しました' });
+    app.weekSaved(saved);
     app.wait(30 * 1000);
     assert.equal(app.STATE.editMode, false);
     assert.equal(app.count(WEEK), 0, `${checked} → ${saved}`);
   }
-});
-
-test('振り返りなどの保存を送っている途中なら、週の読み直しは、その返事が来てから', () => {
-  const app = boot();
-  app.run('ocCheckOutside(); beginSaveRequest();');
-  app.reply(CHECK, oneDay({ weekRevision: 'r2' }));
-  app.wait(30 * 1000);
-  assert.equal(app.count(WEEK), 0);
-  app.run('endSaveRequest()');
-  app.wait(2000);
-  assert.equal(app.count(WEEK), 1);
 });
 
 test('週案の変わった所が動いたら、5分間おぼえているほかの週の内容も捨てる', () => {
@@ -771,17 +776,18 @@ test('ほかの年の日付には、年をつける', () => {
   assert.equal(app.run(`ocDayName_({ date: '${year + 1}/01/05', dayLabel: '火' })`), `${year + 1}/1/5(火)`);
 });
 
-test('「確かめる」は、編集中なら先に保存してから開く（打った文字を捨てない）', () => {
+test('「確かめる」は、編集中なら、打った文字を保存しながら開く。いまの内容を取り直すのは、保存のあと', () => {
   const app = boot();
   app.check(oneDay());
   app.run('toggleEditMode(); STATE.weekData.days[0].homework = "打った文字";');
   app.run('openOutsideChanges()');
-  assert.equal(app.dialog(), null);
-  const save = app.reply('saveWeeklyPlanDataProtected', { success: true, revision: 'r1', message: '保存しました' });
-  assert.equal(save.args[1][0].homework, '打った文字');
   app.wait(0);
   assert.equal(app.STATE.editMode, false);
   assert.match(app.dialog().textContent, /8\/20\(木\)/);
+  assert.equal(app.count(CHECK), 0, '保存の前の内容を調べています');
+  assert.equal(app.weekSaved('r1').args[1][0].homework, '打った文字');
+  app.wait(0);
+  assert.equal(app.count(CHECK), 1);
 });
 
 test('開いたら、いまの内容を取り直す。確かめる所がもう無ければ、そう伝えて閉じる', () => {
@@ -951,7 +957,9 @@ test('「すべて」のときだけ、もう一度たずねてから送る。�
   }
 });
 
-test('待っていた投稿は「いま投稿する」「投稿しない」で送り、すぐに消して、結果を調べ直す', () => {
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('待っていた投稿は「いま投稿する」「投稿しない」で送り、すぐに消して、結果を調べ直す', async () => {
   for (const [label, method, result] of [
     ['いま投稿する', 'postHeldScheduleFromWeb', { success: true, posted: true, message: '投稿しました。' }],
     ['投稿しない', 'acknowledgeAutoPostFailureFromWeb', { success: true }]
@@ -961,6 +969,7 @@ test('待っていた投稿は「いま投稿する」「投稿しない」で�
     app.STATE.isSystemSettingsLoaded = true;
     app.open();
     app.button(label).click();
+    await settle(); // 書いた週案がすべて入っているかを確かめてから、投稿する
     app.reply(method, result);
     assert.equal(app.notice(), '', label);
     assert.equal(app.STATE.isSystemSettingsLoaded, true, '設定タブを読み直すと、保存していない入力が消える');
@@ -971,12 +980,44 @@ test('待っていた投稿は「いま投稿する」「投稿しない」で�
   }
 });
 
-test('投稿できなかった・まだ確かめていない所があったときは、待っている投稿を消さない', () => {
+test('「いま投稿する」を押したら、書いた週案の保存を待つあいだも、「投稿しない」は押せない。保存できなければ、また押せる', async () => {
+  const SAVE = 'saveWeeklyPlanDataProtected', POST = 'postHeldScheduleFromWeb';
+  const press = async () => {
+    const app = boot();
+    app.check(answer({ heldPost: { label: '8/24(月)', state: 'ready' } }));
+    app.run('toggleEditMode()');
+    app.STATE.weekData.days[0].event = '避難訓練';
+    app.run('saveWeeklyPlan()');
+    app.open();
+    app.button('いま投稿する').click();
+    await settle();
+    app.canPress = () => app.dialog().querySelectorAll('button').map(button => !button.disabled);
+    assert.deepEqual([app.count(SAVE), app.count(POST), app.canPress()], [1, 0, [false, false]]);
+    assert.match(app.doc.getElementById('ocStatus').textContent, /送っています/);
+    assert.equal(app.doc.activeElement, app.swal.popup, '押したボタンが押せなくなって、居場所を失っています');
+    return app;
+  };
+  const app = await press();
+  app.weekSaved('r2');
+  await app.clock.flow();
+  assert.deepEqual([app.count(POST), app.count('acknowledgeAutoPostFailureFromWeb')], [1, 0]);
+
+  const cut = await press();
+  cut.fail(SAVE);
+  await cut.clock.flow();
+  assert.deepEqual([cut.count(POST), cut.canPress()], [0, [true, true]]);
+  assert.match(cut.toasts.at(-1)[1], /まだ保存できていない週案があるため、始められませんでした/);
+  cut.run('toggleEditMode()');
+  assert.equal(cut.STATE.editMode, true, '投稿をやめたのに、編集に入れません');
+});
+
+test('投稿できなかった・まだ確かめていない所があったときは、待っている投稿を消さない', async () => {
   for (const result of [{ success: false, message: '通信できません' }, { success: true, held: true, message: '確かめるまで待っています。' }]) {
     const app = boot();
     app.check(answer({ heldPost: { label: '8/24(月)', state: 'ready' } }));
     app.open();
     app.button('いま投稿する').click();
+    await settle();
     app.reply('postHeldScheduleFromWeb', result);
     assert.match(app.notice(), /まだ Classroom に投稿していません/);
     assert.equal(app.toasts.at(-1)[0], result.success ? 'warning' : 'error');

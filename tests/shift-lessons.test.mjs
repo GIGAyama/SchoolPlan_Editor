@@ -74,7 +74,7 @@ test('はじめに入っている期間は、出ている週の月〜金曜。�
   }
 });
 
-test('ずらし終わるまでは編集に入れず、終われば（失敗しても）週を読み直して、また編集できる', () => {
+test('ずらし終わるまでは編集に入れず、終われば（失敗しても）週を読み直して、また編集できる', async () => {
   const endings = [
     ['success', call => call.handlers.ok({ success: true, shifted: 3, discarded: 0, message: 'ずらしました' })],
     ['warning', call => call.handlers.ok({ success: true, shifted: 0, discarded: 0, message: 'コマが見つかりませんでした' })],
@@ -84,6 +84,7 @@ test('ずらし終わるまでは編集に入れず、終われば（失敗し�
   for (const [toast, finish] of endings) {
     const app = openShift();
     app.run(`runShiftLessons({ subject: '国語', start: '2026-08-17', end: '2026-08-21', direction: 'back', count: 1, renumber: true });`);
+    await new Promise(resolve => setImmediate(resolve)); // 書いた内容がすべて入っているかを確かめてから、頼む
     const call = app.inflight.at(-1);
     assert.equal(call.name, 'shiftSubjectLessons');
     app.run('toggleEditMode();');

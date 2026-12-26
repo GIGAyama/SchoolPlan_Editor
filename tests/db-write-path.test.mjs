@@ -402,7 +402,7 @@ test('週案の保存は対象週に含まれない日付を書き込まずに�
   assert.equal(boot.sheet.grid[1][COL['行事'] - 1], '既存行事0', '弾いた要求は一切書き込まないこと');
 });
 
-test('週案の保存は保存先の学級が切り替わっていたら書き込まずに弾く', () => {
+test('もう使われていない学級あての保存は、いま開いている学級のシートへ書き込まずに弾く', () => {
   const boot = loadBackend([], { sheetName: '2組' });
   const rows = makeWeekRows(boot.context);
   boot.sheet.grid.length = 0;
@@ -413,8 +413,7 @@ test('週案の保存は保存先の学級が切り替わっていたら書き�
   ], null, { expectedSheetName: '1組' })`);
 
   assert.equal(result.success, false);
-  assert.match(result.error, /2組/);
-  assert.match(result.error, /1組/);
+  assert.match(result.error, /学級（シート「1組」）は、.*いまは使われていません/);
   assert.equal(boot.sheet.grid[1][COL['行事'] - 1], '既存行事0', '別の学級のシートへ書き込まないこと');
 });
 

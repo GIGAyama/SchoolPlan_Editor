@@ -22,7 +22,7 @@
     /** 整合性チェックを実行してモーダルを開く。 */
     function runUnitMasterCheck() {
         showToast('info', '単元マスタを検査しています...');
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(function (res) {
                 if (!res || !res.success) {
                     showToast('error', '検査エラー: ' + ((res && res.error) || '不明なエラー'));
@@ -135,7 +135,7 @@
             cancelButtonText: 'キャンセル',
             confirmButtonColor: '#1a73e8'
         });
-        if (!confirm.isConfirmed) return;
+        if (!confirm.isConfirmed || !(await saveAllFirst_('unit-hours'))) return;
 
         showToast('info', '修復しています...');
         google.script.run

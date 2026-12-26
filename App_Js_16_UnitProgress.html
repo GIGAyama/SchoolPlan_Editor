@@ -33,6 +33,7 @@
      * 保存に使うのと同じ collectCurrentEditData() を通すため、ピッカー経由の入力も、
      * 手入力も、ドラッグ＆ドロップや自動入力の結果も同じように拾えます
      * （編集モードでなければ STATE.weekData.days の保存済みの値がそのまま返ります）。
+     * ほかの週に書いて、まだシートに入っていない分も、いっしょに拾います。
      *
      * 単元セルの書式 "単元名 n/N" の解析は 04_AutoFill.gs の parseUnitProgress_ と同じです。
      *
@@ -45,7 +46,7 @@
 
         var todayStr = formatDateLocal(new Date());
         var entries = [];
-        days.forEach(function (day) {
+        days.concat(otherUnsavedDays_()).forEach(function (day) {
             if (!day || !day.periods) return;
             // 日付はサーバもクライアントも "yyyy/MM/dd" のゼロ埋めなので文字列のまま比較できる。
             // 当日は「実施済み」に含める（サーバの upTomorrowMidnight_ と同じ締切）。
@@ -564,44 +565,37 @@
      * まだ無いので、そのまま実行すると画面の「3時間で終了」に対して全0時間
      * （＝指導しない）が書かれる、という食い違いが起こります。
      */
-    function hasUnsavedWeekInput() {
-        return typeof hasUnsavedChanges === 'function' && hasUnsavedChanges();
-    }
+    function hasUnsavedWeekInput() { return hasUnsavedChanges() || hasUnsavedWeeks_(); }
 
     /** 確認画面に添える「先に保存します」の一言。保存済みなら何も出さない。 */
     function unsavedClosureNote() {
         return hasUnsavedWeekInput()
-            ? '未保存の入力があります。時数は<strong>保存済みの週案</strong>から数え直すため、'
-              + '先にこの週を保存してから実行します。<br>'
+            ? 'まだ保存していない入力があります。時数は<strong>保存済みの週案</strong>から数え直すため、'
+              + '先に保存してから実行します。<br>'
             : '';
     }
 
     /**
-     * 終了・再開の前に、編集中の入力を保存します。
-     * 一括自動入力・コマ移動と同じ「保存して実行」の流儀に揃えています。
-     * 確認画面で保存することは伝えてあるので、ここでもう一度は尋ねません。
-     *
-     * @returns {Promise<boolean>} 続けてよければ true
+     * 終了・再開をサーバへ投げ、単元マスタと進捗を取り直してピッカーを開き直す。
+     * 編集中の入力は、先に保存する。確認画面で伝えてあるので、ここでもう一度は尋ねない。
      */
-    function saveBeforeClosure() {
-        if (!hasUnsavedWeekInput()) return Promise.resolve(true);
-        if (typeof saveCurrentWeekOnce !== 'function') return Promise.resolve(true);
-        return saveCurrentWeekOnce('close-units');
-    }
-
-    /** 終了・再開をサーバへ投げ、単元マスタと進捗を取り直してピッカーを開き直す。 */
     function runUnitClosure(dayIdx, pIdx, subject, units, mode) {
-        saveBeforeClosure().then(function (ok) {
+        var baseline = STATE.editBaseline;
+        var sheetName = expectedClassSheetName();
+        saveAllFirst_('close-units').then(function (ok) {
             // 保存に失敗したら単元マスタには触らない（数え直す元が古いままになる）
-            if (!ok) return;
-            postUnitClosure(dayIdx, pIdx, subject, units, mode);
+            if (ok) postUnitClosure(dayIdx, pIdx, subject, units, mode, baseline, sheetName);
         });
     }
 
-    function postUnitClosure(dayIdx, pIdx, subject, units, mode) {
+    /**
+     * @param {Object[]} baseline 押したときの STATE.editBaseline（同じ編集がまだ続いているかを、あとで見分ける）
+     * @param {string} sheetName 押したときの学級（時数は、その学級の週案から数える）
+     */
+    function postUnitClosure(dayIdx, pIdx, subject, units, mode, baseline, sheetName) {
         var names = units.map(function (u) { return u.unitName; });
         var failLabel = (mode === 'reopen') ? '指導を再開できませんでした: ' : '終了にできませんでした: ';
-        var runner = google.script.run
+        var runner = runAfterSave_()
             .withSuccessHandler(function (res) {
                 if (!res || !res.success) {
                     showToast('error', failLabel + ((res && res.error) || '不明なエラー'));
@@ -614,12 +608,14 @@
                 showToast(res.changedCount > 0 ? 'success' : 'info', res.message);
                 // 保存して実行したときは編集モードを抜けている。セルの入力欄がもう無いので
                 // 開き直すとタスク選択のほうへ落ちてしまう。編集中のときだけ開き直す。
+                // 待つあいだに編集をまた始めていたら、打っている途中なので開かない。
+                if (STATE.editBaseline !== baseline) return;
                 if (STATE.editMode) openUnitPicker(dayIdx, pIdx);
             })
             .withFailureHandler(function (e) {
                 showToast('error', failLabel + (e && e.message ? e.message : e));
             });
-        if (mode === 'reopen') runner.reopenClosedUnits(subject, names);
-        else runner.closeUnitsAtTaughtHours(subject, names);
+        if (mode === 'reopen') runner.reopenClosedUnits(subject, names, sheetName);
+        else runner.closeUnitsAtTaughtHours(subject, names, sheetName);
     }
 </script>

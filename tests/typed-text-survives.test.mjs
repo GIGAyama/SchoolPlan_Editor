@@ -5,13 +5,13 @@ import { createDocument, createSwal } from './helpers/tiny-dom.mjs';
 
 // 編集モードで打った文字が、先生の知らないうちに消えないことの検査。
 //
-// 打った文字は、保存するまで画面の入力欄にしかない。次のときに、だまって消えていた:
+// 打った文字は、「保存する」を押すまで画面の入力欄にしかない。次のときに、だまって消えていた
+// （押したあとのことは、tests/background-save.test.mjs で見る）:
 //   - 時間割の転記や年間一括転記のあと、週を読み直したとき
 //   - 編集中にもう一度「編集」を押したとき・欄の外で E や Esc を押したとき
 //   - 単元自動入力の答えを待つあいだに打ったとき（ほかの週へ移っていると、その週に答えが入った）
 //   - 土曜・日曜の列をかくしたとき（保存しても入らない）
 //   - 学級の切り替えを待つあいだに打ったとき・切り替えの答えだけが届かなかったとき
-//   - 保存を待つあいだに「キャンセル」を押したとき
 //   - 振り返りや週まとめの保存に失敗したとき・書いている途中に、ほかのダイアログが出たとき
 
 const MONDAY = '2026/08/17';
@@ -37,14 +37,17 @@ function type(app, text = '打ったばかりの行事') {
 }
 const save = (app, answer) => {
   const call = last(app, 'saveWeeklyPlanDataProtected');
-  call.handlers.ok(answer || { success: true, message: '保存しました', days: JSON.parse(JSON.stringify(call.args[1])), revision: 'r2' });
+  call.handlers.ok(answer || { success: true, updatedCount: 1, message: '1日分を保存しました', days: JSON.parse(JSON.stringify(call.args[1])), revision: 'r2' });
   app.clock.advance(10);
 };
 
 // ===== 時間割の転記・年間一括転記 =====
 
 function openForTransfer() {
-  const app = open({ extraFiles: ['App_Js_10_Settings.html'], serverMethods: ['applyTimetableToWeek', 'processBulkTransferWithExclusion'] });
+  const app = open({
+    extraFiles: ['App_Js_10_Settings.html'],
+    serverMethods: ['applyTimetableToWeek', 'processBulkTransferWithExclusion', 'batchAutoFillFromWeek']
+  });
   app.run('confirmTimetableBeforeTransfer = function (title, html) { __confirm = html; return Promise.resolve({}); };');
   return app;
 }
@@ -61,16 +64,18 @@ test('時間割の転記は、打ってある内容を先に保存する。保�
   await settle();
   assert.deepEqual([...last(app, 'applyTimetableToWeek').args], [MONDAY, '']);
 
-  for (const answer of [{ success: false, error: 'だめでした' }, { success: false, conflict: true, current: { days: makeDays(), revision: 'r9' } }]) {
+  const elsewhere = makeDays();
+  elsewhere[0].event = 'ほかの端末で書いた行事';
+  for (const answer of [{ success: false, error: 'だめでした' }, { success: false, conflict: true, current: { days: elsewhere, revision: 'r9' } }]) {
     const failed = openForTransfer();
-    failed.answer = {}; // 「保存の競合」では、どちらも選ばずに閉じる
+    failed.answer = {}; // どちらを残すかは、「あとで決める」
     type(failed);
     failed.run('applyTimetableToCurrentWeek();');
     await settle();
     save(failed, answer);
     await settle();
     assert.equal(calls(failed, 'applyTimetableToWeek').length, 0);
-    assert.equal(failed.STATE.editMode, true);
+    assert.match(toastText(failed), /まだ保存できていない週案があるため、始められませんでした/);
     assert.equal(failed.STATE.weekData.days[0].event, '打ったばかりの行事');
   }
 
@@ -107,27 +112,33 @@ test('転記を待つあいだは編集に入れず、終わっても、失敗�
   }
 });
 
-test('年間一括転記を待つあいだに打った文字は残し、編集を終えたときに新しい内容を読む', async () => {
-  const app = openForTransfer();
-  app.context.document.getElementById = id => ({ value: '', textContent: '', style: {}, id });
-  app.run('runBulkTransfer();');
-  await settle();
-  type(app);
-  last(app, 'processBulkTransferWithExclusion').handlers.ok('一括転記が完了しました');
-  assert.equal(app.STATE.editMode, true);
-  assert.equal(app.STATE.weekData.days[0].event, '打ったばかりの行事');
-  assert.equal(calls(app, 'getWeeklyPlanDataV2').length, 0);
-  assert.match(toastText(app), /編集中の内容を残すため/);
+test('年間一括転記・一括自動入力を待つあいだに打った文字は残し、編集を終えたときに新しい内容を読む', async () => {
+  const operations = [
+    ['processBulkTransferWithExclusion', 'runBulkTransfer();', '一括転記が完了しました'],
+    ['batchAutoFillFromWeek', 'runBatchAutoFill();', { success: true, message: '入力しました', warnings: [] }]
+  ];
+  for (const [name, start, answer] of operations) {
+    const app = openForTransfer();
+    app.context.document.getElementById = id => ({ value: '', textContent: '', style: {}, id, setAttribute() {} });
+    app.run(start);
+    await settle();
+    type(app);
+    last(app, name).handlers.ok(answer);
+    assert.equal(app.STATE.editMode, true, `${name}: 打っている途中で、編集が終わっています`);
+    assert.equal(app.STATE.weekData.days[0].event, '打ったばかりの行事');
+    assert.equal(calls(app, 'getWeeklyPlanDataV2').length, 0);
+    assert.match(toastText(app), /編集中の内容を残すため/);
 
-  app.run('cancelEdit();');
-  assert.equal(calls(app, 'getWeeklyPlanDataV2').length, 1, 'やめたあとも、転記の前の内容のままです');
+    app.run('cancelEdit();');
+    assert.equal(calls(app, 'getWeeklyPlanDataV2').length, 1, `${name}: やめたあとも、書きかわる前の内容のままです`);
 
-  const looking = openForTransfer(); // 打っていなければ、いままでどおり、すぐに読み直す
-  looking.context.document.getElementById = app.context.document.getElementById;
-  looking.run('runBulkTransfer();');
-  await settle();
-  last(looking, 'processBulkTransferWithExclusion').handlers.ok('一括転記が完了しました');
-  assert.equal(calls(looking, 'getWeeklyPlanDataV2').length, 1);
+    const looking = openForTransfer(); // 打っていなければ、すぐに読み直す
+    looking.context.document.getElementById = app.context.document.getElementById;
+    looking.run(start);
+    await settle();
+    last(looking, name).handlers.ok(answer);
+    assert.equal(calls(looking, 'getWeeklyPlanDataV2').length, 1, name);
+  }
 });
 
 // ===== 編集をやめる =====
@@ -219,11 +230,12 @@ test('「編集」のボタンは、編集しているあいだは見えない',
 
 // ===== 単元自動入力 =====
 
-function askAutoFill() {
+async function askAutoFill() {
   const app = open({ serverMethods: ['calculateAutoFillForWebApp'] });
   app.STATE.multiClass.activeSheet = 'データベース';
   type(app, '頼む前に打った行事');
   app.run('runAutoFillRequest({});');
+  await settle();
   const call = last(app, 'calculateAutoFillForWebApp');
   const days = JSON.parse(JSON.stringify(call.args[1]));
   days.forEach(day => day.periods.forEach((period, p) => { period.unit = `答え${p}`; period.content = `内容${p}`; }));
@@ -231,8 +243,8 @@ function askAutoFill() {
   return app;
 }
 
-test('単元自動入力を待つあいだに打った文字は残り、直したコマには答えを入れない', () => {
-  const app = askAutoFill();
+test('単元自動入力を待つあいだに打った文字は残り、直したコマには答えを入れない', async () => {
+  const app = await askAutoFill();
   const days = app.STATE.weekData.days;
   days[2].homework = '待つあいだに打った宿題';
   days[1].periods[0].unit = '自分で書いた単元';
@@ -249,7 +261,7 @@ test('単元自動入力を待つあいだに打った文字は残り、直し�
   assert.equal(app.run('hasUnsavedChanges()'), true);
 });
 
-test('単元自動入力の答えは、頼んだときの週・学級・編集中の画面にだけ入れる', () => {
+test('単元自動入力の答えは、頼んだときの週・学級・編集中の画面にだけ入れる', async () => {
   const moves = {
     '編集をやめた': app => app.run('cancelEdit();'),
     '別の週へ移った': app => { app.run('cancelEdit();'); setWeek(app, NEXT, makeDays({ firstDay: 24 })); app.run('toggleEditMode();'); },
@@ -257,7 +269,7 @@ test('単元自動入力の答えは、頼んだときの週・学級・編集�
     '週を読み込んでいる': app => { app.run('STATE.weekLoading = true;'); }
   };
   for (const [name, move] of Object.entries(moves)) {
-    const app = askAutoFill();
+    const app = await askAutoFill();
     move(app);
     const before = JSON.stringify(app.STATE.weekData.days);
     app.reply();
@@ -266,8 +278,8 @@ test('単元自動入力の答えは、頼んだときの週・学級・編集�
   }
 });
 
-test('単元自動入力の答えは、ダイアログを閉じてから入れる（先に入れると、選んだものの行き場が無くなる）', () => {
-  const app = askAutoFill();
+test('単元自動入力の答えは、ダイアログを閉じてから入れる（先に入れると、選んだものの行き場が無くなる）', async () => {
+  const app = await askAutoFill();
   let isOpen = true;
   app.context.Swal.isVisible = () => isOpen;
   const before = JSON.stringify(app.STATE.weekData.days);
@@ -301,21 +313,6 @@ test('ダイアログを開いているあいだに表が描き直されたら�
   assert.equal(calls(app, 'updateTaskStatusFromWebApp').length, 1);
 });
 
-// ===== 保存してから動かす操作 =====
-
-test('週の移動の自動保存を待つあいだに「保存してから実行」を選んでも、移った先の週に前の週を入れない', async () => {
-  const app = open({ serverMethods: ['batchAutoFillFromWeek'] });
-  type(app);
-  app.run('navigateWeek(1);');
-  assert.equal(calls(app, 'saveWeeklyPlanDataProtected').length, 1);
-  app.run('var done_ = null; saveCurrentWeekOnce("test").then(function (ok) { done_ = ok; });');
-  save(app);
-  await settle();
-  assert.equal(app.run('done_'), true);
-  assert.equal(calls(app, 'saveWeeklyPlanDataProtected').length, 1, '保存の済んだ週を、もう一度送っています');
-  assert.deepEqual([...last(app, 'getWeeklyPlanDataV2').args], [NEXT]);
-});
-
 // ===== 土曜・日曜の列 =====
 
 test('打ったあとに土曜・日曜の列をかくしても、保存する内容に残る', () => {
@@ -346,18 +343,11 @@ test('打ったあとに土曜・日曜の列をかくしても、保存する�
   app.run('cancelEdit();');
   assert.equal(app.STATE.weekData.days[5].homework, '');
 
-  // 保存を待つあいだに打って、かくした
-  for (const start of ['saveWeeklyPlan();', 'autoSaveAndThen(function () {});', 'saveCurrentWeekOnce("test");']) {
-    app.run('STATE.showSat = true; toggleEditMode();');
-    inputs.get('[data-field="event"][data-day="0"]').value += '。';
-    app.run(start);
-    inputs.get('[data-field="homework"][data-day="5"]').value = `待つあいだに打った ${start}`;
-    app.run('toggleWeekendDay("sat");');
-    save(app);
-    save(app);
-    assert.equal(last(app, 'saveWeeklyPlanDataProtected').args[1][5].homework, `待つあいだに打った ${start}`);
-    assert.equal(app.STATE.editMode, false);
-  }
+  app.run('toggleEditMode();');
+  inputs.get('[data-field="homework"][data-day="5"]').value = '土曜参観の用意';
+  app.run('toggleWeekendDay("sat"); saveWeeklyPlan();');
+  assert.equal(last(app, 'saveWeeklyPlanDataProtected').args[1][5].homework, '土曜参観の用意');
+  assert.equal(app.STATE.weekData.days[5].homework, '土曜参観の用意');
 });
 
 // ===== 学級の切り替え =====
@@ -484,22 +474,6 @@ test('学級の切り替えの答えだけが届かなかったら、聞き直�
   assert.equal(kept.canEdit(), true);
 });
 
-// ===== 保存を待つあいだ =====
-
-test('保存を待つあいだの「キャンセル」は断る（保存した内容が、前の内容で上書きされる）', () => {
-  for (const leave of ['cancelEdit();', 'askThenCancelEdit();']) {
-    const app = open();
-    type(app);
-    app.run(`saveWeeklyPlan(); ${leave}`);
-    assert.match(toastText(app), /保存中です。完了までお待ちください/);
-    assert.equal(app.dialogs.length, 0);
-    assert.deepEqual([app.STATE.editMode, app.STATE.weekData.days[0].event], [true, '打ったばかりの行事']);
-    save(app);
-    assert.equal(calls(app, 'saveWeeklyPlanDataProtected').length, 1);
-    assert.deepEqual([app.STATE.editMode, app.STATE.weekData.days[0].event], [false, '打ったばかりの行事']);
-  }
-});
-
 test('編集しているあいだにシートが書きかわっていたら、保存するものが無くても、画面を離れるときに読み直す', () => {
   const app = openForTransfer();
   app.run('runBulkTransfer();');
@@ -531,7 +505,10 @@ test('まとめて書きかえる操作の答えだけが届かなかったと�
       document.getElementById = function (id) { var el = byId_(id); el.value = '2026'; return el; };
       confirmGenerateCalendar();`,
     clearDatabaseDataProtectedFromWeb: 'clearDatabaseWeb();',
-    restoreWeekSnapshotFromWeb: `var call_ = p3CallServer;
+    restoreWeekSnapshotFromWeb: `var call_ = p3CallServer, fire_ = Swal.fire;
+      Swal.fire = function (dialog) { // 待つためのダイアログは、閉じられるまで答えない
+        return /spinner/.test(dialog.html || '') ? new Promise(function () {}) : fire_(dialog);
+      };
       p3CallServer = function (name, id) { return name === 'previewWeekSnapshotFromWeb' ? Promise.resolve({ success: true }) : call_(name, id); };
       p3RestoreWeekUI('s1');`
   };
@@ -549,6 +526,25 @@ test('まとめて書きかえる操作の答えだけが届かなかったと�
     await settle();
     assert.equal(calls(app, 'getWeeklyPlanDataV2').length, 1, name);
   }
+});
+
+test('年間カレンダーのようすを調べているあいだに打った文字は、保存してから作り直す', async () => {
+  const app = open({ extraFiles: ['App_Js_10_Settings.html'] });
+  app.run(`__asked = [];
+    _callServerAsync = function (name) { __asked.push(name); return new Promise(function (ok) { __answer = ok; }); };
+    buildCalendarConfirmHtml = function () { return ''; };
+    var byId_ = document.getElementById;
+    document.getElementById = function (id) { var el = byId_(id); el.value = '2026'; return el; };
+    confirmGenerateCalendar();`);
+  await settle();
+  type(app);
+  app.run('__answer({ success: true });');
+  await settle();
+  assert.deepEqual([...app.run('__asked')], ['previewAnnualCalendarFromWeb'], '保存が済む前に作り直しています');
+  assert.equal(last(app, 'saveWeeklyPlanDataProtected').args[1][0].event, '打ったばかりの行事');
+  save(app);
+  await settle();
+  assert.deepEqual([...app.run('__asked')], ['previewAnnualCalendarFromWeb', 'generateAnnualCalendar']);
 });
 
 // ===== 印刷 =====
@@ -674,22 +670,31 @@ test('ほかのダイアログに書いているあいだは、閉じるまで�
   }
 });
 
-test('あとから届いた知らせは、書いているダイアログが閉じるまで待つ', () => {
-  const CONFLICT = { success: false, conflict: true, current: { days: makeDays(), revision: 'r9' } };
+test('あとから届いた知らせは、書いているダイアログが閉じるまで待つ', async () => {
+  const elsewhere = makeDays();
+  elsewhere[0].event = 'ほかの端末で書いた行事';
+  // 頼んでおいて、答えを届ける関数を返す
   const notices = {
-    '自動入力の確認事項': app => app.run('showAutoFillWarnings(["時数がちがいます"]);'),
-    '完了（注意あり）': app => {
+    '自動入力の確認事項': app => () => app.run('showAutoFillWarnings(["時数がちがいます"]);'),
+    '完了（注意あり）': async app => {
       app.run('runShiftLessons({ subject: "国語" });');
-      last(app, 'shiftSubjectLessons').handlers.ok({ success: true, shifted: 3, discarded: 1, message: '1コマ消えました' });
+      await settle();
+      return () => last(app, 'shiftSubjectLessons').handlers.ok({ success: true, shifted: 3, discarded: 1, message: '1コマ消えました' });
     },
-    '保存の競合': app => { type(app); app.run('saveWeeklyPlan();'); save(app, CONFLICT); }
+    '同じ所が、ほかの画面でも直されていました': app => {
+      type(app);
+      app.run('saveWeeklyPlan();');
+      return () => save(app, { success: false, conflict: true, current: { days: elsewhere, revision: 'r9' } });
+    }
   };
-  for (const [title, notice] of Object.entries(notices)) {
+  for (const [title, ask] of Object.entries(notices)) {
     const app = open({ serverMethods: ['shiftSubjectLessons'] });
     app.answer = {};
-    let writing = true;
+    let writing = false;
     app.context.Swal.isVisible = () => writing;
-    notice(app);
+    const arrive = await ask(app);
+    writing = true;
+    arrive();
     app.clock.advance(5000);
     assert.deepEqual(app.dialogs, [], title);
     writing = false;

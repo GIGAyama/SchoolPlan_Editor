@@ -33,7 +33,7 @@ function fnBody(source, name) {
 test('週キャッシュの破棄は共通関数に集約されている', () => {
   const body = fnBody(multiClass, 'p2InvalidateWeekCache');
   assert.match(body, /p2ForgetWeeks_\(\)/);
-  assert.match(fnBody(multiClass, 'p2ForgetWeeks_'), /STATE\.performance\.weekCache = \{\}/);
+  assert.match(fnBody(multiClass, 'p2ForgetWeeks_'), /delete perf\.weekCache\[key\]/);
   // 週の内容が変われば単元進捗も変わる（同じ時間を二重に入力しないため）
   assert.match(body, /p2ForgetCounts_\(\)/);
   // サーバ側を書き換えた直後の読み直しなので、手元の編集より読み直しを優先する
@@ -50,13 +50,13 @@ test('画面を経由せずDBを書き換える操作は必ず週キャッシュ
   assert.match(fnBody(settings, 'applyTimetableToCurrentWeek'), /p2InvalidateWeekCache\(true\)/);
   assert.match(fnBody(settings, 'runBulkTransfer'), /p2InvalidateWeekCache\(true\)/);
   // 一括自動入力・単元のずらし（従来からの経路）
-  const clears = plan.match(/p2InvalidateWeekCache\(\)/g) || [];
-  assert.ok(clears.length >= 2, `expected weekCache clears in plan, got ${clears.length}`);
+  assert.match(fnBody(plan, 'runBatchAutoFill'), /p2InvalidateWeekCache\(true\)/);
+  assert.match(fnBody(plan, 'runShiftLessons'), /p2InvalidateWeekCache\(true\)/);
   // 復元とデータベースのクリアも、手元の週はもう古い（true＝手元の内容へは戻さず、読み直す）
   assert.match(fnBody(protectionCore, 'p3RestoreWeekUI'), /p2InvalidateWeekCache\(true\)/);
   assert.match(protectionOverrides, /clearDatabaseDataProtectedFromWeb[\s\S]{0,400}p2InvalidateWeekCache\(true\)/);
   // 行事PDFの反映は年間の複数週へ書き込む
-  assert.match(pdfImport, /p2InvalidateWeekCache\(\)/);
+  assert.match(fnBody(pdfImport, 'applyPdfPreview'), /closePdfPreview\(\);[\s\S]*p2InvalidateWeekCache\(true\);[\s\S]*catch/);
 });
 
 test('書き込む週は、確認の画面に出した週と同じになる', async () => {

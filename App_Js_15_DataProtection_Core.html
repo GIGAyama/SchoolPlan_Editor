@@ -4,10 +4,11 @@
     // ===== Phase 3: データ保全・復元 UI / 保護付き操作     =====
     // =========================================================
 
+    /** サーバの処理を Promise で呼び出します（runAfterSave_ を使う）。 */
     function p3CallServer(method) {
         var args = Array.prototype.slice.call(arguments, 1);
         return new Promise(function (resolve, reject) {
-            var runner = google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+            var runner = runAfterSave_().withSuccessHandler(resolve).withFailureHandler(reject);
             runner[method].apply(runner, args);
         });
     }
@@ -169,26 +170,33 @@
         }
     }
 
-    function p3CreateBackupUI(btn) {
+    async function p3CreateBackupUI(btn) {
         p3SetBusy(btn, true, 'バックアップ中...');
+        var isAllIn = await trySendAll_();
         p3CallServer('createFullBackupFromWeb', '設定画面から手動作成')
             .then(function (res) {
                 p3SetBusy(btn, false);
                 if (!res || !res.success) { showToast('error', (res && res.error) || 'バックアップ失敗'); return; }
                 showToast('success', res.message || 'バックアップを作成しました');
+                if (!isAllIn) warnLeftOut_('バックアップ');
                 p3LoadProtectionStatus(false);
             })
             .catch(function (e) { p3SetBusy(btn, false); _onCommError(e); });
     }
 
-    function p3CreateWeekRestorePointUI(btn) {
-        if (!STATE.mondayStr) { showToast('error', '表示中の週がありません'); return; }
+    async function p3CreateWeekRestorePointUI(btn) {
+        // 保存を待つあいだに、ほかの週や学級へ移ることがある
+        var mondayStr = STATE.mondayStr;
+        var sheetName = expectedClassSheetName();
+        if (!mondayStr) { showToast('error', '表示中の週がありません'); return; }
         p3SetBusy(btn, true, '保存中...');
-        p3CallServer('createWeekRestorePointFromWeb', STATE.mondayStr, '手動: 設定画面から作成')
+        var isAllIn = await trySendAll_();
+        p3CallServer('createWeekRestorePointFromWeb', mondayStr, '手動: 設定画面から作成', sheetName)
             .then(function (res) {
                 p3SetBusy(btn, false);
                 if (!res || !res.success) { showToast('error', (res && res.error) || '作成失敗'); return; }
                 showToast('success', res.message);
+                if (!isAllIn) warnLeftOut_('復元ポイント');
                 p3LoadProtectionStatus(false);
             })
             .catch(function (e) { p3SetBusy(btn, false); _onCommError(e); });
@@ -229,12 +237,23 @@
     }
 
     function p3RestoreWeekUI(snapshotId) {
-        p2OpenWhenReady_({ title: '復元内容を比較中...' }, function (onReady) {
+        p2OpenWhenReady_({ title: '復元内容を比較中...' }, async function (onReady) {
+            // 書いた内容は、比べる前に入れておく。あとから入れると、復元で消えるのに、下の一覧に出ない
+            if (!(await saveAllFirst_('restore'))) {
+                onReady({
+                    success: false, title: 'まだ復元できません',
+                    error: 'まだ保存できていない週案があります。保存できてから、もう一度お試しください。'
+                });
+                return;
+            }
             p3CallServer('previewWeekSnapshotFromWeb', snapshotId).then(onReady, function (e) {
                 onReady({ success: false, error: '通信エラー: ' + (e.message || String(e)) });
             });
         }, function (preview) {
-            if (!preview || !preview.success) { Swal.fire({ title: '比較失敗', text: (preview && preview.error) || '不明', icon: 'error' }); return; }
+            if (!preview || !preview.success) {
+                Swal.fire({ title: (preview && preview.title) || '比較失敗', text: (preview && preview.error) || '不明', icon: 'error' });
+                return;
+            }
             var changes = preview.changes || [];
             var diffHtml = changes.length
                 ? '<div style="max-height:260px;overflow:auto;text-align:left;border:1px solid var(--border);border-radius:6px;padding:8px;">'

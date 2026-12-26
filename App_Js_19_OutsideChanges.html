@@ -73,7 +73,7 @@
         };
         var call = function (left) {
             var mondayStr = displayedWeekMondayStr();
-            google.script.run
+            runAfterSave_()
                 .withSuccessHandler(function (answer) {
                     if (round !== outside.round) { finish(); return; } // 新しい確かめを、もう頼んである
                     // ほかの画面で学級が切り替えられた・学級のシートが見つからない。画面をそろえると、調べ直す（ocOnClassChanged）
@@ -213,7 +213,7 @@
         STATE.outside.oldWeek = null;
         if (displayedWeekMondayStr() === old.monday && STATE.weekData.revision === old.revision) return; // もう新しい
         p2InvalidateWeekCache();
-        reloadWeeklyPlan({ quiet: true });
+        loadWeeklyPlan({ quiet: true });
     }
 
     // ---------- 帯 ----------
@@ -260,9 +260,11 @@
         if (!box) return;
         var answer = STATE.outside.answer;
         var text = ocNoticeText_(answer);
-        box.hidden = !text;
-        document.getElementById('outsideNoticeText').textContent = text;
-        document.getElementById('outsideNoticeBtn').hidden = !ocNeedsChoice_(answer);
+        keepFieldInPlace_(function () {
+            box.hidden = !text;
+            document.getElementById('outsideNoticeText').textContent = text;
+            document.getElementById('outsideNoticeBtn').hidden = !ocNeedsChoice_(answer);
+        });
     }
 
     // ---------- 確かめる画面 ----------
@@ -455,7 +457,15 @@
         if (!button) return;
         var data = button.dataset;
         STATE.outside.place = ocPlaceOf_(button);
-        if (data.ocAction === 'post') { ocSend_('postHeldScheduleFromWeb'); return; }
+        if (data.ocAction === 'post') {
+            ocStartActing_(); // 保存を待つあいだに「投稿しない」も押せると、投稿してしまってから断ることになる
+            saveAllFirst_('classroom-post').then(function (ok) {
+                if (ok) { ocSend_('postHeldScheduleFromWeb'); return; }
+                STATE.outside.acting = false;
+                ocRenderDialog_(); // ボタンを、また押せるようにする
+            });
+            return;
+        }
         if (data.ocAction === 'dismiss-post') { ocSend_('acknowledgeAutoPostFailureFromWeb'); return; }
 
         var request = {
@@ -483,16 +493,21 @@
         });
     }
 
+    /** 答えが届くまで、ほかのボタンも押せないようにします。 */
+    function ocStartActing_() {
+        STATE.outside.acting = true;
+        ocShowActing_();
+        // 押したボタンは押せなくなり、フォーカスを失う。ダイアログの中に残しておく（Esc で閉じられるように）
+        if (document.getElementById('ocBody')) Swal.getPopup().focus();
+    }
+
     /** 送ります。答えを待つあいだに学級を切り替えたら、その答えは画面に出さず、いまの学級を調べ直します。 */
     function ocSend_(method, request) {
         var outside = STATE.outside;
         var round = ++outside.round;
-        outside.acting = true;
-        ocShowActing_();
-        // 押したボタンは押せなくなり、フォーカスを失う。ダイアログの中に残しておく（Esc で閉じられるように）
-        if (document.getElementById('ocBody')) Swal.getPopup().focus();
+        ocStartActing_();
 
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(function (res) {
                 outside.acting = false;
                 var failed = !res || !res.success;

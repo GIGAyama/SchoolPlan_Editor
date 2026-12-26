@@ -1,7 +1,7 @@
 <style>
     /* ===== アプリの外で変わった所（App_Js_19_OutsideChanges） ===== */
 
-    /* 週案の上に出す帯 */
+    /* 週案の上に出す帯（保存できていないときの知らせ #saveNotice も、同じ見た目） */
     .outside-notice {
         display: flex;
         align-items: center;
@@ -38,10 +38,17 @@
         display: none;
     }
 
+    /* 送っている途中の「いま送る」 */
+    .outside-notice .btn[aria-disabled="true"] {
+        opacity: 0.6;
+        cursor: progress;
+    }
+
     /* 低い画面（スマホ、とくに横向き）では、帯の分だけ週案の表がつぶれて見えなくなる。
        表の高さを残して、画面ごと縦に送れるようにする（送るのは #view-plan）。 */
     @media screen {
-        .outside-notice:not([hidden]) ~ .plan-layout {
+        .outside-notice:not([hidden]) ~ .plan-layout,
+        .outside-notice:not([hidden]) ~ .view .plan-layout {
             min-height: 340px;
         }
     }
@@ -203,7 +210,8 @@
         min-height: 44px;
     }
 
-    .oc-actions .btn-outline {
+    .oc-actions .btn-outline,
+    .outside-notice .btn-outline {
         border: 1px solid var(--text-sub);
     }
 
@@ -232,8 +240,13 @@
             padding: 8px 12px;
         }
 
+        .outside-notice-text {
+            flex-basis: 70%; /* ボタンは、次の行に並べる */
+        }
+
         .outside-notice .btn {
-            width: 100%;
+            flex: 1 1 auto;
+            white-space: nowrap;
         }
 
         .oc-lines > li {

@@ -204,17 +204,35 @@ test('夜をまたいだら、中身が同じでも描き直す（「きょう�
   assert.equal(app.renders.length, 0, '編集を始めた欄から、カーソルが外れます');
 });
 
-test('打ちはじめたあとに、ほかの端末で直した中身が届いても、打った文字は残る。保存すると、直されたことが分かる', () => {
-  const app = openPrepared();
-  app.clock.advance(60 * 1000);
-  app.run('navigateWeek(1); toggleEditMode();');
-  app.STATE.weekData.days[1].homework = '打ちかけ';
-  app.clock.advance(300);
-  giveWeeks(app, last(app, 'getWeeklyPlansV2'), 'ほかの端末で直した');
-  assert.equal(app.STATE.weekData.days[1].homework, '打ちかけ');
-  assert.equal(app.STATE.editMode, true);
-  app.run('saveWeeklyPlan();');
-  assert.equal(last(app, 'saveWeeklyPlanDataProtected').args[2], `r-${NEXT}-先に読んだ`, '読んだときの版で保存しないと、競合が分からない');
+test('打ちはじめたあとに、ほかの端末で直した中身が届いても、打った文字は残る。保存すると、どちらの直しも残る', async () => {
+  for (const field of ['homework', 'items']) { // ほかの端末で直したのが、同じマスか、ちがうマスか
+    const app = openPrepared();
+    const asked = [];
+    app.context.Swal.fire = options => { asked.push(options.title); return Promise.resolve({}); };
+    app.clock.advance(60 * 1000);
+    app.run('navigateWeek(1); toggleEditMode();');
+    app.STATE.weekData.days[1].homework = '打ちかけ';
+    app.clock.advance(300);
+    const read = last(app, 'getWeeklyPlansV2');
+    const weeks = read.args[0].map(monday => weekOf(app, monday, '先に読んだ'));
+    const now = weeks.find(week => week.mondayDateStr === NEXT);
+    now.days[1][field] = 'ほかの端末で直した';
+    now.revision = 'r-新しい';
+    read.handlers.ok({ success: true, sheetName: weeks[0].sheetName, weeks, skipped: [] });
+    assert.equal(app.STATE.weekData.days[1].homework, '打ちかけ');
+    assert.equal(app.STATE.editMode, true);
+
+    app.run('saveWeeklyPlan();');
+    app.clock.advance(2000);
+    const save = last(app, 'saveWeeklyPlanDataProtected');
+    if (field === 'homework') {
+      assert.equal(save, undefined, 'ほかの端末の直しを、たずねずに上書きしています');
+      assert.deepEqual(asked, ['同じ所が、ほかの画面でも直されていました']);
+    } else {
+      assert.deepEqual([save.args[1][1].homework, save.args[1][1].items, save.args[2]], ['打ちかけ', 'ほかの端末で直した', 'r-新しい']);
+      assert.deepEqual(asked, []);
+    }
+  }
 });
 
 test('保存する前に頼んだ読み込みが、保存のあとに届いても、古い内容へ戻さない', () => {
@@ -345,19 +363,19 @@ test('別の学級の週は、いまの学級の週として出さず、画面�
   assert.deepEqual(shown(app), [MONDAY, '2組の週案', false]);
 });
 
-test('保存しているあいだは、ほかの画面で切り替えられた学級へ移らない。保存の答えを受けてから移る', () => {
+test('保存しているあいだでも、ほかの画面で切り替えられた学級へ移る。書いた分は、書いた学級のシートへ送る', () => {
   const app = openPrepared();
   const classes = [{ sheetName: 'データベース', name: '1組' }, { sheetName: '2組', name: '2組' }];
   app.run(`STATE.multiClass = ${JSON.stringify({ enabled: true, activeSheet: 'データベース', classes })};`);
-  const follow = () => last(app, 'getMultiClassSettings').handlers.ok({ success: true, enabled: true, activeSheet: '2組', classes });
-  app.run('p2FollowClass_(function () { }); toggleEditMode(); saveWeeklyPlan();');
-  follow();
-  assert.equal(app.STATE.multiClass.activeSheet, 'データベース');
-  last(app, 'saveWeeklyPlanDataProtected').handlers.ok({ success: false, error: '学級が切り替えられています' });
-  app.clock.advance(10);
-  assert.equal(calls(app, 'getMultiClassSettings').length, 2);
-  follow();
+  app.run('p2FollowClass_(function () { }); toggleEditMode();');
+  app.STATE.weekData.days[1].homework = '1組の宿題';
+  app.run('saveWeeklyPlan();');
+  last(app, 'getMultiClassSettings').handlers.ok({ success: true, enabled: true, activeSheet: '2組', classes });
   assert.equal(app.STATE.multiClass.activeSheet, '2組');
+  const save = last(app, 'saveWeeklyPlanDataProtected');
+  assert.deepEqual([save.args[1][1].homework, save.args[4]], ['1組の宿題', 'データベース']);
+  save.handlers.ok({ success: true, updatedCount: 1, message: '1日分を保存しました', days: clone(save.args[1]), revision: 'r2' });
+  assert.equal(app.run('hasUnsavedWeeks_()'), false);
 });
 
 test('学級を切り替えると、答えに入ってきた週をすぐに出す', () => {
@@ -569,6 +587,35 @@ test('印刷の前に時数を読み直せなければ、前に読んだ時数�
   answer({ success: false, error: '読めません' });
   assert.deepEqual(printed(), [null]);
   assert.match(said(), /時数の表は空のまま印刷します/);
+});
+
+test('印刷する時数は、書いた内容の保存を待ってから数える。保存できていなければ、そう伝える', () => {
+  const SAVE = 'saveWeeklyPlanDataProtected';
+  const press = () => {
+    const app = openPrepared({ extraFiles: ['App_Js_03_Print.html'] });
+    app.run('printWeeklyPlanExec = function () { __printed.push(STATE.hoursSummaryData && STATE.hoursSummaryData.tag); }; __printed = []; toggleEditMode();');
+    app.STATE.weekData.days[0].event = '避難訓練';
+    app.run('saveWeeklyPlan(); printWhenReady_({ stats: true });');
+    app.clock.advance(20 * 1000); // 保存に時間がかかっている
+    assert.deepEqual([app.run('__printed.length'), calls(app, 'getHoursSummaries').length], [0, 0]);
+    app.toasts.length = 0;
+    return app;
+  };
+  const answer = app => {
+    app.clock.advance(0);
+    last(app, 'getHoursSummaries').handlers.ok({ success: true, sheetName: '', weeks: [{ data: { tag: '数えた' } }] });
+    assert.deepEqual([...app.run('__printed')], ['数えた']);
+    return app.toasts.map(([, text]) => text).join('／');
+  };
+  const app = press();
+  const save = last(app, SAVE);
+  save.handlers.ok({ success: true, updatedCount: 1, message: '保存しました', revision: 'r9', days: JSON.parse(JSON.stringify(save.args[1])) });
+  assert.doesNotMatch(answer(app), /入っていません/);
+
+  const cut = press();
+  last(cut, SAVE).handlers.fail(new Error('切れました'));
+  assert.match(answer(cut), /まだ保存できていない週案があります。その分は、時数の表に入っていません/);
+  assert.equal(calls(cut, SAVE).length, 1, '送れなかったばかりなのに、続けて送っています');
 });
 
 test('時数は、週をめくるたびには数えず、使うときに1回だけ頼む。書き換わったら数え直す', () => {

@@ -181,13 +181,13 @@ test('tasks, unit master rows, and newsletters use a recoverable trash', () => {
   assert.match(backend, /P3_AUTO_SNAPSHOT_MAX_PER_SCOPE_ = 10/);
 });
 
-test('frontend routes all week mutations through protected save API', () => {
-  const calls = frontend.match(/saveWeeklyPlanDataProtected/g) || [];
-  assert.ok(calls.length >= 2, `expected at least 2 protected save routes, got ${calls.length}`);
-  assert.match(frontend, /'auto-save'/);
-  assert.match(frontend, /'manual-save'/);
-  // 'view-mutation' は無くなった。閲覧モードは読むだけで、そこから保存は飛ばない。
-  assert.doesNotMatch(frontend, /'view-mutation'/);
+test('画面が週案を保存する道は、保護つきの1本だけ（書いた順に送る sendNextWeek_）', () => {
+  const calls = fs.readdirSync('.').filter(file => /^App.*\.html$/.test(file)).flatMap(file =>
+    [...fs.readFileSync(file, 'utf8').matchAll(/\.saveWeeklyPlanData\w+\(/g)].map(match => file + match[0]));
+  assert.deepEqual(calls, ['App_Js_21_Saving.html.saveWeeklyPlanDataProtected(']);
+  const saving = fs.readFileSync('App_Js_21_Saving.html', 'utf8');
+  assert.match(saving, /'auto-save'/);
+  assert.match(saving, /'manual-save'/);
 });
 
 test('frontend replaces hard deletes with trash or backup-protected operations', () => {
@@ -327,6 +327,7 @@ test('週の復元は、くらべる答えを待つあいだも閉じられる�
     const swal = app.context.Swal = createSwal(doc, app.clock.setTimeout);
     app.run('p3RestoreWeekUI("snap_1");');
     assert.equal(swal.asked[0].showCancelButton, true, '答えが来ないままだと、アプリを開き直すしかない');
+    await new Promise(resolve => setImmediate(resolve));
     if (isClosed) swal.close();
     app.clock.advance(1000);
     reply(app.inflight.at(-1).handlers);

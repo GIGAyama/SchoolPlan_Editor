@@ -17,7 +17,7 @@ const viewOf = (hours, patch = {}) => ({
 function boot() {
   const doc = createDocument('<span id="yearLabel"></span><div id="hoursContent"></div><div id="hoursSimContent"></div>'
     + '<button id="hoursRefreshBtn"><span class="material-symbols-outlined">refresh</span><span class="btn-label">更新</span></button>');
-  const app = bootClient({ document: doc, serverMethods: [VIEW] });
+  const app = bootClient({ document: doc, serverMethods: [VIEW, 'getOutsideChangesFromWeb'] });
   app.run(scriptBody('App_Js_05_Hours.html')); // 足場が止めている loadAnnualHoursView を、本物に戻す
   // 「読んだばかりか」を見るので、時計もいっしょに進める
   app.context.Date = class extends Date { static now() { return 1e12 + app.clock.now; } };
@@ -76,15 +76,65 @@ test('週案を保存したら、読んだばかりでも数え直す。保存�
   const app = boot();
   app.open();
   app.take().handlers.ok(viewOf(20));
-  app.run('p2UpdateCurrentWeekCache();'); // 保存できたときの合流点
+  app.run('p2ForgetCounts_();'); // 週案を保存したとき・まとめて書きかえたときの合流点
   app.open();
   assert.deepEqual([app.shown(), app.count()], ['20', 1]);
 
-  app.run('p2UpdateCurrentWeekCache();'); // 数えているあいだに、また保存した
+  app.run('p2ForgetCounts_();'); // 数えているあいだに、また保存した
   app.take().handlers.ok(viewOf(20));
   assert.deepEqual([app.shown(), app.button(), app.count()], ['20', '更新中…', 1], '数え直しを頼み直す');
   app.take().handlers.ok(viewOf(22));
   assert.deepEqual([app.shown(), app.button()], ['22', '更新']);
+});
+
+/** 週案に書いて「保存する」を押し、すぐに「時数」を開く。 */
+function saveAndOpen() {
+  const SAVE = 'saveWeeklyPlanDataProtected';
+  const app = boot();
+  app.run('loadHoursSummary = function () {}; toggleEditMode();');
+  app.STATE.weekData.days[0].event = '避難訓練';
+  app.run('saveWeeklyPlan();');
+  app.open();
+  app.saved = () => {
+    const call = app.take(SAVE);
+    call.handlers.ok({ success: true, updatedCount: 1, revision: 'r2', days: JSON.parse(JSON.stringify(call.args[1])) });
+    app.clock.advance(0);
+  };
+  app.cut = () => { app.take(SAVE).handlers.fail(new Error('NetworkError')); app.clock.advance(0); };
+  return app;
+}
+
+test('保存しながら開いたら、保存が済んでから、1回だけ数える。保存に時間がかかっても、読めなかったことにしない', () => {
+  const app = saveAndOpen();
+  assert.deepEqual([app.shown(), app.button(), app.count()], ['待ち', '更新中…', 0], '書いた分の入っていない時数になる');
+  app.clock.advance(69 * 1000);
+  assert.deepEqual([app.shown(), app.toastText()], ['待ち', '']);
+  app.saved();
+  assert.equal(app.count(), 1);
+  app.clock.advance(50 * 1000); // 読むほうのかぎりは、頼んだところから数える
+  app.take().handlers.ok(viewOf(22));
+  assert.deepEqual([app.shown(), app.button(), app.count()], ['22', '更新', 0], '同じものを、二度読んでいます');
+});
+
+test('保存できないあいだに開いた時数は、保存できたところで数え直す', () => {
+  const app = saveAndOpen();
+  app.cut();
+  app.take().handlers.ok(viewOf(20)); // 書いた分が、まだ入っていない
+  assert.equal(app.shown(), '20');
+  app.clock.advance(3000); // 送り直す
+  app.saved();
+  assert.deepEqual([app.shown(), app.button()], ['20', '更新中…']);
+  app.take().handlers.ok(viewOf(22));
+  assert.deepEqual([app.shown(), app.count()], ['22', 0]);
+
+  // ほかの画面へ移ったあとなら、読まない
+  const left = saveAndOpen();
+  left.cut();
+  left.take().handlers.ok(viewOf(20));
+  left.STATE.view = 'plan';
+  left.clock.advance(3000);
+  left.saved();
+  assert.equal(left.count(), 0);
 });
 
 test('「更新」は、読んだばかりでも数え直す。数えているあいだに続けて押しても、頼むのは1回', () => {
@@ -204,4 +254,30 @@ test('サーバー：月ごとの時数と年度末の見込みを、1回の読�
   assert.deepEqual(view.simulation, w.ok('getHoursSimulation', YEAR));
   assert.ok(view.simulation.rows.some(row => row.done + row.planned > 0));
   assert.equal(w.call(VIEW, 'x').success, false);
+});
+
+test('この画面で学級を切り替えているところに、切り替わったあとの時数が先に届いても、読めなかったとは言わない', () => {
+  const app = boot();
+  app.run('loadWeeklyPlan = function () {};');
+  app.run(/function loadHoursSummary\(\) \{[\s\S]*?\n    \}\n/.exec(scriptBody('App_Js_10_Settings.html'))[0]);
+  app.run('renderHoursSummary = function (hours) { __week = hours.tag; };');
+  app.open();
+  app.run('loadHoursSummary(); switchMultiClass("2組");');
+  const settings = { success: true, enabled: true, activeSheet: '2組', classes: app.STATE.multiClass.classes };
+  const hours = (n, tag) => {
+    app.take().handlers.ok(viewOf(n, { sheetName: '2組' }));
+    app.take('getHoursSummaries').handlers.ok({ success: true, sheetName: '2組', weeks: [{ data: { tag } }] });
+  };
+  const tellClass = () => { while (app.count('getMultiClassSettings')) app.take('getMultiClassSettings').handlers.ok(settings); };
+  hours(5, '頼み直す前');
+  tellClass();
+  app.clock.advance(3000);
+  assert.deepEqual([app.shown(), app.toastText()], ['待ち', '学級を切り替えています...']);
+
+  app.take('switchActiveClassFromWeb').handlers.ok(settings);
+  app.clock.advance(1000);
+  tellClass();
+  hours(6, '2組の週');
+  assert.deepEqual([app.shown(), app.button(), app.run('__week')], ['6', '更新', '2組の週']);
+  assert.deepEqual(app.toasts.filter(([type]) => type === 'error'), []);
 });
