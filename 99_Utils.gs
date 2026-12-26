@@ -686,6 +686,12 @@ function describeApiDisabledError_(apiName, code, message) {
       + `\n\n元のメッセージ: ${text}`;
   }
 
+  // 共有してもらっているスプレッドシートを、見ることしかできない・もう共有されていない
+  if (code === 403 && apiName === 'Google Sheets API' && /^The caller does not have permission/i.test(text)) {
+    return 'このスプレッドシートを読み書きする権限がありません。ほかの先生のスプレッドシートなら、「編集者」で共有されているか、持ち主に確かめてください。'
+      + `\n\n元のメッセージ: ${text}`;
+  }
+
   const disabled = code === 403
     && (/has not been used in project/i.test(text) || /it is disabled/i.test(text));
   if (!disabled) return `${apiName} (${code}): ${text}`;

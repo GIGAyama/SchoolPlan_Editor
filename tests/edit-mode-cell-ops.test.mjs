@@ -61,9 +61,6 @@ test('編集開始時のスナップショットで未保存判定とキャン�
   assert.match(fnBody('syncEditBaseline'), /STATE\.editBaseline = null/);
   // 出入りの全経路が通る updateEditUI でスナップショットを取り／捨てする
   assert.match(fnBody('updateEditUI'), /syncEditBaseline\(\)/);
-  // 保存が通ったら、スナップショットは保存された内容に置き換える（直後の cancelEdit が
-  // 保存前へ巻き戻さないように）。動きは week-data-integrity で確かめる
-  assert.match(fnBody('adoptSavedWeekDays'), /STATE\.editBaseline = .*JSON\.stringify\(saved\)/);
 });
 
 test('セル操作は入力欄の内容を取り込んでから days を読み書きする', () => {

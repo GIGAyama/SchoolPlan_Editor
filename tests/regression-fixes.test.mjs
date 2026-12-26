@@ -36,10 +36,10 @@ test('shared save-state variables remain declared in App_Js_02_Plan', () => {
 test('batch autofill and shift lessons use the protected save and clear the week cache', () => {
   assert.match(plan, /'batch-autofill'/);
   assert.match(plan, /'shift-lessons'/);
-  // 複数週を書き換える処理の後は他週のクライアントキャッシュを破棄する
-  // (破棄は p2InvalidateWeekCache に集約してある。App_Js_14_MultiClass 参照)
-  const clears = plan.match(/p2InvalidateWeekCache\(\)/g) || [];
-  assert.ok(clears.length >= 2, `expected weekCache clears after batch operations, got ${clears.length}`);
+  // 複数週を書き換える処理の後は、ほかの週の控えも捨てる。終わったときも、答えだけが届かなかったときも
+  // (捨てるのは p2InvalidateWeekCache に集約してある。App_Js_14_MultiClass 参照)
+  const clears = plan.match(/p2InvalidateWeekCache\(true\)/g) || [];
+  assert.equal(clears.length, 4);
 });
 
 test('only the guarded loadMasterData implementation remains', () => {
@@ -159,34 +159,4 @@ test('a revision mismatch is only a conflict when it would overwrite changes', (
   assert.match(fn, /current: \{ mondayDateStr, revision: currentRevision, days: beforeDays \}/);
   // 判定は変更適用後に行うが、書き込みより前であること
   assert.ok(fn.indexOf('conflict: true') < fn.indexOf('p2WriteChangedWeekRows_(dbSheet'));
-});
-
-test('every client save path goes through the serialization gate', () => {
-  assert.match(plan, /function beginSaveRequest/);
-  assert.match(plan, /function endSaveRequest/);
-  assert.match(plan, /function whenSaveIdle/);
-  assert.match(plan, /function adoptSavedWeekDays/);
-  for (const [name, source] of [['App_Js_14_MultiClass', multiClass],
-                                ['App_Js_15_DataProtection_Overrides', read('App_Js_15_DataProtection_Overrides.html')]]) {
-    const begins = source.match(/beginSaveRequest\(\)/g) || [];
-    const ends = source.match(/endSaveRequest\(\)/g) || [];
-    // 保存の入口は手動保存とタブ切替などの自動保存の2本
-    // （閲覧モードのセル操作の自動保存は、閲覧モードを読み取り専用にして無くなった）
-    assert.ok(begins.length >= 2, `${name}: expected the gate on manual/auto saves, got ${begins.length}`);
-    // 成功・失敗の両ハンドラで解放する(2経路×2)
-    assert.ok(ends.length >= 4, `${name}: expected endSaveRequest in both handlers, got ${ends.length}`);
-    assert.match(source, /adoptSavedWeekDays\(result, days/);
-  }
-  // 「保存してから実行」系も同じゲートを通す
-  assert.match(plan, /function saveCurrentWeekOnce/);
-  assert.match(plan, /await saveCurrentWeekOnce\('batch-autofill'\)/);
-  assert.match(plan, /await saveCurrentWeekOnce\('shift-lessons'\)/);
-});
-
-test('the conflict dialog shows what differs and offers a non-destructive choice', () => {
-  assert.match(plan, /function handleSaveConflict\(result, attemptedDays, overwrite\)/);
-  assert.match(plan, /function summarizeWeekDiff/);
-  const dialog = plan.slice(plan.indexOf('function handleSaveConflict'), plan.indexOf('// ====='  , plan.indexOf('function handleSaveConflict')));
-  assert.match(dialog, /denyButtonText: 'この内容で上書き'/);
-  assert.match(dialog, /cancelButtonText: '編集を続ける'/);
 });

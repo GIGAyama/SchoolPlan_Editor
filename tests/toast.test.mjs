@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-import { bootClient, makeClock, makeDays, scriptBody } from './helpers/webapp-sandbox.mjs';
+import { makeClock, scriptBody } from './helpers/webapp-sandbox.mjs';
 
 // トーストの回帰防止。
 //
@@ -150,73 +150,6 @@ test('マウスを乗せているあいだは消えない', () => {
 });
 
 // ===================================================
-// ===== 自動保存の往復中に打った文字を捨てない =====
-// ===================================================
-
-const WEEK = makeDays({ month: 8, firstDay: 24 });
-
-/** 編集モードに入り、「いまグリッドに入っている値」を手元で差し替えられるようにする。 */
-function bootEditing(protectedOverrides) {
-  const app = bootClient({ protectedOverrides });
-  app.run(`
-    STATE.mondayStr = '2026/08/24';
-    STATE.weekData = { success: true, mondayDateStr: '2026/08/24',
-      days: ${JSON.stringify(WEEK)}, revision: 'rev-1', weekNum: 20 };
-    STATE.editMode = true;
-    STATE.editBaseline = JSON.parse(JSON.stringify(STATE.weekData.days));
-    // グリッドの入力欄は DOM にしか無いので、その代わりに __live を見せる
-    __live = JSON.parse(JSON.stringify(STATE.weekData.days));
-    __live[0].event = '打ちかけの文字';
-    collectCurrentEditData = function () { return JSON.parse(JSON.stringify(__live)); };
-    __done = false;
-  `);
-  return app;
-}
-
-const saveCalls = app => app.inflight.filter(c => /^saveWeeklyPlanData/.test(c.name));
-
-/** 進行中の保存に「送った内容がそのまま入った」成功応答を返す。 */
-function respondSave(app, index) {
-  const call = saveCalls(app)[index];
-  call.handlers.ok({ success: true, days: call.args[1], revision: 'rev-' + (index + 2), message: '保存しました' });
-  app.clock.advance();
-}
-
-for (const protectedOverrides of [false, true]) {
-  const label = protectedOverrides ? '保護版' : '通常版';
-
-  test(`${label}: 自動保存の往復中に打った文字は、もう一度保存してから週を移る`, () => {
-    const app = bootEditing(protectedOverrides);
-    app.run('autoSaveAndThen(function () { __done = true; });');
-    app.clock.advance();
-    assert.equal(saveCalls(app).length, 1);
-
-    // 応答を待つあいだに続きを打つ
-    app.run("__live[0].event = '打ちかけの文字と、そのあとの続き';");
-    respondSave(app, 0);
-
-    assert.equal(saveCalls(app).length, 2, '往復中に打った文字が保存されずに捨てられます');
-    assert.equal(app.run('__done'), false, '保存し切る前に次の処理へ進んでいます');
-    assert.equal(saveCalls(app)[1].args[1][0].event, '打ちかけの文字と、そのあとの続き');
-
-    respondSave(app, 1);
-    assert.equal(app.run('__done'), true);
-    assert.equal(saveCalls(app).length, 2, '再保存が繰り返されています');
-    assert.equal(app.run('STATE.editMode'), false);
-  });
-
-  test(`${label}: 往復中に何も打っていなければ、保存は1回だけ`, () => {
-    const app = bootEditing(protectedOverrides);
-    app.run('autoSaveAndThen(function () { __done = true; });');
-    app.clock.advance();
-    respondSave(app, 0);
-
-    assert.equal(saveCalls(app).length, 1);
-    assert.equal(app.run('__done'), true);
-  });
-}
-
-// ===================================================
 // ===== 減らしたトーストが戻っていないこと =====
 // ===================================================
 
@@ -225,8 +158,7 @@ const read = file => fs.readFileSync(file, 'utf8');
 test('結果が画面に見えている成功通知は出さない', () => {
   const plan = read('App_Js_02_Plan.html');
   const core = read('App_Js_01_Core.html');
-  const overrides = read('App_Js_15_DataProtection_Overrides.html');
-  const multi = read('App_Js_14_MultiClass.html');
+  const saving = read('App_Js_21_Saving.html');
 
   // 単元を入れたことはセルを見れば分かる。しかもこれは往復のあとに遅れて出るため、
   // 次のコマの操作に割り込む（この不具合の発端）
@@ -235,14 +167,13 @@ test('結果が画面に見えている成功通知は出さない', () => {
   assert.doesNotMatch(plan, /↩ 元に戻しました|↪ やり直しました/);
   assert.doesNotMatch(plan, /空き時間の設定を解除しました|この時間を空き時間に設定しました/);
   assert.doesNotMatch(core, /の週を表示しました/);
-  // 保存中はボタン自身が「保存中...」に変わるので、トーストは重複
-  assert.doesNotMatch(overrides, /showToast\('info', '自動保存中|showToast\('info', '保存中\.\.\./);
-  assert.doesNotMatch(multi, /showToast\('info', '自動保存中|showToast\('info', '保存中\.\.\./);
+  // 保存中は、モードの横に「保存中...」と出る（refreshSaveStatus）ので、トーストは重複
+  assert.doesNotMatch(saving, /showToast\('info', '(自動)?保存中/);
 
   // 逆に、画面に何も変化が出ないものは残す
   assert.match(plan, /コマをコピーしました/);
   assert.match(plan, /元に戻せる操作がありません/);
-  assert.match(overrides, /自動保存失敗/);
-  // 中止したのが「保存」だけでなく「画面の切り替え」でもあることを言葉にする
-  assert.match(overrides, /教科名の入力に誤りがあるため自動保存できず、画面の切り替えを中止しました/);
+  // やめたのが「保存」だけでなく「画面の切り替え」でもあることを言葉にする
+  assert.match(saving, /教科名の入力に誤りがあるため、保存できません/);
+  assert.match(saving, /画面の切り替えは、やめました/);
 });

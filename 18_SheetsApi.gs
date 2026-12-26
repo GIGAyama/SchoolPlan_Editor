@@ -243,12 +243,23 @@ function sheetsFetch_(url, options, movesRows) {
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const startedAt = Date.now();
-    const response = UrlFetchApp.fetch(url, Object.assign({}, opts, {
-      headers: Object.assign({}, opts.headers || {}, {
-        Authorization: 'Bearer ' + ScriptApp.getOAuthToken()
-      }),
-      muteHttpExceptions: true
-    }));
+    let response;
+    try {
+      response = UrlFetchApp.fetch(url, Object.assign({}, opts, {
+        headers: Object.assign({}, opts.headers || {}, {
+          Authorization: 'Bearer ' + ScriptApp.getOAuthToken()
+        }),
+        muteHttpExceptions: true
+      }));
+    } catch (e) {
+      // 使う許しが無い・1日に使える回数を超えた、は、待っても直らない
+      if (/permission|権限|one day|1 ?日/i.test(e.message)) throw e;
+      // 答えのコードも届かない（時間切れ・つながらない）。5xx と同じ、一時的な不調
+      const lost = new Error('Google Sheets API へつながりませんでした（一時的な不調です）。少し待ってから、もう一度お試しください。'
+        + `\n\n元のメッセージ: ${e.message}`);
+      lost.isBusy = true;
+      throw lost;
+    }
     const elapsedMs = Date.now() - startedAt;
     SHEETS_FETCH_COUNT_++;
     SHEETS_FETCH_MS_ += elapsedMs;
@@ -276,7 +287,9 @@ function sheetsFetch_(url, options, movesRows) {
       // 何番めの範囲かを、前に書いてくることがある
       if (/Unable to parse range/.test(message)) sheetsForgetMeta_(url);
       // 「API がオンになっていない」「混み合っている」は、権限の問題と紛らわしいので言い換える
-      throw new Error(describeApiDisabledError_('Google Sheets API', code, message));
+      const failure = new Error(describeApiDisabledError_('Google Sheets API', code, message));
+      failure.isBusy = code === 429 || code >= 500; // 待てば直る見こみ
+      throw failure;
     }
     Utilities.sleep(sheetsRetryWaitMs_(code, response, attempt));
   }

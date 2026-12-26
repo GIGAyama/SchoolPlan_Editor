@@ -53,7 +53,7 @@
     function refreshReflectionBadge(onDone) {
         var sheetName = expectedClassSheetName();
         var finish = function (error) { if (onDone) onDone(error); };
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(function (res) {
                 if (!isShownClass_(sheetName)) {
                     // 待つあいだに学級を切り替えた。前の学級の分は使わない
@@ -222,7 +222,7 @@
         }
         var sheetName = expectedClassSheetName();
         var ask = function (onReady) {
-            google.script.run
+            runAfterSave_()
                 .withSuccessHandler(onReady)
                 .withFailureHandler(function (e) { onReady({ success: false, error: e.message }); })
                 .getReflectionContext(dateStr, sheetName);
@@ -389,7 +389,7 @@
 
     /** 振り返りを「保留（あとで書く）」として記録します。 */
     function deferReflectionRemote(dateStr, sheetName) {
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(function (res) {
                 if (res && res.success) {
                     showToast('info', '保留にしました。「振り返り」ボタンからいつでも再開できます。');
@@ -455,7 +455,7 @@
                 function (again) { saveReflectionAndFollowUp(dateStr, again, status, sheetName, known); }, current);
         };
         showToast('info', '振り返りを保存しています...');
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(function (res) {
                 if (!res.success) { failed(res.error, res.current); return; }
                 showToast('success', '振り返りを保存しました');
@@ -635,7 +635,7 @@
             offerUnsavedText_(mondayStr.slice(5) + ' の週のまとめ', message, text,
                 function (again) { saveWeekSummaryText_(mondayStr, again, sheetName); });
         };
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(function (r) {
                 if (!r.success) { failed(r.error); return; }
                 showToast('success', '週まとめを保存しました');
@@ -678,7 +678,7 @@
      */
     function regenerateWeeklySummary(mondayStr, force, sheetName) {
         showToast('info', 'AIが週まとめを作成しています...');
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(function (res) {
                 if (!isShownClass_(sheetName)) {
                     // ここで開くと、前の学級のまとめを、いまの学級へ保存してしまう

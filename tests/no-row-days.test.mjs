@@ -1,5 +1,5 @@
-// 週案のシートに行の無い日（年度の外の週、アプリの外で行が消された日）に打った文字が、
-// 「保存しました」と出たあとにだまって消えないことの検査。
+// 週案のシートに行の無い日（年度の外の週、アプリの外で行が消された日）や、列の無い欄（「登校前」の列が
+// できる前に作ったシートなど）に打った文字が、「保存しました」と出たあとにだまって消えないことの検査。
 //
 // 以前は、教科のほかの欄（宿題など）は何も言わずに捨て、教科を打った日は成功の知らせの
 // うしろに「（DB未登録日: …）」と足すだけだった。画面は保存後の内容で描き直すので、
@@ -70,6 +70,58 @@ test('画面を開いたあとで行が戻っていれば、その行に保存�
   const result = w.call('saveWeeklyPlanDataProtected', MONDAY, week.days, latest.revision, 'web', PLAN);
   assert.equal(result.success, true, result.error);
   assert.equal(w.get(FRI, '宿題'), '音読');
+});
+
+test('「登校前」などの列が無いシートで、その欄に打ってあったら、保存できなかったわけを知らせ、列を足せば書ける', () => {
+  const removeColumn = (w, heading) => {
+    const column = w.column(PLAN, heading);
+    w.sheet(PLAN).grid.forEach(row => row && row.splice(column, 1));
+    w.world.userCache.clear();
+  };
+  for (const [heading, field] of [['登校前', 'preclass'], ['中休み', 'recess1'], ['昼休み', 'recess2']]) {
+    const w = outsideWorld();
+    removeColumn(w, heading);
+    const week = w.ok('getWeeklyPlanDataV2', MONDAY);
+    week.days[3].homework = '計算ドリル';
+    week.days[3][field] = '読み聞かせ';
+    const before = w.texts(PLAN);
+    const refused = save(w, week);
+    assert.equal(refused.success, false, heading);
+    assert.ok(refused.error.startsWith(`シート「${PLAN}」に「${heading}」の列が無いので、そこに書いた文字を保存できません。`), refused.error);
+    assert.deepEqual(w.texts(PLAN), before, `${heading}: 半分だけ書かれていないこと`);
+
+    // 知らせに書いてあるとおり、文字を消すか、右のはしに列を足すと、書ける
+    const [header] = w.sheet(PLAN).grid;
+    const width = Math.max(...w.sheet(PLAN).grid.map(row => (row ? row.length : 0)));
+    while (header.length < width) header.push('');
+    header.push(heading);
+    assert.equal(save(w, week).success, true, `${heading}: 列を足しても保存できません`);
+    assert.deepEqual([w.get(THU, heading), w.get(THU, '宿題')], ['読み聞かせ', '計算ドリル']);
+  }
+
+  // 列が無くても、その欄に何も打っていなければ、いつもどおり保存できる。2つ無ければ、2つとも言う
+  const w = outsideWorld();
+  removeColumn(w, '登校前');
+  removeColumn(w, '昼休み');
+  const week = w.ok('getWeeklyPlanDataV2', MONDAY);
+  Object.assign(week.days[3], { homework: '計算ドリル', preclass: ' ' });
+  const saved = save(w, week);
+  assert.equal(saved.success, true, saved.error);
+  assert.equal(w.get(THU, '宿題'), '計算ドリル');
+  Object.assign(week.days[2], { preclass: '読み聞かせ', recess2: '委員会' });
+  assert.match(save(w, { ...week, revision: saved.revision }).error, /に「登校前」「昼休み」の列が無い.*「登校前」「昼休み」と入れるか/);
+});
+
+test('列の無くなった欄の文字が復元ポイントに入っていても、ほかの欄は戻せる', () => {
+  const w = outsideWorld();
+  w.saveWeek(days => { days[3].preclass = '読み聞かせ'; });
+  w.ok('createWeekRestorePointFromWeb', MONDAY, '確かめ用');
+  w.saveWeek(days => { days[3].homework = '計算ドリル'; });
+  w.sheet(PLAN).grid[0][w.column(PLAN, '登校前')] = 'メモ';
+  w.world.userCache.clear();
+  const point = w.ok('listRestorePointsFromWeb', 20).items.find(item => /確かめ用/.test(item.label));
+  w.ok('restoreWeekSnapshotFromWeb', point.id);
+  assert.equal(w.get(THU, '宿題'), '漢字ドリル');
 });
 
 test('復元ポイントから戻すとき、行の無い日があれば、戻していないことを知らせてほかの日を戻す', () => {

@@ -59,7 +59,8 @@ test('Sheets ラッパーは OAuth トークン付きで REST API v4 を呼ぶ',
   // 2xx 以外を握りつぶすと、権限不足が「成功」に見えてしまう
   assert.match(api, /muteHttpExceptions:\s*true/);
   // 「API がオンになっていない」は権限の問題と紛らわしいので言い換えて投げる
-  assert.match(api, /throw new Error\(describeApiDisabledError_\('Google Sheets API'/);
+  assert.match(api, /new Error\(describeApiDisabledError_\('Google Sheets API'/);
+  assert.match(api, /throw failure;/);
 });
 
 test('マニフェストがフル drive スコープを要求していない', () => {

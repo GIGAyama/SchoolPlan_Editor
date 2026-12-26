@@ -65,7 +65,6 @@ test('client bootstrap uses one critical request and V2 week APIs', async () => 
   assert.match(source, /\.getAppBootstrapV2\(\{ quick: true \}\)/);
   assert.match(source, /\.getDeferredBootstrapV2\(\)/);
   assert.match(source, /\.getWeeklyPlanDataV2\(mondayStr\)/);
-  assert.match(source, /\.saveWeeklyPlanDataV2\(/);
   assert.match(source, /weekRequestSeq/);
 });
 

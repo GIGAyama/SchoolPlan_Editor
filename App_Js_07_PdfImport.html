@@ -22,7 +22,7 @@
     function pdfRunServer_(method) {
         var args = Array.prototype.slice.call(arguments, 1);
         return new Promise(function (resolve, reject) {
-            var runner = google.script.run
+            var runner = runAfterSave_()
                 .withSuccessHandler(resolve)
                 .withFailureHandler(function (e) {
                     reject(new Error(e && e.message ? e.message : '通信エラーが発生しました'));
@@ -720,11 +720,13 @@
                 });
             });
             if (events.length === 0) { showToast('error', '反映する予定がありません。'); return; }
+            var sheetName = PDF_PREVIEW.sheetName; // 保存を待つあいだに、別の PDF を開くことがある
 
             applyBtn.disabled = true;
             applyBtn.innerHTML = '<span class="material-symbols-outlined fs-6 spin" style="vertical-align:text-bottom;">progress_activity</span> 反映中...';
             try {
-                var res = await pdfRunServer_('applyExtractedEventsFromWeb', events, PDF_PREVIEW.sheetName);
+                if (!(await saveAllFirst_('events'))) return;
+                var res = await pdfRunServer_('applyExtractedEventsFromWeb', events, sheetName);
                 if (!res || !res.success) throw new Error((res && res.error) || '反映に失敗しました。');
                 closePdfPreview();
                 clearAppliedPdfResults_(type);
@@ -737,13 +739,9 @@
                 whenNoDialog_(function () {
                     Swal.fire({ icon: 'success', title: '反映が完了しました', html: lines.join('<br>'), confirmButtonColor: '#1a73e8' });
                 });
-                // 行事は年間の複数週へ書き込まれる。手元の週キャッシュを残すと、
-                // 週を移動したときに反映前の内容が出てしまうため全て捨てる。
-                if (typeof p2InvalidateWeekCache === 'function') p2InvalidateWeekCache();
-                // 表示中の週案に反映結果を反映
-                if (STATE.mondayStr && typeof reloadWeeklyPlan === 'function') {
-                    try { reloadWeeklyPlan(); } catch (e) { }
-                }
+                // 行事は年間の複数週へ書き込まれる。手元の週の控えを残すと、
+                // 週を移動したときに反映前の内容が出てしまうため全て捨て、表示中の週も読み直す。
+                p2InvalidateWeekCache(true);
             } catch (e) {
                 showToast('error', 'エラー: ' + e.message);
                 p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない。いまの内容を読み直す

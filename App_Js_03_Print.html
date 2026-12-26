@@ -140,14 +140,19 @@
         setPrintButtonBusy_(true);
         p2AfterWeekCheck_(p2Within_(PRINT_WAIT_MS, function () {
             if (!opts.stats) { print(null); return; }
-            p2WithHours_(mondayStr, p2Within_(PRINT_WAIT_MS, function (hours) {
-                var last = hours || hoursStore_.last(mondayStr);
-                if (!hours) {
-                    showToast('warning', last ? '時数を読み直せなかったので、前に読んだ時数で印刷します。'
-                        : '時数を読み込めなかったので、時数の表は空のまま印刷します。');
-                }
-                print(last);
-            }));
+            // 書いた内容の保存を待つ時間は、かぎりに入れない（いま直した分が入っていない時数を刷ってしまう）
+            afterSave_(function () {
+                p2WithHours_(mondayStr, p2Within_(PRINT_WAIT_MS, function (hours) {
+                    var last = hours || hoursStore_.last(mondayStr);
+                    if (!hours) {
+                        showToast('warning', last ? '時数を読み直せなかったので、前に読んだ時数で印刷します。'
+                            : '時数を読み込めなかったので、時数の表は空のまま印刷します。');
+                    } else if (hasUnsavedWeeks_()) {
+                        warnLeftOut_('時数の表');
+                    }
+                    print(last);
+                }));
+            });
         }));
     }
 

@@ -50,11 +50,11 @@
     // ===== （旧スプレッドシートメニュー機能のWebボタン化） =====
     // =========================================================
 
-    /** google.script.run を Promise 化して呼び出す薄いラッパー。 */
+    /** サーバの処理を Promise で呼び出す薄いラッパー（runAfterSave_ を使う）。 */
     function _callServerAsync(method) {
         var args = Array.prototype.slice.call(arguments, 1);
         return new Promise(function (resolve, reject) {
-            var runner = google.script.run
+            var runner = runAfterSave_()
                 .withSuccessHandler(resolve)
                 .withFailureHandler(reject);
             runner[method].apply(runner, args);
@@ -73,15 +73,17 @@
     /**
      * ツール系ボタンの共通実行ヘルパー。
      * 確認ダイアログ → ボタンのローディング表示 → サーバ呼び出し → トースト/ステータス更新。
+     * opts.saveFirst（保存のきっかけの名前）があれば、書いた週案をすべて保存してから呼び出す。
      */
     function _runToolAction(btn, opts) {
-        function exec() {
+        async function exec() {
             var orig = btn ? btn.innerHTML : '';
             if (btn) {
                 btn.disabled = true;
                 btn.innerHTML = '<span class="material-symbols-outlined fs-6">hourglass_empty</span> ' + (opts.busyLabel || '実行中...');
             }
             function restore() { if (btn) { btn.disabled = false; btn.innerHTML = orig; } }
+            if (opts.saveFirst && !(await saveAllFirst_(opts.saveFirst))) { restore(); return; }
             _callServerAsync.apply(null, [opts.method].concat(opts.args || []))
                 .then(function (res) {
                     restore();
@@ -128,6 +130,7 @@
     function postScheduleToClassroomWeb(btn) {
         _runToolAction(btn, {
             method: 'postScheduleToClassroomFromWeb',
+            saveFirst: 'classroom-post',
             args: ['', expectedClassSheetName()],
             busyLabel: '投稿中...',
             confirmTitle: '明日の予定を投稿',
@@ -202,6 +205,7 @@
                 if (result.isConfirmed) {
                     _runToolAction(btn, {
                         method: 'postScheduleToClassroomFromWeb',
+                        saveFirst: 'classroom-post',
                         args: [result.value, sheetName],
                         busyLabel: '投稿中...',
                         onDone: ocCheckOutside
@@ -209,6 +213,7 @@
                 } else if (result.isDenied) {
                     _runToolAction(btn, {
                         method: 'postScheduleToClassroomFromWeb',
+                        saveFirst: 'classroom-post',
                         args: ['', sheetName],
                         busyLabel: '投稿中...',
                         onDone: ocCheckOutside
@@ -509,7 +514,11 @@
 
         // 3) 年間カレンダー生成（チェック時のみ）
         var calendarMessage = '';
-        if (wiz.genCalendar && wiz.calYear && wiz.calStartMonday) {
+        var wantsCalendar = wiz.genCalendar && wiz.calYear && wiz.calStartMonday;
+        if (wantsCalendar && !(await saveAllFirst_('calendar'))) {
+            calendarMessage = '<br>⚠ まだ保存できていない週案があるため、年間カレンダーは生成していません。'
+                + '<br>保存できてから、設定タブの「年間カレンダー生成機能」で生成できます。';
+        } else if (wantsCalendar) {
             showToast('info', '年間カレンダーを生成しています...（数秒〜十数秒かかります）');
             var calResult = await new Promise(function (resolve) {
                 google.script.run

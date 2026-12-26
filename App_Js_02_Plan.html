@@ -1031,8 +1031,6 @@
         STATE.editMode = !!on;
         updateEditUI(); // syncEditBaseline() が編集開始時のスナップショットを取り／捨てする
         if (STATE.weekData && STATE.weekData.days) renderWeekGrid(STATE.weekData.days);
-        // 書きかけは、もう保存したか、捨てたか。前の「保存できませんでした」が残ると、まだ直っていないように見える
-        if (!on) markSaveOutcome('');
     }
 
     // 閲覧モードで書き換えようとしたときの案内。閲覧モードは読むだけと決めたので、
@@ -1078,11 +1076,9 @@
         p2PrepareUnitProgress_(); // まだ読んでいない・だいぶ前に読んだなら、いまのうちに読んでおく
     }
     function cancelEdit() {
-        // 送ってある内容は、もうシートに入る。前の内容へ戻して見せると、保存されていないように見える
-        if (isSaveInFlight()) { showToast('info', '保存中です。完了までお待ちください。'); return; }
         exitEditMode();
         // 編集しているあいだに、一括転記などでシートの方が書きかわっていたら、いまの内容を読み直す
-        if (STATE.weekDataStale && STATE.weekData) reloadWeeklyPlan({ quiet: true });
+        if (STATE.weekDataStale && STATE.weekData) loadWeeklyPlan({ quiet: true });
     }
 
     /**
@@ -1090,7 +1086,7 @@
      * 日本語の変換をやめる Esc や、欄の外で打った「e」が、そのまま「打った内容を全部捨てる」になっていました。
      */
     function askThenCancelEdit() {
-        if (isSaveInFlight() || !hasUnsavedChanges()) { cancelEdit(); return; }
+        if (!hasUnsavedChanges()) { cancelEdit(); return; }
         Swal.fire({
             icon: 'warning',
             title: '編集をやめますか？',
@@ -1114,7 +1110,6 @@
         var baseline = STATE.editBaseline; // updateEditUI() が捨てる前に受け取る
         if (baseline && STATE.weekData) {
             STATE.weekData.days = baseline;
-            markWeekDaysMutated();
         }
         // 履歴も一緒に捨てる。days をスナップショットへ巻き戻したので、その途中の状態を
         // 指す履歴を残すと、次に編集モードへ入って「元に戻す」を押した瞬間に、
@@ -1182,35 +1177,9 @@
     }
 
     // ===== 編集中の入力データを回収 =====
-    /**
-     * 送信済みの週データと、いまのグリッドの中身が食い違っているかを返します。
-     *
-     * グリッドの入力欄には blur/change の書き戻しが無く、値は DOM にしかありません。
-     * 保存のサーバ往復（1〜3秒）のあいだに打たれた文字は送信済みのスナップショットに
-     * 入っていないため、そのまま編集モードを抜けて描き直すと消えてしまいます。
-     * 保存の成功時にこれで確かめて、食い違っていれば保存し直します。保存し直しているあいだも
-     * 打てるので、食い違いが無くなるまで続けます（1回で打ち切ると、2回目の往復のあいだに
-     * 打った文字が、「保存しました」と出たあとに消える）。
-     */
-    function gridDiffersFromSaved(days) {
-        if (!days) return false;
-        var now = collectCurrentEditData();
-        if (!now) return false;
-        return typedPartOf_(now) !== typedPartOf_(days);
-    }
 
     /** 表の入力欄のうち、1日に1つずつあるもの（ほかに、校時ごとの教科・単元・内容がある）。 */
     var DAY_FIELDS = ['event', 'preclass', 'morning', 'recess1', 'recess2', 'afterschool', 'homework', 'items'];
-
-    /**
-     * 週の中身のうち、表に打って保存する欄だけを、くらべられる文字にします。
-     * 振り返りと週まとめは別に保存する。いっしょにくらべると、それを書いただけで「打った文字がある」ことになる。
-     */
-    function typedPartOf_(days) {
-        return JSON.stringify(days.map(function (day) {
-            return DAY_FIELDS.map(function (field) { return day[field]; }).concat(day.periods);
-        }));
-    }
 
     /**
      * 入力欄の値を返します。先生がさわっていなければ、元の値のまま返します。
@@ -1258,7 +1227,7 @@
     // days と比べると、それらの操作の結果が“変更なし”に見えて保存されずに消える。
     function hasUnsavedChanges() {
         if (!STATE.editMode || !STATE.weekData) return false;
-        return typedPartOf_(collectCurrentEditData()) !== typedPartOf_(savedWeekDays());
+        return changedCells_(savedWeekDays(), collectCurrentEditData()).length > 0;
     }
 
     /** 編集を始めた時の週の内容（＝いまシートに入っているはずの内容）を返します。 */
@@ -1286,302 +1255,6 @@
     function displayedWeekMondayStr() {
         if (STATE.weekData && STATE.weekData.mondayDateStr) return STATE.weekData.mondayDateStr;
         return STATE.mondayStr;
-    }
-
-    // ===== 保存系の状態変数 =====
-    // autoSaveAndThen / saveWeeklyPlan は App_Js_14_MultiClass(V2)で定義され、
-    // App_Js_15_DataProtection_Overrides(保護版)が最終実装になる。
-
-    // ===== 手元の週データを書き換えた回数 =====
-    // 保存はGASの往復に数秒かかることがある。編集モードのセル操作（⋮ / 右クリックの
-    // ペースト・クリア・入れ替え・元に戻す）は入力欄ではなく STATE.weekData.days を
-    // 直接書き換えるので、「保存する」を押したあとの往復中にも実行できてしまう。
-    // その状態で応答（＝保存した時点の内容）を取り込むと、待つあいだに行った操作が
-    // まとめて巻き戻る。保存要求を出した時点の回数を控えておき、応答時に変わっていたら
-    // 取り込まない。
-    var _weekDaysMutationSeq = 0;
-
-    /** セル操作などで STATE.weekData.days を書き換えたことを記録します。 */
-    function markWeekDaysMutated() {
-        _weekDaysMutationSeq++;
-    }
-
-    /** いまの書き換え回数。保存要求を出す側が控え、応答時に見比べます。 */
-    function weekDaysMutationSeq() {
-        return _weekDaysMutationSeq;
-    }
-
-    // ===== 保存要求の直列化 =====
-    // 手動保存・画面切替の自動保存・閲覧モードの自動保存が同時に飛ぶと、
-    // 後から届いた方は「保存前のリビジョン」を持ったままサーバへ届くため、
-    // 実際には自分の保存が反映されただけなのに競合と判定されてしまう。
-    // 保存は必ずこのゲートを通し、1件ずつ順番に実行する。
-    var _saveInFlight = false;
-    var _afterSaveQueue = [];
-
-    /** 保存要求を開始できるなら true。既に別の保存が飛んでいるなら false。 */
-    function beginSaveRequest() {
-        if (_saveInFlight) return false;
-        _saveInFlight = true;
-        refreshSaveStatus();
-        return true;
-    }
-
-    /**
-     * 保存要求の完了を通知し、待たせていた処理を実行する。
-     * 待機処理は必ず次のタスクで実行する。応答ハンドラの途中で呼ばれても、
-     * リビジョン反映などハンドラ内の後続処理が終わってから動くようにするため。
-     */
-    function endSaveRequest() {
-        _saveInFlight = false;
-        if (!_afterSaveQueue.length) { refreshSaveStatus(); return; }
-        setTimeout(function () {
-            var queued = _afterSaveQueue;
-            _afterSaveQueue = [];
-            queued.forEach(function (fn) {
-                try { fn(); } catch (e) { /* 後続処理の失敗で他の待機処理を止めない */ }
-            });
-            refreshSaveStatus();
-        }, 0);
-        // 待たせている処理が次の保存を始めることがあるため、ここでは
-        // 「まだ終わっていない」ままにしておく（saveStatusBusy が待ち行列も見る）。
-        refreshSaveStatus();
-    }
-
-    /** 保存が飛んでいなければ即時、飛んでいれば完了後に実行する。 */
-    function whenSaveIdle(fn) {
-        if (!_saveInFlight) { fn(); return; }
-        _afterSaveQueue.push(fn);
-    }
-
-    /** 保存中かどうか（進行中の保存があるあいだの二重送信抑止に使う）。 */
-    function isSaveInFlight() {
-        return _saveInFlight;
-    }
-
-    // ===== 保存中の表示 =====
-    // 手動保存は「保存する」ボタンが「保存中...」に変わるので分かる。
-    // ところが自動保存（週移動前・閲覧モードのセル操作）はボタンを通らないため、
-    // 数秒かかる往復のあいだ、保存が動いていることが画面のどこにも出ていなかった。
-    // 保存の入口・出口はすべてこのファイルのゲートを通るので、表示もここから決める。
-    var _saveStatusOutcome = '';   // '' | 'saved' | 'error'
-    var _saveStatusMessage = '';
-    var _saveStatusHideTimer = null;
-    // 「保存しました」を出しておく時間。失敗の表示は消さない（気づかないまま離れないように）。
-    var SAVE_STATUS_DONE_MS = 2600;
-
-    /**
-     * まだ終わっていない保存があるか。
-     * 送信中だけでなく、ディレイ待ち・待ち行列に入っているものも「保存中」に含める。
-     * 利用者から見れば、どれも「操作したのにまだ保存されていない」時間である。
-     */
-    function saveStatusBusy() {
-        return _saveInFlight || _afterSaveQueue.length > 0;
-    }
-
-    /**
-     * 保存の結果を控えます（表示の更新は refreshSaveStatus が行う）。
-     * @param {string} outcome 'saved' なら成功、'error' なら失敗
-     * @param {string} [message] 画面に出す短い文言。省略時は既定の文言
-     */
-    function markSaveOutcome(outcome, message) {
-        _saveStatusOutcome = outcome;
-        _saveStatusMessage = message || '';
-        refreshSaveStatus();
-    }
-
-    /** いまの保存の状態を編集ツールバーへ描き直します。 */
-    function refreshSaveStatus() {
-        var el = document.getElementById('saveStatus');
-        if (!el) return;
-        if (_saveStatusHideTimer) { clearTimeout(_saveStatusHideTimer); _saveStatusHideTimer = null; }
-
-        var state = '';
-        var icon = '';
-        var label = '';
-        if (saveStatusBusy()) {
-            state = 'is-saving'; icon = 'progress_activity'; label = '保存中...';
-        } else if (_saveStatusOutcome === 'error') {
-            state = 'is-error'; icon = 'error'; label = _saveStatusMessage || '保存できませんでした';
-        } else if (_saveStatusOutcome === 'saved') {
-            state = 'is-saved'; icon = 'check_circle'; label = _saveStatusMessage || '保存しました';
-        } else {
-            el.style.display = 'none';
-            return;
-        }
-
-        el.className = 'save-status ' + state;
-        el.style.display = 'inline-flex';
-        var iconEl = el.querySelector('.save-status-icon');
-        if (iconEl) iconEl.textContent = icon;
-        var textEl = document.getElementById('saveStatusText');
-        if (textEl) textEl.textContent = label;
-
-        if (state === 'is-saved') {
-            _saveStatusHideTimer = setTimeout(function () {
-                _saveStatusHideTimer = null;
-                if (_saveStatusOutcome === 'saved') { _saveStatusOutcome = ''; _saveStatusMessage = ''; }
-                refreshSaveStatus();
-            }, SAVE_STATUS_DONE_MS);
-        }
-    }
-
-    // ===== 保存結果の取り込み =====
-    // サーバは「シートに実際に入った値」を days で返す。スプレッドシートが
-    // 入力を解釈し直した場合（"007"→7 など）に手元の値がずれ続けないよう、
-    // 保存成功時は返ってきた値で手元のデータを揃える。
-    // @param {number} [mutationSeq] 保存要求を出した時点の weekDaysMutationSeq()。
-    //   応答が返るまでに手元を書き換えていたら、サーバの返した「保存時点の内容」で
-    //   上書きしない（応答待ちのあいだに行ったセル操作がまとめて巻き戻るのを防ぐ）。
-    //   取り込まなかった分は、後続の保存が最新の内容を送り直すことで揃う。
-    function adoptSavedWeekDays(result, fallbackDays, weekData, mutationSeq) {
-        var target = weekData || STATE.weekData;
-        if (!target) return false;
-        var stale = (mutationSeq !== undefined && mutationSeq !== null
-            && mutationSeq !== weekDaysMutationSeq());
-        var saved = (result && result.days && result.days.length) ? result.days : fallbackDays;
-        // 保存が通った時点で「編集を始めた時の内容」は保存された内容に置き換わる。前のまま残すと、
-        // 直後の cancelEdit() が保存前の状態へ巻き戻してしまう。空にもしない。空のまま編集が続くと
-        // （待つあいだに打った分の保存に失敗したときなど）、次のセル操作で画面の内容が
-        // そのまま「保存済み」と見なされ、週を移ったときに黙って消える。
-        if (target === STATE.weekData) {
-            STATE.editBaseline = (stale || STATE.editMode) ? JSON.parse(JSON.stringify(saved)) : null;
-            STATE.weekDataStale = false;
-        }
-        target.revision = result.revision;
-        if (stale) return false;
-        var normalized = JSON.stringify(saved) !== JSON.stringify(target.days);
-        target.days = saved;
-        return normalized;
-    }
-
-    /**
-     * 現在の編集内容を保存し、成否を Promise で返します。
-     * 「保存してから実行する」系の操作（一括自動入力・コマ移動）の前処理で使い、
-     * 他の保存と重ならないよう保存ゲートを通します。
-     */
-    function saveCurrentWeekOnce(source) {
-        return new Promise(function (resolve) {
-            if (!STATE.weekData) { resolve(false); return; }
-            var run = function () {
-                // 週の移動を待っているあいだに押されると、順番が来たときには、先の自動保存で編集は終わっている。
-                // 打った内容はその保存で入ったので、ここではもう送らない（送ると、その答えを、移った先の週に入れてしまう）
-                if (!STATE.editMode) { resolve(true); return; }
-                var days = collectCurrentEditData();
-                var mutationSeq = weekDaysMutationSeq();
-                if (!beginSaveRequest()) { whenSaveIdle(run); return; }
-                var monday = displayedWeekMondayStr();
-                google.script.run
-                    .withSuccessHandler(function (result) {
-                        endSaveRequest();
-                        if (typeof p2LogTiming === 'function') p2LogTiming('保存してから実行（' + source + '）', result);
-                        if (result.success) {
-                            adoptSavedWeekDays(result, days, null, mutationSeq);
-                            if (typeof p2UpdateCurrentWeekCache === 'function') p2UpdateCurrentWeekCache();
-                            // 往復のあいだに打たれた文字があれば、その分も保存してから閉じる
-                            if (gridDiffersFromSaved(days)) { run(); return; }
-                            cancelEdit();
-                            markSaveOutcome('saved');
-                            showToast('success', result.message);
-                            resolve(true);
-                        } else if (result.conflict) {
-                            markSaveOutcome('error', '保存の競合');
-                            handleSaveConflict(result, days);
-                            resolve(false);
-                        } else {
-                            markSaveOutcome('error');
-                            showToast('error', '保存失敗: ' + result.error);
-                            resolve(false);
-                        }
-                    })
-                    .withFailureHandler(function (e) {
-                        endSaveRequest();
-                        p2SaveUnanswered_(monday);
-                        markSaveOutcome('error', '保存できませんでした（通信エラー）');
-                        showToast('error', '通信エラー: ' + e.message);
-                        resolve(false);
-                    })
-                    .saveWeeklyPlanDataProtected(monday, days, STATE.weekData.revision, source, expectedClassSheetName());
-            };
-            whenSaveIdle(run);
-        });
-    }
-
-    /** 2つの週データを比較し、「月(3校時・行事)」形式の差分ラベル配列を返す。 */
-    function summarizeWeekDiff(daysA, daysB) {
-        var labels = {
-            event: '行事', preclass: '登校前', morning: '朝学習', recess1: '中休み',
-            recess2: '昼休み', afterschool: '放課後', homework: '宿題', items: '持ち物'
-        };
-        var byDate = {};
-        (daysA || []).forEach(function (d) { if (d && d.date) byDate[d.date] = d; });
-        var result = [];
-        (daysB || []).forEach(function (b) {
-            if (!b || !b.date) return;
-            var a = byDate[b.date] || {};
-            var fields = [];
-            Object.keys(labels).forEach(function (key) {
-                if (String(a[key] || '') !== String(b[key] || '')) fields.push(labels[key]);
-            });
-            for (var n = 0; n < 6; n++) {
-                var pa = (a.periods && a.periods[n]) || {};
-                var pb = (b.periods && b.periods[n]) || {};
-                if (String(pa.subject || '') !== String(pb.subject || '')
-                    || String(pa.unit || '') !== String(pb.unit || '')
-                    || String(pa.content || '') !== String(pb.content || '')) {
-                    fields.push((n + 1) + '校時');
-                }
-            }
-            if (fields.length) result.push((b.dayLabel || b.date) + '（' + fields.join('・') + '）');
-        });
-        return result;
-    }
-
-    // ===== 保存競合（楽観ロック）時の処理 =====
-    // サーバは「他者の変更を実際に上書きしてしまう保存」だけを競合として返す。
-    // どこが食い違っているのかを示し、読み込み直し・編集継続・上書き保存を選ばせる。
-    // @param {Object} [result] サーバの応答（result.current にシートの現在値）
-    // @param {Object[]} [attemptedDays] 保存しようとした内容
-    // @param {Function} [overwrite] 上書き再保存（サーバの最新リビジョンを受け取る）
-    function handleSaveConflict(result, attemptedDays, overwrite) {
-        var current = result && result.current;
-        if (typeof Swal === 'undefined') {
-            showToast('error', 'この週は他で更新されています。最新を読み込み直してください。');
-            return;
-        }
-        var diff = (current && attemptedDays) ? summarizeWeekDiff(current.days, attemptedDays) : [];
-        var diffHtml = diff.length
-            ? '<div style="text-align:left;font-size:0.82rem;margin-top:8px;padding:8px;'
-              + 'background:var(--surface-hover);border-radius:6px;max-height:160px;overflow-y:auto;">'
-              + '<strong>今の内容と違うところ</strong><br>' + escHtml(diff.join(' / ')) + '</div>'
-            : '';
-        var canOverwrite = !!(current && current.revision && typeof overwrite === 'function');
-        whenNoDialog_(function () {
-            Swal.fire({
-                icon: 'warning',
-                title: '保存の競合',
-                html: '<div style="text-align:left;font-size:0.88rem;">'
-                    + 'この週の内容が、編集を始めた時点から変わっています。'
-                    + '別のタブ・端末での保存や、自動入力などが原因のことがあります。'
-                    + '</div>' + diffHtml,
-                showDenyButton: canOverwrite,
-                denyButtonText: 'この内容で上書き',
-                showCancelButton: true,
-                confirmButtonText: '最新を読み込む',
-                cancelButtonText: '編集を続ける',
-                confirmButtonColor: '#ea4335',
-                denyButtonColor: '#f9ab00'
-            }).then(function (r) {
-                if (r.isConfirmed) {
-                    // 手元の内容を捨てると決めた読み直しなので、編集モード・履歴・未確定の
-                    // 変更をまとめて捨てる（残すと読み直しそのものが見送られてしまう）。
-                    if (typeof p2DiscardLocalEdits === 'function') p2DiscardLocalEdits();
-                    doLoadWeeklyPlan({ force: true });
-                } else if (r.isDenied && canOverwrite) {
-                    overwrite(current.revision);
-                }
-            });
-        });
     }
 
     // ================================================================
@@ -1638,7 +1311,6 @@
         var current = collectCurrentEditData();
         if (!current) return false;
         STATE.weekData.days = current;
-        markWeekDaysMutated();
         return true;
     }
 
@@ -1885,7 +1557,6 @@
         syncEditBufferToState();
         STATE.redoStack.push(JSON.parse(JSON.stringify(STATE.weekData.days)));
         STATE.weekData.days = withReflectionsNow_(STATE.undoStack.pop());
-        markWeekDaysMutated();
         rerenderGridPreservingFocus();
     }
 
@@ -1896,7 +1567,6 @@
         syncEditBufferToState();
         STATE.undoStack.push(JSON.parse(JSON.stringify(STATE.weekData.days)));
         STATE.weekData.days = withReflectionsNow_(STATE.redoStack.pop());
-        markWeekDaysMutated();
         rerenderGridPreservingFocus();
     }
 
@@ -1959,7 +1629,6 @@
         } else {
             day[rowDef.key] = STATE.clipboard.data;
         }
-        markWeekDaysMutated();
         rerenderGridPreservingFocus();
         return true;
     }
@@ -1979,7 +1648,6 @@
         } else {
             day[rowDef.key] = '';
         }
-        markWeekDaysMutated();
         rerenderGridPreservingFocus();
     }
 
@@ -2061,7 +1729,6 @@
         STATE.weekData.days[srcDay].periods[srcPeriod] = dst || { subject: '', unit: '', content: '' };
         STATE.weekData.days[dstDay].periods[dstPeriod] = src || { subject: '', unit: '', content: '' };
 
-        markWeekDaysMutated();
         rerenderGridPreservingFocus();
     }
 
@@ -2231,7 +1898,6 @@
                 for (var p = 0; p < 6; p++) {
                     STATE.weekData.days[dayIdx].periods[p] = { subject: '', unit: '', content: '' };
                 }
-                markWeekDaysMutated();
                 rerenderGridPreservingFocus();
                 break;
             case 'clearPeriod':
@@ -2240,7 +1906,6 @@
                 for (var d = 0; d < 7; d++) {
                     STATE.weekData.days[d].periods[pIdx] = { subject: '', unit: '', content: '' };
                 }
-                markWeekDaysMutated();
                 rerenderGridPreservingFocus();
                 break;
         }
@@ -2378,8 +2043,8 @@
             }
         }
 
-        // Enter: インライン編集（セル選択時）
-        if (e.key === 'Enter' && STATE.selectedCell && !STATE.editMode) {
+        // Enter: インライン編集（セル選択時）。上の帯のボタンにいるときは、そのボタンを押す
+        if (e.key === 'Enter' && STATE.selectedCell && !STATE.editMode && !e.target.closest('.outside-notice')) {
             e.preventDefault();
             startEditAtSelectedCell();
             return;
@@ -2518,30 +2183,35 @@
         });
     }
 
-    function runAutoFillRequest(options) {
-        var currentDays = collectCurrentEditData();
-        if (!currentDays) return;
-        // 答えが届くまでに、編集を終えたり、別の週や学級へ移ったりすることがある
+    async function runAutoFillRequest(options) {
+        // 待つあいだに、編集を終えたり、別の週や学級へ移ったりすることがある
         var mondayStr = displayedWeekMondayStr();
         var sheetName = expectedClassSheetName();
-
+        var isStillEditing = function () {
+            if (STATE.editMode && !STATE.weekLoading
+                && displayedWeekMondayStr() === mondayStr && isShownClass_(sheetName)) return true;
+            showToast('info', '編集を終えたか、別の週へ移ったため、単元自動入力の結果は入れませんでした。');
+            return false;
+        };
         var btn = document.getElementById('autoFillBtn');
+        var finish = function () {
+            if (btn) { btn.disabled = false; btn.innerHTML = '<span class="material-symbols-outlined fs-6">smart_toy</span> 単元自動入力'; }
+        };
         if (btn) { btn.disabled = true; btn.innerHTML = '<span class="material-symbols-outlined fs-6">hourglass_empty</span> 計算中...'; }
+
+        // ほかの週に入れた時間目の続きから計算する。シートに入っていない週があると、同じ時間目を二度入れてしまう
+        if (!(await sendAllFirst_()) || !isStillEditing()) { finish(); return; }
+        var currentDays = collectCurrentEditData();
         showToast('info', options.useAI ? '単元マスタとAIで学習内容を計算しています...' : '単元マスタから学習内容を自動計算しています...');
 
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(function (result) {
-                if (btn) { btn.disabled = false; btn.innerHTML = '<span class="material-symbols-outlined fs-6">smart_toy</span> 単元自動入力'; }
+                finish();
                 if (result.success) {
                     // 入れると表を描き直す。単元やタスクを選んでいる途中なら、入れる先の欄が無くなってしまう
                     whenNoDialog_(function () {
-                        if (!STATE.editMode || STATE.weekLoading
-                            || displayedWeekMondayStr() !== mondayStr || !isShownClass_(sheetName)) {
-                            showToast('info', '編集を終えたか、別の週へ移ったため、単元自動入力の結果は入れませんでした。');
-                            return;
-                        }
+                        if (!isStillEditing()) return;
                         STATE.weekData.days = mergeAutoFill_(currentDays, result.days, collectCurrentEditData());
-                        markWeekDaysMutated();
                         // 編集状態のまま画面を再描画（計算結果を反映）
                         rerenderGridPreservingFocus();
                         var msg = '自動入力が完了しました。内容を確認し、問題なければ「保存する」を押してください。';
@@ -2554,7 +2224,7 @@
                 }
             })
             .withFailureHandler(function (e) {
-                if (btn) { btn.disabled = false; btn.innerHTML = '<span class="material-symbols-outlined fs-6">smart_toy</span> 単元自動入力'; }
+                finish();
                 showToast('error', '通信エラー: ' + e.message);
             })
             .calculateAutoFillForWebApp(mondayStr, currentDays, options);
@@ -2613,9 +2283,7 @@
             });
             if (!saveFirst.isConfirmed) return;
 
-            // 保存を実行し完了を待つ
-            var saved = await saveCurrentWeekOnce('batch-autofill');
-            if (!saved) return;
+            if (!commitEdit_('batch-autofill')) return;
         }
 
         // 確認に出した週を基準にする。確認を開いているあいだに読み込みが失敗すると、
@@ -2638,10 +2306,9 @@
             cancelButtonText: 'キャンセル',
             confirmButtonColor: '#1a73e8'
         });
-        if (!result.isConfirmed) return;
+        if (!result.isConfirmed || !(await saveAllFirst_('batch-autofill'))) return;
 
         // 実行
-        var refresh = function () { p2InvalidateWeekCache(); reloadWeeklyPlan(); }; // 書きかわった週の控えも捨てる
         var btn = document.getElementById('batchAutoFillBtn');
         if (btn) { btn.disabled = true; btn.innerHTML = '<span class="material-symbols-outlined fs-6">hourglass_empty</span> 処理中...'; }
         showToast('info', '一括自動入力を実行中...（数秒〜十数秒かかります）');
@@ -2652,7 +2319,7 @@
                 if (res.success) {
                     showToast('success', res.message);
                     showAutoFillWarnings(res.warnings);
-                    refresh();
+                    p2InvalidateWeekCache(true);
                 } else {
                     showToast('error', 'エラー: ' + res.error);
                 }
@@ -2660,7 +2327,7 @@
             .withFailureHandler(function (e) {
                 if (btn) { btn.disabled = false; btn.innerHTML = '<span class="material-symbols-outlined fs-6">fast_forward</span> 以降を一括自動入力'; }
                 showToast('error', '通信エラー: ' + e.message);
-                refresh(); // 答えだけが届かなかったのかもしれない
+                p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない
             })
             .batchAutoFillFromWeek(mondayStr, sheetName);
     }
@@ -2783,12 +2450,10 @@
                 cancelButtonText: 'キャンセル'
             });
             if (!saveFirst.isConfirmed) return;
-
-            var saved = await saveCurrentWeekOnce('shift-lessons');
-            if (!saved) return;
         }
+        if (!(await saveAllFirst_('shift-lessons', { closesWeek: true }))) return;
+        if (STATE.editMode) exitEditMode();
 
-        var refresh = function () { p2InvalidateWeekCache(); reloadWeeklyPlan(); };
         holdWeek_({ quiet: true });
         var btn = document.getElementById('shiftLessonBtn');
         if (btn) { btn.disabled = true; btn.innerHTML = '<span class="material-symbols-outlined fs-6">hourglass_empty</span> 処理中...'; }
@@ -2806,12 +2471,12 @@
                 } else {
                     showToast('error', 'ずらし処理エラー: ' + (result ? result.error : '不明なエラー'));
                 }
-                refresh(); // 週をまたいで書き換えるため、他週のクライアントキャッシュも破棄する
+                p2InvalidateWeekCache(true); // 週をまたいで書き換えるため、ほかの週の控えも捨てる
             })
             .withFailureHandler(function (e) {
                 if (btn) { btn.disabled = false; btn.innerHTML = '<span class="material-symbols-outlined fs-6">move_down</span> 単元をずらす'; }
                 showToast('error', '通信エラー: ' + (e && e.message ? e.message : e));
-                refresh(); // 答えだけが届かなかったのかもしれない
+                p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない
             })
             .shiftSubjectLessons(params.subject, params.start, params.end, params.direction, params.count,
                 { renumber: params.renumber, shownSheetName: sheetName });

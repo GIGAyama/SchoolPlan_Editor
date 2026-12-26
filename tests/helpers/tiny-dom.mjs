@@ -54,6 +54,7 @@ class TinyElement {
   hasAttribute(name) { return this.attrs.has(name); }
   removeAttribute(name) { this.attrs.delete(name); }
 
+  get parentElement() { return this.parentNode; }
   get children() { return this.childNodes.filter(node => node instanceof TinyElement); }
   get firstChild() { return this.childNodes[0] || null; }
   get textContent() { return this.childNodes.map(node => node.textContent).join(''); }
@@ -113,6 +114,7 @@ class TinyElement {
     for (let node = this; node && !event.stopped; node = node.parentNode) {
       (node.listeners.get(type) || []).forEach(fn => fn.call(node, event));
     }
+    if (!event.stopped) (this.ownerDocument.listeners.get(type) || []).forEach(fn => fn.call(this.ownerDocument, event));
     return event;
   }
 
@@ -245,7 +247,10 @@ export function createSwal(doc, setTimer) {
   const finish = result => {
     const { popup, answer } = swal;
     swal.answer = null;
-    if (popup) setTimer(() => { if (swal.popup === popup) { popup.remove(); swal.popup = null; } }, CLOSING_MS);
+    if (popup) {
+      popup.classList.add('swal2-hide');
+      setTimer(() => { if (swal.popup === popup) { popup.remove(); swal.popup = null; } }, CLOSING_MS);
+    }
     if (answer) answer(result);
   };
   swal.isVisible = () => !!swal.popup;
@@ -256,7 +261,7 @@ export function createSwal(doc, setTimer) {
   /** もう1つのボタン（denyButtonText）を押す */
   swal.deny = () => finish({ isConfirmed: false, isDenied: true, isDismissed: false, value: false });
   swal.fire = options => {
-    finish({ isConfirmed: false, isDismissed: true });
+    const replaced = swal.answer; // 置きかえられる箱の答えは、次の箱が出てから届く
     if (swal.popup) swal.popup.remove();
     swal.asked.push(options);
     const popup = doc.createElement('div');
@@ -270,6 +275,7 @@ export function createSwal(doc, setTimer) {
     // すぐ続きへ進む約束（本物は次の機会に進む。検査を読みやすくするため）
     const waiting = [];
     swal.answer = result => waiting.forEach(fn => fn(result));
+    if (replaced) replaced({ isConfirmed: false, isDismissed: true });
     return { then: fn => { waiting.push(fn); return Promise.resolve(); } };
   };
   swal.mixin = () => ({ fire: () => Promise.resolve({}) });

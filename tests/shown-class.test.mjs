@@ -9,9 +9,9 @@ import { outsideWorld, EMAIL, MONDAY, PLAN } from './helpers/outside-changes.mjs
 // 週案の保存だけは学級を照らし合わせていた。時間割の転記・一括自動入力・行事の取りこみ・振り返り・
 // クリアは照らし合わせず、いま開いている別の学級のシートを書きかえていた。
 // 学級ごとのシートへ書く操作を足したら、下の WRITES にも足すこと（shown は画面に出ている学級）。
+// 週案の保存は、画面に出ている学級ではなく、書いた学級のシートへ入る（tests/save-in-its-class.test.mjs）。
 
 const WRITES = {
-  saveWeeklyPlanDataProtected: (shown, days) => [MONDAY, days, '', 'web', shown],
   applyTimetableToWeek: shown => ['2027/01/11', shown],
   processBulkTransferWithExclusion: shown => [{}, shown],
   batchAutoFillFromWeek: shown => [MONDAY, shown],
@@ -33,7 +33,6 @@ test('画面の学級と、いま開いている学級がちがえば、どの�
   const week = w.ok('getWeeklyPlanDataV2', MONDAY);
   week.days[0].periods[0].unit = 'ごんぎつね 1/4';
   w.ok('saveWeeklyPlanDataProtected', MONDAY, week.days, week.revision, 'web', second);
-  week.days[0].event = '始業式';
   // 週まとめをAIに頼めるようにする
   Object.assign(w.world.userProps.get(EMAIL), { sp_geminiApiKey: 'KEY-FOR-TEST' });
   w.world.google.geminiResponder = () => 'AIのまとめ';
@@ -41,7 +40,7 @@ test('画面の学級と、いま開いている学級がちがえば、どの�
   const plans = () => [w.texts(PLAN), w.texts(second)];
   const before = plans();
   for (const [name, args] of Object.entries(WRITES)) {
-    const answer = callFunction(w.world, EMAIL, name, args(PLAN, week.days));
+    const answer = callFunction(w.world, EMAIL, name, args(PLAN));
     const error = answer.ok ? answer.value.error : answer.error;
     assert.match(String(error), /学級が「.+」に切り替わっ/, name);
     assert.deepEqual(plans(), before, `${name}：止まったのに書いています`);
@@ -53,10 +52,32 @@ test('画面の学級と、いま開いている学級がちがえば、どの�
 
   for (const [name, args] of Object.entries(WRITES)) {
     const [first, now] = plans();
-    const answer = callFunction(w.world, EMAIL, name, args(second, week.days));
+    const answer = callFunction(w.world, EMAIL, name, args(second));
     assert.ok(answer.ok && answer.value.success !== false, `${name}: ${answer.error || answer.value.error}`);
     assert.deepEqual(w.texts(PLAN), first, `${name}：前の学級まで書いています`);
     assert.notDeepEqual(w.texts(second), now, `${name}：足場の確かめ：何も書いていません`);
+  }
+});
+
+test('その学級の週案から数える・写す操作も、画面の学級とちがえば、始めずに止まる', () => {
+  const w = outsideWorld();
+  w.ok('setMultiClassEnabledFromWeb', true);
+  const second = w.ok('addClassFromWeb', '2組', 4).classes[1].sheetName;
+  const KEPT = ['単元マスタ', '_週案_復元ポイント'];
+  const operations = {
+    closeUnitsAtTaughtHours: shown => ['理科', ['冬の星'], shown], // 週案に入っていないので、全0時間になる
+    reopenClosedUnits: shown => ['理科', ['冬の星'], shown],
+    createWeekRestorePointFromWeb: shown => [MONDAY, '手動', shown]
+  };
+  for (const [name, args] of Object.entries(operations)) {
+    w.ok('switchActiveClassFromWeb', second); // 1組を出したままの窓とは、別の窓で
+    const before = KEPT.map(w.texts);
+    const refused = callFunction(w.world, EMAIL, name, args(PLAN)).value;
+    assert.match(refused.error, /学級が「2組」に切り替わっ/, name);
+    assert.deepEqual(KEPT.map(w.texts), before, name);
+    w.ok('switchActiveClassFromWeb', PLAN);
+    w.ok(name, ...args(PLAN));
+    assert.notDeepEqual(KEPT.map(w.texts), before, `${name}：足場の確かめ：何も書いていません`);
   }
 });
 
@@ -182,7 +203,8 @@ test('画面は、学級ごとの内容を書きかえるどの呼び出しに�
     .map(file => fs.readFileSync(file, 'utf8')).join('\n');
   // 学年と標準時数はシートではなく設定に書く（tests/class-switched-elsewhere.test.mjs で動かして見る）
   // Classroom への投稿は取り消せない（tests/outside-changes-post.test.mjs）
-  for (const name of Object.keys(WRITES).concat('getReflectionContext', 'saveGrade', 'saveStandardHours', 'postScheduleToClassroomFromWeb', 'proposeTodaySituationFromWeb')) {
+  for (const name of Object.keys(WRITES).concat('saveWeeklyPlanDataProtected', 'getReflectionContext', 'saveGrade', 'saveStandardHours',
+    'postScheduleToClassroomFromWeb', 'proposeTodaySituationFromWeb')) {
     const calls = client.match(new RegExp(`(\\.${name}\\(|'${name}')[^;]*;`, 'g')) || [];
     assert.ok(calls.length > 0, `${name} を呼ぶ所が見つかりません`);
     calls.forEach(call => assert.match(call, /expectedClassSheetName\(\)|sheetName/, call));

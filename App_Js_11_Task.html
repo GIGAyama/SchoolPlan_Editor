@@ -894,7 +894,7 @@
             return;
         }
 
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(handleAiExtractionResult)
             .withFailureHandler(handleAiExtractionError)
             .extractTasksCombined_WebApp(params);

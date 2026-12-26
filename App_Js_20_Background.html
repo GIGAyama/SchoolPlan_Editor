@@ -6,7 +6,7 @@
     // 週案・時数は Google のサーバーにあり、1回読むのに1〜3秒かかる。頼まれてから読むと、週を
     // めくるたびに待つことになるので、使いそうなものを先に読んでおく。
     //
-    // ・起動したとき・保存しているときなど、先生の待つ通信があるあいだは始めない。
+    // ・起動したとき・保存が済んでいないときなど、先生の待つ通信があるあいだは始めない。
     // ・何週ぶんでも、頼むのは1回にまとめる。Google には1分あたりの回数の上限があり、
     //   使い切ると、こんどは保存が待たされる。
     // ・読んだものは、ページを開いているあいだだけ持つ。端末には残さない。
@@ -34,7 +34,7 @@
     /** 手があいていれば、並んでいる仕事を1つ始めます。待っていた通信が終わったところからも呼びます。 */
     function p2RunCalmJobs_() {
         if (calmTimer_ || !calmJobs_.length || STATE.weekLoading || nearReading_ || p2IsCutOff_()) return;
-        if (isSaveInFlight()) { whenSaveIdle(p2RunCalmJobs_); return; }
+        if (isSavePending_()) { afterNextSave_(p2RunCalmJobs_); return; }
         calmTimer_ = setTimeout(function () { calmTimer_ = null; p2RunCalmJobs_(); }, P2_CALM_STEP_MS);
         calmJobs_.shift()();
     }
@@ -53,7 +53,7 @@
      * 答えを待つ時間に、かぎりをつけます。端末が眠ったあとなどに、頼んだことの答えが来ないままになることがある。
      * @param {number} ms これだけ待って答えが無ければ、答え無しで fn を呼ぶ
      * @param {function(*)} fn 呼ばれるのは1回だけ
-     * @returns {function(*)} 答えが来たときに呼ぶ関数
+     * @returns {function(*)} 答えが来たときに呼ぶ関数。giveUp() は、ms を待たずに、答えは来ないものとする
      */
     function p2Within_(ms, fn) {
         var isDone = false;
@@ -63,12 +63,14 @@
             clearTimeout(timer);
             fn(answer);
         };
-        var timer = setTimeout(function () { isLost = true; lostInRow_++; lostAnswers_++; finish(); }, ms);
-        return function (answer) {
+        var answered = function (answer) {
             lostInRow_ = 0;
             if (isLost) { isLost = false; lostAnswers_--; } // おそくなって届いた
             if (!isDone) finish(answer);
         };
+        answered.giveUp = function () { isLost = true; lostInRow_++; lostAnswers_++; finish(); };
+        var timer = setTimeout(answered.giveUp, ms);
+        return answered;
     }
 
     /**
@@ -98,8 +100,10 @@
      * 読んだ答えを、古くなるまで使い回す入れ物を作ります。
      * 同じものを読んでいる途中に、また頼まれたら、その答えをいっしょに待ちます（通信は1回）。
      * @param {function(string, function(*))} ask 読みに行く。key と、中身を渡す関数を受けとる（読めなければ null を渡す）
+     * @param {Object} [opts] { fromPlan: true } なら、週案から数えるもの。書いた内容を送ってから読みに行く
+     *   （送っている途中に読むと、いま書いた内容が入っていない答えになる）
      */
-    function p2Store_(ask) {
+    function p2Store_(ask, opts) {
         var kept = {}; // key → { value, at }。もとのデータが書きかわったものは、at が 0
         var asking = {}; // 読みに行っている途中のもの。key → 待っている処理の並び
         var store = {
@@ -127,6 +131,10 @@
             forget: function () { kept = {}; asking = {}; }
         };
         function request(key, onReady) {
+            if (opts && opts.fromPlan) afterSave_(function () { read(key, onReady); });
+            else read(key, onReady);
+        }
+        function read(key, onReady) {
             var isAsked = !!asking[key];
             var waiters = asking[key] = asking[key] || [];
             if (onReady) waiters.push(onReady);
@@ -249,18 +257,21 @@
             .getWeeklyPlansV2(mondays);
     }
 
-    /** 控えてある週を、すぐに出してよいか。裏で確かめられないときは、読んだばかりのものだけ。 */
+    /** 控えてある週を、すぐに出してよいか。裏で確かめられないときは、読んだばかりのものと、保存待ちのものだけ。 */
     function p2CanShowKept_(mondayStr) {
-        var kept = STATE.performance.weekCache[p2WeekCacheKey(mondayStr)];
-        return !!kept && (!p2IsCutOff_() || !p2IsOld_(kept.at, P2_NEAR_FRESH_MS));
+        var key = p2WeekCacheKey(mondayStr);
+        var kept = STATE.performance.weekCache[key];
+        return !!kept && (!!unsavedWeeks_[key] || !p2IsCutOff_() || !p2IsOld_(kept.at, P2_NEAR_FRESH_MS));
     }
 
     /** 出ている週と前後の週のうち、読んでおきたいもの。近い週から並べます。 */
     function p2WeeksToRead_(shown, shownFreshMs) {
         var perf = STATE.performance;
+        // 書いた内容が保存待ちの週は、読まない（保存が済んだら、そのときに確かめる）
         var isOld = function (monday, freshMs) {
-            var kept = perf.weekCache[p2WeekCacheKey(monday)];
-            return !kept || p2IsOld_(kept.at, freshMs);
+            var key = p2WeekCacheKey(monday);
+            var kept = perf.weekCache[key];
+            return !unsavedWeeks_[key] && (!kept || p2IsOld_(kept.at, freshMs));
         };
         return (isOld(shown, shownFreshMs) ? [shown] : []).concat(p2NearMondays_(shown).filter(function (monday) {
             return !perf.weeksWithoutRows[p2WeekCacheKey(monday)] && isOld(monday, P2_NEAR_FRESH_MS);
@@ -298,7 +309,7 @@
             return;
         }
         p2KeepWeeks_(answer, read).forEach(function (week) {
-            var isShown = !STATE.weekLoading && !isSaveInFlight()
+            var isShown = !STATE.weekLoading
                 && STATE.mondayStr === week.mondayDateStr && displayedWeekMondayStr() === week.mondayDateStr;
             if (isShown) p2ApplyWeekData(week, { kept: true });
         });
@@ -348,12 +359,15 @@
      * @param {function()} [onFollowed] そろえたとき
      */
     function p2FollowClass_(otherwise, onFollowed) {
+        if (STATE.performance.classChanges) { // この画面でも、切り替えている途中。決まってから調べる
+            setTimeout(function () { p2FollowClass_(otherwise, onFollowed); }, 1000);
+            return;
+        }
         p2RunWithin_(function (res) {
+            if (STATE.performance.classChanges) { p2FollowClass_(otherwise, onFollowed); return; } // 答えを待つあいだに、切り替えはじめた
             if (!res || !res.success || !p2IsOtherClass_(res.activeSheet)) { otherwise(); return; }
-            var again = function () { p2FollowClass_(otherwise, onFollowed); };
-            if (isSaveInFlight()) { whenSaveIdle(again); return; }
             // 「クリアしますか？」などを開いているあいだに学級が変わると、先生が思っているのとは別の学級に効いてしまう
-            if (Swal.isVisible()) { whenNoDialog_(again); return; }
+            if (isDialogOpen_()) { whenNoDialog_(function () { p2FollowClass_(otherwise, onFollowed); }); return; }
             var active = res.classes.filter(function (item) { return item.sheetName === res.activeSheet; })[0];
             var name = active ? '「' + active.name + '」' : '別の学級';
             if (STATE.view === 'settings') {
@@ -366,7 +380,7 @@
                 return;
             }
             if (STATE.editMode) {
-                // 打ちかけの文字を残す。保存しようとしたときに、学級がちがうことが伝わる
+                // 打ちかけの文字を残す。保存すれば、いま書いている学級に入る
                 if (hasUnsavedChanges()) { otherwise(); return; }
                 exitEditMode();
             }
@@ -396,7 +410,7 @@
             })
             .withFailureHandler(function () { settle(null); })
             .getHoursSummaries([mondayStr]);
-    });
+    }, { fromPlan: true });
 
     /**
      * 届いた時数を渡します。別の学級のものだったら使わない。「時数」を開いているなら、先に画面をその学級に
@@ -428,7 +442,7 @@
             .withSuccessHandler(function (view) { p2TakeHours_(view, settle, function () { return view; }); })
             .withFailureHandler(function () { settle(null); })
             .getHoursViewFromWeb(Number(year));
-    });
+    }, { fromPlan: true });
 
     function p2PrepareHoursView_() { hoursViewStore_.prepare(String(STATE.hoursYear)); }
 
@@ -462,7 +476,7 @@
             })
             .withFailureHandler(function () { settle(null); })
             .getUnitProgressIndexFromWeb(false);
-    });
+    }, { fromPlan: true });
 
     /** 単元の進み具合がそろってから onReady(進み具合) を呼びます。読めなかったときは null。 */
     function p2WithUnitProgress_(onReady) { unitProgressStore_.get('', onReady); }

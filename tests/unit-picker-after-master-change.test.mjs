@@ -86,7 +86,7 @@ function take(h, name) {
 
 /** 「ごんぎつね」を終了にした、というサーバの返事までを進める。 */
 function closeGongitsune(h) {
-  h.run(`postUnitClosure(0, 0, '国語', [${JSON.stringify(PROGRESS.subjects.国語.units[0])}], 'close');`);
+  h.run(`postUnitClosure(0, 0, '国語', [${JSON.stringify(PROGRESS.subjects.国語.units[0])}], 'close', STATE.editBaseline);`);
   take(h, 'closeUnitsAtTaughtHours').handlers.ok({
     success: true, changedCount: 1, message: '「ごんぎつね」を終了にしました。'
   });
@@ -170,6 +170,41 @@ test('待っている間に編集を終えていたら、ピッカーは開か�
   assert.deepEqual([pickerTitles(h), h.swal.isVisible()], [[], false]);
 });
 
+test('終了にするのを待つあいだに、編集をまた始めていたら、打っている途中にピッカーを開かない', async () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const close = async typed => {
+    const h = boot();
+    h.STATE.editMode = false;
+    h.run('toggleEditMode();');
+    if (typed) h.STATE.weekData.days[1].event = typed;
+    h.run(`runUnitClosure(0, 0, '国語', [${JSON.stringify(PROGRESS.subjects.国語.units[0])}], 'close');`);
+    if (typed) {
+      h.run('toggleEditMode();');
+      const save = take(h, 'saveWeeklyPlanDataProtected');
+      save.handlers.ok({ success: true, updatedCount: 1, message: '1日分を保存しました', days: JSON.parse(JSON.stringify(save.args[1])), revision: 'r2' });
+      h.clock.advance(10);
+    }
+    await settle();
+    assert.equal(h.STATE.editMode, true);
+    take(h, 'closeUnitsAtTaughtHours').handlers.ok({ success: true, changedCount: 1, message: '終了にしました。' });
+    return waitingTitles(h);
+  };
+  assert.deepEqual(await close(''), ['単元を選択'], '編集を続けているときは、次の単元をえらべるように開き直す');
+  assert.deepEqual(await close('避難訓練'), []);
+});
+
+test('終了にするのも、指導の再開も、押したときに出ていた学級で頼む（時数は、その学級の週案から数える）', async () => {
+  for (const [mode, method] of [['close', 'closeUnitsAtTaughtHours'], ['reopen', 'reopenClosedUnits']]) {
+    const h = boot();
+    h.STATE.editMode = false;
+    h.STATE.multiClass = { enabled: true, activeSheet: 'データベース', classes: [] };
+    h.run(`runUnitClosure(0, 0, '国語', [${JSON.stringify(PROGRESS.subjects.国語.units[0])}], '${mode}');
+      STATE.multiClass.activeSheet = '2組'; // 週案の保存を待つあいだに、ほかの画面で切り替わった`);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(JSON.parse(JSON.stringify(take(h, method).args)), ['国語', ['ごんぎつね'], 'データベース']);
+  }
+});
+
 // ===== 進み具合を読んでいるあいだ =====
 
 test('進み具合がまだ届いていなくても、押したらすぐに開く。先に読んであれば、待たずに一覧が出る', () => {
@@ -221,7 +256,7 @@ test('進み具合は、手があいたとき・保存のあと・編集を始�
   h.run('STATE.editMode = false; setEditMode(true); p2PrepareUnitProgress_();');
   assert.equal(count(h, PROGRESS_CALL), 0, '読んだばかりなら、読み直さない');
 
-  h.run('p2UpdateCurrentWeekCache(); p2UpdateCurrentWeekCache();'); // 続けて保存した
+  h.run('p2ForgetCounts_(); p2ForgetCounts_();'); // 続けて保存した
   h.clock.advance(1900);
   assert.equal(count(h, PROGRESS_CALL), 0, '保存のすぐあとは、ほかの通信がある');
   h.clock.advance(1000);
@@ -247,6 +282,31 @@ test('打っている途中の時間も、進み具合に入れて見せる。�
   assert.match(nextHour(), /^1時間目まで/);
   h.run(`STATE.weekData.days = ${before};`); // 「キャンセル」した
   assert.match(nextHour(), /^未指導/);
+});
+
+test('ほかの週に書いて、まだ保存できていない時間も、進み具合に入れて見せる（同じ時間目を、二度えらばせない）', () => {
+  const h = boot();
+  h.STATE.editMode = false;
+  h.run('toggleEditMode();');
+  Object.assign(h.STATE.weekData.days[0].periods[1], { subject: '国語', unit: '大造じいさん 1/2' });
+  h.run('saveWeeklyPlan();');
+  take(h, 'saveWeeklyPlanDataProtected').handlers.fail(new Error('NetworkError'));
+  h.inflight.length = 0; // 編集を始めたときに頼んだ分は、保存で古くなった
+  setWeek(h, '2026/08/24', makeDays({ firstDay: 24 }));
+  h.STATE.editMode = true;
+  h.run('openUnitPicker(0, 0);');
+  take(h, 'getUnitProgressIndexFromWeb').handlers.ok(PROGRESS);
+  h.clock.advance(0);
+  assert.match(h.swal.popup.textContent, /大造じいさん（全2時間）1時間目まで/);
+
+  // その週を開いて直しているところなら、いま打っているほうで数える
+  h.swal.close();
+  h.clock.advance(0);
+  const days = makeDays();
+  setWeek(h, '2026/08/17', days);
+  h.run('openUnitPicker(0, 0);');
+  h.clock.advance(0);
+  assert.match(h.swal.popup.textContent, /大造じいさん（全2時間）未指導/);
 });
 
 // ===== 学習活動 =====

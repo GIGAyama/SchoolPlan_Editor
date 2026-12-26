@@ -64,7 +64,7 @@ export class FakeGoogle {
     this.geminiCalls = [];
     this.geminiResponder = null;     // (model, body) => string | null
     this.geminiModels = null;        // (apiKey) => モデル一覧。キーごとに違う一覧を返したいとき
-    this.failNext = null;            // (url) => {code, body} | null
+    this.failNext = null;            // (url) => {code, body} | {lost: つながらなかったわけ} | null
   }
 
   newId(prefix) { return `${prefix}_${String(this.seq++).padStart(4, '0')}_fakefakefakefakefakefakefakefake`; }
@@ -260,9 +260,10 @@ export class FakeGoogle {
     const method = String(opt.method || 'get').toLowerCase();
     const u = String(url);
     const started = Date.now();
+    const forced = this.failNext && this.failNext(u, opt);
+    if (forced && forced.lost) throw new Error(forced.lost);
     let res;
     try {
-      const forced = this.failNext && this.failNext(u, opt);
       if (forced) res = forced;
       else if (u.startsWith('https://sheets.googleapis.com/')) res = this.sheetsApi(u, method, opt);
       else if (u.startsWith('https://www.googleapis.com/upload/drive/') || u.startsWith('https://www.googleapis.com/drive/')) res = this.driveApi(u, method, opt);

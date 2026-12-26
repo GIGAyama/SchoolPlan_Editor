@@ -65,12 +65,21 @@
     }
 
     /**
+     * ダイアログが開いているか。ボタンを押して閉じているところのものは、もう開いていないとみなします
+     * （見えていないタブでは閉じる動きが進まず、いつまでも残っている）。
+     */
+    function isDialogOpen_() { return Swal.isVisible() && !Swal.getPopup().classList.contains('swal2-hide'); }
+
+    /**
      * ダイアログが開いていれば、閉じるのを待ってから行います。
      * 新しいダイアログは前のものに置きかわるので、書いている途中の文が消えてしまう。
      */
     function whenNoDialog_(job) {
-        if (Swal.isVisible()) setTimeout(function () { whenNoDialog_(job); }, 1000);
-        else job();
+        if (isDialogOpen_()) {
+            setTimeout(function () { whenNoDialog_(job); }, 1000);
+        } else {
+            job();
+        }
     }
 
     /** 通信を待ったあとで確かめるときの Swal.fire。待つあいだに開いたダイアログがあれば、閉じてから出します。 */

@@ -369,6 +369,33 @@ test('「予定を読込」は、手元にある週なら待たずに表へ入�
   assert.match(moved.page.textContent, /国語/);
 });
 
+test('週案に書いて、まだ保存できていない・いま保存したばかりの内容は、おそく届いた前の予定で上書きしない', () => {
+  const app = boot();
+  app.STATE.gradeKnown = true;
+  app.NW.addBlock('schedule');
+  app.run(`p2ApplyWeekData(${JSON.stringify({ ...week('国語'), mondayDateStr: MONDAY, revision: 'r1' })}); STATE.mondayStr = '${MONDAY}'; toggleEditMode();`);
+  app.STATE.weekData.days[0].items = '体操服';
+  app.run('saveWeeklyPlan();');
+  app.inflight.splice(app.inflight.findIndex(call => call.name === 'saveWeeklyPlanDataProtected'), 1)[0].handlers.fail(new Error('NetworkError'));
+  app.toasts.length = 0;
+  const texts = () => app.toasts.map(([, text]) => text);
+
+  app.NW.loadScheduleData();
+  app.reply('getNewsletterData', week('国語'));
+  assert.match(app.page.textContent, /体操服/, '保存できていないあいだ');
+  assert.deepEqual(texts(), ['週案データを読み込みました']);
+
+  app.NW.loadScheduleData();
+  app.clock.advance(3000); // 読んでいるあいだに、送り直した
+  app.reply('saveWeeklyPlanDataProtected', { success: true, updatedCount: 1, message: '保存しました', revision: 'r2', days: app.STATE.weekData.days });
+  app.reply('getNewsletterData', week('国語'));
+  assert.match(app.page.textContent, /体操服/, '読んでいるあいだに保存した');
+
+  app.NW.loadScheduleData(); // 保存のあとで読んだ
+  app.reply('getNewsletterData', week('算数'));
+  assert.doesNotMatch(app.page.textContent, /体操服/);
+});
+
 test('学年がまだ分からないときは、手元の週を先に入れない（1年生の表が漢字で出てしまう）', () => {
   const app = boot();
   app.STATE.mondayStr = MONDAY;

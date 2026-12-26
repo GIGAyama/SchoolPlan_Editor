@@ -321,6 +321,14 @@
             </nav>
         </header>
 
+        <!-- 書いた週案を保存できていないときの知らせ。どの画面にいても出す（App_Js_21_Saving が文を入れる） -->
+        <div id="saveNotice" class="outside-notice" role="alert" hidden>
+            <span class="material-symbols-outlined" aria-hidden="true">error</span>
+            <span id="saveNoticeText" class="outside-notice-text"></span>
+            <button type="button" class="btn btn-primary" id="saveNoticeBtn" onclick="onSaveNoticeClick()"></button>
+            <button type="button" class="btn btn-outline" id="saveNoticeDropBtn" onclick="dropUnsavedWeek()"></button>
+        </div>
+
         <!-- ===== 週案ビュー ===== -->
         <div id="view-plan" class="view active">
 
@@ -382,11 +390,10 @@
                     <span class="mode-dot view-dot"></span>
                     <span id="modeLabel">閲覧モード</span>
                     <span id="modeHint" class="mode-hint" style="display:none;"></span>
-                    <!-- 保存の状態。タブ切替・週移動・学級切替のときの自動保存は
-                         保存ボタンを通らないため、走っていることが分かる場所がここしか無い。
-                         文言とアイコンは refreshSaveStatus()（App_Js_02_Plan）が差し替える。 -->
+                    <!-- 保存の状態。保存は裏で送るので、いま送っていることが分かる場所がここしか無い。
+                         文言とアイコンは refreshSaveStatus()（App_Js_21_Saving）が差し替える。 -->
                     <span id="saveStatus" class="save-status" role="status" aria-live="polite"
-                        style="display:none;"><span class="material-symbols-outlined save-status-icon"
+                        style="display:none;"><span id="saveStatusIcon" class="material-symbols-outlined save-status-icon"
                             aria-hidden="true">progress_activity</span><span
                             id="saveStatusText" class="save-status-text">保存中...</span></span>
                 </div>
@@ -1724,7 +1731,7 @@
     <?!= include('App_Js_13_SystemTools'); ?>
     <?!= include('App_Js_14_MultiClass'); ?>
     <!-- データ保護は同期includeで最後に読み込み、保存・削除の保護版を確実に有効化する。
-         14(STATE.performance/p2UpdateCurrentWeekCache)と06(NW)に依存するため必ずこの位置。 -->
+         14(STATE.performance)と06(NW)に依存するため必ずこの位置。 -->
     <?!= include('App_Js_15_DataProtection_Core'); ?>
     <?!= include('App_Js_15_DataProtection_Manage'); ?>
     <?!= include('App_Js_15_DataProtection_Overrides'); ?>
@@ -1738,6 +1745,8 @@
     <?!= include('App_Js_19_OutsideChanges'); ?>
     <!-- 前後の週の用意など、裏で行う読み込み -->
     <?!= include('App_Js_20_Background'); ?>
+    <!-- 週案の保存（保存待ちに入れて、裏で送る） -->
+    <?!= include('App_Js_21_Saving'); ?>
 
 </body>
 

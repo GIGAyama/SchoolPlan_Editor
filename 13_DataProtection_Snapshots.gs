@@ -23,8 +23,8 @@ function p3ListSnapshotFirstRows_(ss) {
 // 週スナップショットの scope は「学級シート名::週の月曜日」。学級を含めないと、
 // 同じ週に複数学級を保存したとき他学級のスナップショットで作成が抑止されたり、
 // prune が他学級の復元ポイントを消してしまう。
-function p3WeekScope_(mondayDateStr) {
-  const sheet = getDbSheet_(getSs_());
+function p3WeekScope_(mondayDateStr, dbSheet) {
+  const sheet = dbSheet || getDbSheet_(getSs_());
   return (sheet ? sheet.getName() : 'default') + '::' + mondayDateStr;
 }
 
@@ -289,8 +289,15 @@ function listRestorePointsFromWeb(limit) {
   }
 }
 
-function createWeekRestorePointFromWeb(mondayDateStr, label) {
+/**
+ * 週の復元ポイントを作ります。
+ * @param {string} mondayDateStr その週の月曜日
+ * @param {string} [label] 一覧に出す名前
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
+ */
+function createWeekRestorePointFromWeb(mondayDateStr, label, shownSheetName) {
   try {
+    requireShownClass_(shownSheetName);
     ensureDataProtectionReady_();
     const week = getWeeklyPlanDataV2(mondayDateStr);
     if (!week || !week.success) throw new Error((week && week.error) || '週案を取得できませんでした');
@@ -323,7 +330,7 @@ function createWeekRestorePointFromWeb(mondayDateStr, label) {
 
 function saveWeeklyPlanDataProtected(mondayDateStr, days, baseRevision, source, expectedSheetName) {
   // 保存前スナップショットと監査ログは保存本体で常時実施される。
-  // ここは監査ログの操作元と、保存先学級の照合を渡すための入口。
+  // ここは監査ログの操作元と、保存する学級を渡すための入口。
   return saveWeeklyPlanWeek_(mondayDateStr, days, baseRevision, {
     source: source || 'web',
     expectedSheetName: expectedSheetName

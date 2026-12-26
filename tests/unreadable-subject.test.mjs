@@ -128,55 +128,52 @@ test('日付に化けた教科のマスは、さわらなければ日付のま�
   assert.equal(again.updatedCount, 0, '何も変えていないのに、変更として書いています');
 });
 
-for (const protectedOverrides of [false, true]) {
-  const label = protectedOverrides ? '保護版' : '通常版';
-  const saves = c => c.inflight.filter(call => /^saveWeeklyPlanData/.test(call.name));
+const saves = c => c.inflight.filter(call => /^saveWeeklyPlanData/.test(call.name));
 
-  /** 水曜2校時に読めない教科が入った週を、編集モードで開く。 */
-  const open = () => {
-    const c = bootClient({ protectedOverrides });
-    const days = makeDays({ tag: 'A' });
-    days[2].periods[1].subject = UNREADABLE;
-    setWeek(c, '2026/08/17', days);
-    c.run('setEditMode(true)');
-    return c;
-  };
+/** 水曜2校時に読めない教科が入った週を、編集モードで開く。 */
+const open = () => {
+  const c = bootClient();
+  const days = makeDays({ tag: 'A' });
+  days[2].periods[1].subject = UNREADABLE;
+  setWeek(c, '2026/08/17', days);
+  c.run('setEditMode(true)');
+  return c;
+};
 
-  test(`${label}: 読めない教科がもとからあっても、手動でも自動でも保存を送る`, () => {
-    for (const action of ['saveWeeklyPlan();', 'navigateWeek(1);']) {
-      const c = open();
-      c.STATE.weekData.days[0].event = '避難訓練';
-      c.run(action);
-      assert.equal(saves(c).length, 1, `${action} で保存が止まっています: ${JSON.stringify(c.toasts)}`);
-      assert.equal(saves(c)[0].args[1][2].periods[1].subject, UNREADABLE);
-    }
-  });
-
-  test(`${label}: 新しく打った読めない教科は、送る前に止めて理由を言う`, () => {
-    for (const action of ['saveWeeklyPlan();', 'navigateWeek(1);']) {
-      const c = open();
-      c.STATE.weekData.days[0].periods[0].subject = '国語 図工';
-      c.run(action);
-      assert.equal(saves(c).length, 0);
-      const [type, message] = c.toasts[c.toasts.length - 1];
-      assert.equal(type, 'error');
-      assert.match(message, /国語 図工/);
-      assert.doesNotMatch(message, /道徳/);
-    }
-  });
-
-  test(`${label}: 編集を押したあとに届いた内容の読めない教科も、「もとからあるもの」に数える`, () => {
-    const c = bootClient({ protectedOverrides });
-    setWeek(c, '2026/08/17', makeDays({ tag: 'A' }), 'r1');
-    c.run('setEditMode(true)');
-    const fresh = makeDays({ tag: 'A' });
-    fresh[2].periods[1].subject = UNREADABLE;
-    c.run(`p2ApplyWeekData(${JSON.stringify({ success: true, mondayDateStr: '2026/08/17', days: fresh, revision: 'r2' })})`);
+test('読めない教科がもとからあっても、手動でも自動でも保存を送る', () => {
+  for (const action of ['saveWeeklyPlan();', 'navigateWeek(1);']) {
+    const c = open();
     c.STATE.weekData.days[0].event = '避難訓練';
-    c.run('saveWeeklyPlan();');
-    assert.equal(saves(c).length, 1, JSON.stringify(c.toasts));
-  });
-}
+    c.run(action);
+    assert.equal(saves(c).length, 1, `${action} で保存が止まっています: ${JSON.stringify(c.toasts)}`);
+    assert.equal(saves(c)[0].args[1][2].periods[1].subject, UNREADABLE);
+  }
+});
+
+test('新しく打った読めない教科は、送る前に止めて理由を言う', () => {
+  for (const action of ['saveWeeklyPlan();', 'navigateWeek(1);']) {
+    const c = open();
+    c.STATE.weekData.days[0].periods[0].subject = '国語 図工';
+    c.run(action);
+    assert.equal(saves(c).length, 0);
+    const [type, message] = c.toasts[c.toasts.length - 1];
+    assert.equal(type, 'error');
+    assert.match(message, /国語 図工/);
+    assert.doesNotMatch(message, /道徳/);
+  }
+});
+
+test('編集を押したあとに届いた内容の読めない教科も、「もとからあるもの」に数える', () => {
+  const c = bootClient();
+  setWeek(c, '2026/08/17', makeDays({ tag: 'A' }), 'r1');
+  c.run('setEditMode(true)');
+  const fresh = makeDays({ tag: 'A' });
+  fresh[2].periods[1].subject = UNREADABLE;
+  c.run(`p2ApplyWeekData(${JSON.stringify({ success: true, mondayDateStr: '2026/08/17', days: fresh, revision: 'r2' })})`);
+  c.STATE.weekData.days[0].event = '避難訓練';
+  c.run('saveWeeklyPlan();');
+  assert.equal(saves(c).length, 1, JSON.stringify(c.toasts));
+});
 
 test('閲覧モードの表に、読めない教科の印と理由が出る', () => {
   const c = bootClient();

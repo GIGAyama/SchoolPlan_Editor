@@ -3,6 +3,7 @@
 // 通信は、頼んだ順に終わるとはかぎらない。どの順で答えが届いても、打った文字が消えず、
 // 前の内容が出たままにもならないことを、乱数で作ったたくさんの筋書きで確かめる。
 // 筋書きは番号（seed）で決まるので、見つかった失敗は、同じ番号でもう一度起こせる。
+import { createHash } from 'node:crypto';
 import { bootClient, clone } from './webapp-sandbox.mjs';
 
 export const SHEET = 'データベース';
@@ -31,7 +32,7 @@ const msOf = text => { const [y, m, d] = text.split('/').map(Number); return Dat
 const shift = (monday, weeks) => ymd(msOf(monday) + weeks * 7 * 86400000);
 
 /** 週案のシートの役。読む・保存する・競合を見つける、のきまりは 12_Performance.gs と同じ。 */
-class PlanSheet {
+export class PlanSheet {
   constructor() {
     this.active = SHEET;
     this.weeks = { [SHEET]: new Map(), [OTHER_SHEET]: new Map() };
@@ -50,7 +51,7 @@ class PlanSheet {
   }
 
   hasRows(monday) { const n = (msOf(monday) - YEAR_START) / 604800000; return n >= 0 && n < WEEKS; }
-  revision(sheet, monday) { return `r:${JSON.stringify(this.days(sheet, monday)).replace(/[^t\d]+/g, '').slice(-60)}`; }
+  revision(sheet, monday) { return createHash('md5').update(JSON.stringify(this.days(sheet, monday))).digest('hex'); }
 
   read(monday) {
     return {
@@ -73,6 +74,9 @@ class PlanSheet {
       case 'getUnitMasterData': return { success: true, rows: [], subjects: [] };
       case 'getHoursViewFromWeb': return { success: true, sheetName: this.active, hoursData: {}, counted: this.typed() };
       case 'getMultiClassSettings': return this.classes();
+      case 'getOutsideChangesFromWeb': return { success: true, sheetName: this.active, count: 0, totalDays: 0, days: [], daysSig: '',
+        tables: [], headings: [], heldPost: null, warning: '', more: false, autoPost: null,
+        weekRevision: this.revision(this.active, args[0]) };
       case 'switchActiveClassFromWeb':
         this.active = args[0];
         return { ...this.classes(), plans: args[1] ? this.call('getWeeklyPlansV2', [args[1]]) : undefined };
@@ -89,23 +93,24 @@ class PlanSheet {
   }
 
   save(monday, days, base, source, expected) {
-    if (expected && expected !== this.active) return { success: false, error: `保存先の学級が「${this.active}」に切り替わっている` };
-    const now = this.days(this.active, monday);
-    const revision = this.revision(this.active, monday);
+    const name = expected || this.active; // 切り替わっていても、書いた学級に入れる
+    if (!this.weeks[name]) return { success: false, error: `この学級（シート「${name}」）は、いまは使われていません。` };
+    const now = this.days(name, monday);
+    const revision = this.revision(name, monday);
     const changed = days.map((day, i) => i).filter(i => JSON.stringify(days[i]) !== JSON.stringify(now[i]));
     if (base && base !== revision && changed.length) {
       return { success: false, conflict: true, error: '変わっています', current: { mondayDateStr: monday, revision, days: clone(now) } };
     }
     changed.forEach(i => { now[i] = clone(days[i]); });
     return { success: true, message: `${changed.length}日分を保存しました`, updatedCount: changed.length,
-      revision: this.revision(this.active, monday), days: clone(now) };
+      revision: this.revision(name, monday), days: clone(now) };
   }
 }
 
 /**
  * 筋書きを1つ動かす。
  * @param {Object} plan seed: 番号 / steps: 先生のすることの数 / failures: 通信が切れる割合 /
- *   others: ほかの端末が書きこむ割合 / switches: 学級を切り替えるか
+ *   others: ほかの端末が書きこむ割合（書く所は、先生と同じマスのこともある） / switches: 学級を切り替えるか
  * @returns {Promise<string[]>} 見つかったおかしな所（なければ空）
  */
 export async function simulate({ seed, steps = 60, failures = 0, others = 0, switches = false }) {
@@ -113,7 +118,7 @@ export async function simulate({ seed, steps = 60, failures = 0, others = 0, swi
   const pick = list => list[Math.floor(random() * list.length)];
   const between = (low, high) => low + Math.floor(random() * (high - low));
   const sheet = new PlanSheet();
-  const app = bootClient({ protectedOverrides: true });
+  const app = bootClient({ protectedOverrides: true, serverMethods: ['getOutsideChangesFromWeb'] });
   const { STATE, clock } = app;
   const start = Date.UTC(2026, 11, 21, 0, 0, 0);
   app.context.Date = class extends Date {
@@ -141,7 +146,10 @@ export async function simulate({ seed, steps = 60, failures = 0, others = 0, swi
     (function (original) {
       p2ShowWeekLoading = function (opts) { original(opts); if (!(opts && opts.quiet)) __sim.blank(); };
     })(p2ShowWeekLoading);
-    renderMultiClassSettingsUI = function () {};
+    renderMultiClassSettingsUI = renderAutoPostStatus = ocRefreshLists_ = function () {};
+    (function (original) {
+      askWhichToKeep_ = function (week) { __sim.asked = week; original(week); };
+    })(askWhichToKeep_);
   `);
   Object.assign(app.context.Swal, {
     fire: options => new Promise(resolve => { dialog = { options, resolve }; }),
@@ -150,52 +158,54 @@ export async function simulate({ seed, steps = 60, failures = 0, others = 0, swi
 
   // ---------- 通信の役 ----------
   const flying = new Set();
+  const lost = []; // 答えが来なかった通信
   app.inflight.push = call => {
-    const cuts = random() < failures ? pick(['行き', '帰り']) : '';
+    const cuts = random() < failures ? pick(['行き', '帰り', '答えが来ない']) : '';
     flying.add(call);
     call.args = clone(call.args);
     clock.setTimeout(() => {
       const answer = cuts === '行き' ? null : clone(sheet.call(call.name, call.args));
       clock.setTimeout(() => {
         flying.delete(call);
-        tell(`← ${call.name}${cuts ? `（${cuts}で切れた）` : ''}`);
-        if (cuts) { call.handlers.fail(new Error('通信が切れました')); return; }
-        // 「保存しました」と返ってきた文字は、もう消えて見えてはいけない
-        if (call.name === 'saveWeeklyPlanDataProtected' && answer.success) {
-          marks.filter(mark => mark.monday === call.args[0] && has(call.args[1], mark.text)).forEach(mark => { mark.saved = true; });
-        }
-        call.handlers.ok(answer);
+        tell(`← ${call.name}${cuts ? `（${cuts}）` : answer.conflict ? '（ほかでも直されていた）' : ''}`);
+        if (cuts === '答えが来ない') { lost.push(call); return; }
+        if (cuts) call.handlers.fail(new Error('通信が切れました'));
+        else call.handlers.ok(answer);
       }, between(50, 900));
     }, between(100, 1800));
     tell(`→ ${call.name} ${typeof call.args[0] === 'string' ? call.args[0] : JSON.stringify(call.args[0])}`);
   };
 
   // ---------- 打った文字の行方 ----------
-  const marks = [];   // { text, sheet, monday, dropped, saved }
+  const marks = [];   // 先生が打った { text, sheet, monday, cell, dropped } と、ほかの端末が書いた { …, isOthers }
   let nextMark = 0;
-  const has = (days, text) => !!days && days.some(day => FIELDS.some(field => (day[field] || '').split(' ').includes(text)));
+  const has = (days, text) => !!days && days.some(day => [...FIELDS, 'afterschool'].some(field => (day[field] || '').split(' ').includes(text)));
   const shownSheet = () => STATE.multiClass.activeSheet || SHEET;
-  const drop = condition => marks.filter(mark => condition(mark) && !has(sheet.days(mark.sheet, mark.monday), mark.text))
-    .forEach(mark => { mark.dropped = true; });
-  const isAlive = mark => has(sheet.days(mark.sheet, mark.monday), mark.text)
-    || (STATE.editMode && STATE.weekData && STATE.weekData.mondayDateStr === mark.monday && has(grid, mark.text))
-    || [...flying].some(call => call.name === 'saveWeeklyPlanDataProtected' && has(call.args[1], mark.text))
-    || (app.context.__pendingDays ? app.context.__pendingDays().some(days => has(days, mark.text)) : false);
+  const weekKey = mark => `${mark.sheet}::${mark.monday}`;
+  const unsaved = app.run('unsavedWeeks_');
+  const wanted = app.run('wantedDays_');
+  const isInSheet = mark => has(sheet.days(mark.sheet, mark.monday), mark.text);
+  const isWaiting = mark => !!unsaved[weekKey(mark)] && has(wanted(unsaved[weekKey(mark)]), mark.text);
+  const isShown = mark => !!STATE.weekData && !STATE.weekLoading && !!grid
+    && mark.sheet === shownSheet() && mark.monday === STATE.weekData.mondayDateStr;
+  const report = (mark, text) => { mark.dropped = true; fail(text); };
 
   /** いつ見ても成り立つはずのこと。 */
   const look = () => {
-    marks.filter(mark => !mark.dropped && !mark.lost && !isAlive(mark)).forEach(mark => {
-      mark.lost = true;
-      fail(`打った文字「${mark.text}」（${mark.monday}）が消えました`);
-    });
+    for (const mark of marks.filter(item => !item.dropped)) {
+      if (mark.isOthers) {
+        if (!isInSheet(mark)) report(mark, `ほかの端末で書いた「${mark.text}」（${mark.cell}）が、知らせずに消されました`);
+        continue;
+      }
+      if (!isInSheet(mark) && !isWaiting(mark) && !(STATE.editMode && isShown(mark) && has(grid, mark.text))) {
+        report(mark, `打った文字「${mark.text}」（${mark.cell}）が消えました`);
+      } else if (isShown(mark) && !has(grid, mark.text)) {
+        report(mark, `打った文字「${mark.text}」（${mark.cell}）が、その週の画面に出ていません`);
+      }
+    }
     if (!grid || !STATE.weekData || STATE.weekLoading) return;
     const monday = STATE.weekData.mondayDateStr;
     if (grid[0].date !== monday) fail(`${monday} の週のはずの画面に、${grid[0].date} の週が出ています`);
-    marks.filter(mark => mark.saved && !mark.dropped && mark.sheet === shownSheet() && mark.monday === monday && !has(grid, mark.text))
-      .forEach(mark => {
-        mark.dropped = true;
-        fail(`保存した文字「${mark.text}」（${monday}）が、画面では消えています`);
-      });
   };
   const settle = async () => { for (let i = 0; i < 6; i++) await null; };
   const pass = async ms => {
@@ -218,18 +228,17 @@ export async function simulate({ seed, steps = 60, failures = 0, others = 0, swi
       const day = between(0, 5);
       const field = pick(FIELDS);
       grid[day][field] = `${grid[day][field]} ${text}`.trim();
-      marks.push({ text, sheet: shownSheet(), monday: monday() });
-      tell(`打つ ${text}（${grid[day].date} ${field}）`);
+      const cell = `${grid[day].date} ${field}`;
+      marks.push({ text, sheet: shownSheet(), monday: monday(), cell });
+      tell(`打つ ${text}（${cell}）`);
     },
     編集() { if (!STATE.editMode) { tell('「編集」'); app.run('toggleEditMode()'); } },
     保存() { if (STATE.editMode) { tell('「保存する」'); app.run('saveWeeklyPlan()'); } },
     やめる() {
       if (!STATE.editMode) return;
       tell('「キャンセル」');
-      // 保存を送っている途中なら、その保存が取り消されても、取り消されなくてもよい
-      const isSaving = [...flying].some(call => call.name === 'saveWeeklyPlanDataProtected');
-      if (isSaving) marks.filter(mark => mark.monday === monday()).forEach(mark => { mark.dropped = true; });
-      else drop(mark => mark.monday === monday());
+      // 前に「保存する」を押した分は、まだ送っている途中でも残る
+      marks.filter(mark => !mark.isOthers && isShown(mark) && !isInSheet(mark) && !isWaiting(mark)).forEach(mark => { mark.dropped = true; });
       app.run('cancelEdit()');
     },
     次の週() { tell('次の週'); app.run('navigateWeek(1)'); },
@@ -244,26 +253,44 @@ export async function simulate({ seed, steps = 60, failures = 0, others = 0, swi
       const target = shift(monday() || '2026/12/21', between(-2, 3));
       if (!sheet.hasRows(target)) return;
       const day = sheet.days(sheet.active, target)[between(0, 5)];
-      day.afterschool = `${day.afterschool} o${++nextMark}`.trim();
-      tell(`（ほかの端末が ${target} に書いた）`);
+      const field = pick(['afterschool', 'afterschool', ...FIELDS]);
+      const mark = { text: `o${++nextMark}`, sheet: sheet.active, monday: target, cell: `${day.date} ${field}`, isOthers: true };
+      day[field] = `${day[field]} ${mark.text}`.trim();
+      marks.push(mark);
+      tell(`（ほかの端末が ${mark.cell} に ${mark.text} と書いた）`);
     },
     学級() {
       if (!switches || random() > 0.3) return;
       const to = shownSheet() === SHEET ? OTHER_SHEET : SHEET;
       tell(`学級を ${to} へ`);
       app.run(`onClassSwitcherChange(${JSON.stringify(to)})`);
-    }
+    },
+    戻る() {
+      tell('ほかの画面から戻った');
+      ['visibilitychange', 'focus', 'online'].forEach(type => [app.documentListeners, app.windowListeners]
+        .forEach(listeners => (listeners.get(type) || []).forEach(fn => fn())));
+    },
+    帯() { if (!STATE.editMode && Object.keys(unsaved).length) { tell('帯のボタン'); app.run('onSaveNoticeClick()'); } }
   };
-  const answerDialog = async () => {
+  const answerDialog = async (choices = ['isConfirmed', 'isDenied', 'isDismissed']) => {
     const { options, resolve } = dialog;
-    const choice = options.title === '保存の競合' ? pick(['isConfirmed', 'isDenied', 'isDismissed']) : pick(['isConfirmed', 'isDismissed']);
+    if (!/同じ所が/.test(options.title)) throw new Error(`知らないダイアログ: ${options.title}`);
+    const choice = pick(choices);
     tell(`〔${options.title}〕→ ${choice === 'isConfirmed' ? options.confirmButtonText : choice === 'isDenied' ? options.denyButtonText : options.cancelButtonText}`);
     dialog = null;
-    if (choice === 'isConfirmed') drop(mark => mark.monday === monday());
+    // 選ばれなかったほうの文字は、消えてよい（ダイアログに出ていたマスの分だけ）
+    const week = app.context.__sim.asked;
+    if (choice !== 'isDismissed') {
+      app.run('clashes_')(week).forEach(cell => marks
+        .filter(mark => weekKey(mark) === week.key && mark.cell === cell.name && !mark.isOthers === (choice === 'isDenied'))
+        .filter(mark => !(choice === 'isDenied' ? has([cell.day], mark.text) : wanted(week).some(day => has([day], mark.text))))
+        .forEach(mark => { mark.dropped = true; }));
+    }
     resolve({ isConfirmed: choice === 'isConfirmed', isDenied: choice === 'isDenied', isDismissed: choice === 'isDismissed' });
     await settle();
   };
-  const usual = ['打つ', '打つ', '打つ', '編集', '編集', '保存', '次の週', '次の週', '前の週', '日付で移る', 'やめる', 'ほかの端末', '学級'];
+  const usual = ['打つ', '打つ', '打つ', '編集', '編集', '保存', '保存', '次の週', '前の週', '前の週', '日付で移る', 'やめる',
+    'ほかの端末', 'ほかの端末', '学級', '帯', '戻る'];
 
   // ---------- 筋書き ----------
   app.run('applyMultiClassState(' + JSON.stringify(sheet.classes()) + '); STATE.mondayStr = "2026/12/21"; doLoadWeeklyPlan();');
@@ -278,26 +305,32 @@ export async function simulate({ seed, steps = 60, failures = 0, others = 0, swi
 
   // ---------- おわり: 編集していれば保存し、落ちつくのを待つ ----------
   failures = 0;
-  for (let i = 0; i < 40 && (dialog || STATE.editMode || STATE.weekLoadFailed || flying.size); i++) {
-    if (dialog) await answerDialog();
-    else if (STATE.weekLoadFailed && !flying.size) { tell('「もう一度読み込む」'); app.run('reloadWeeklyPlan()'); }
-    else if (STATE.editMode && !flying.size) {
-      if (sheet.active !== shownSheet()) { tell(`（ほかの画面で、学級を ${shownSheet()} へ戻した）`); sheet.active = shownSheet(); }
-      actions.保存();
-    }
+  const isBusy = () => dialog || STATE.editMode || STATE.weekLoading || STATE.weekLoadFailed || Object.keys(unsaved).length || flying.size;
+  for (let i = 0; i < 60 && isBusy(); i++) {
+    if (dialog) await answerDialog(['isConfirmed', 'isDenied']);
+    else if (STATE.weekLoadFailed && !flying.size) { tell('「もう一度読み込む」'); app.run('retryLoadWeek()'); }
+    else if (STATE.editMode) actions.保存();
+    else if (app.run('!!problemWeek_()')) actions.帯();
     await pass(4000);
   }
-  if (STATE.editMode || dialog) fail('保存しようとしても、編集が終わりません');
+  if (isBusy()) fail('いつまでたっても、保存が終わりません');
+  if (lost.length) {
+    await pass(75000); // 来ない答えを待っているあいだ（1分）は、前後の週を読まない
+    lost.forEach(call => call.handlers.fail(new Error('だいぶたってから、切れたことが分かった')));
+  }
   await pass(15000);
+  for (let i = 0; i < 5 && STATE.weekLoading; i++) await pass(4000); // ちょうど読み直しているところなら、終わるまで
+  for (const mark of marks.filter(item => !item.dropped && !isInSheet(item))) fail(`「${mark.text}」（${mark.cell}）が、シートに入っていません`);
 
   // ほかの端末がいま書いたばかりのことは、その週を開き直すまでは、出ていなくてよい
-  const mine = days => JSON.stringify(days.map(day => ({ ...day, afterschool: '' })));
+  const mine = days => JSON.stringify(days).replace(/o\d+ | ?o\d+/g, '');
   const isCurrent = where => {
     const now = monday();
     const isOpened = where !== 'おわり';
     if (STATE.weekLoading || STATE.weekLoadFailed || !grid) { fail(`${where}: 週案が出ていません`); return; }
     if (now !== STATE.mondayStr) fail(`${where}: 画面は ${now}、行き先は ${STATE.mondayStr}`);
-    const real = sheet.days(sheet.active, now);
+    // 切り替えの答えが届かなかったら、そう知らせて前の学級のままでいる。次に週を読んだときに移る
+    const real = sheet.days(isOpened ? sheet.active : shownSheet(), now);
     if (isOpened ? JSON.stringify(grid) !== JSON.stringify(real) : mine(grid) !== mine(real)) {
       fail(`${where}: ${now} の画面が、シートの中身とちがいます`);
     }

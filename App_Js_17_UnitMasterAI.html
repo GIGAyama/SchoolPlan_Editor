@@ -67,7 +67,7 @@
             showConfirmButton: false
         });
 
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(function (res) {
                 Swal.close();
                 if (!res || !res.success) {
@@ -157,7 +157,7 @@
             cancelButtonText: 'キャンセル',
             confirmButtonColor: '#1a73e8'
         });
-        if (!confirm.isConfirmed) return;
+        if (!confirm.isConfirmed || !(await saveAllFirst_('unit-hours'))) return;
 
         var applyBtn = document.getElementById('pdfPreviewApplyBtn');
         if (applyBtn) {
@@ -223,7 +223,7 @@
             showConfirmButton: false
         });
 
-        google.script.run
+        runAfterSave_()
             .withSuccessHandler(function (res) {
                 Swal.close();
                 if (!res || !res.success) {
@@ -289,9 +289,9 @@
             confirmButtonText: changed.length + ' 単元に反映',
             cancelButtonText: '閉じる',
             confirmButtonColor: '#1a73e8'
-        }).then(function (r) {
-            if (!r.isConfirmed) return;
-            applyReallocationSequentially(res.subject, changed);
+        }).then(async function (r) {
+            if (!r.isConfirmed || !(await saveAllFirst_('unit-hours'))) return;
+            whenNoDialog_(function () { applyReallocationSequentially(res.subject, changed); });
         });
     }
 
@@ -336,7 +336,7 @@
                     + escHtml(a.unitName) + '</p>'
             });
 
-            google.script.run
+            runAfterSave_()
                 .withSuccessHandler(function (r) {
                     if (r && r.success) done++;
                     else failed.push({ unitName: a.unitName, error: (r && r.error) || '不明なエラー' });

@@ -45,177 +45,99 @@ function enterEditWithChange(sandbox) {
 
 const WEEK_AUG24 = makeDays({ month: 8, firstDay: 24 });
 
-for (const protectedOverrides of [false, true]) {
-  const label = protectedOverrides ? '保護版' : '通常版';
+const savesOf = app => app.inflight.filter(c => c.name === 'saveWeeklyPlanDataProtected');
+const loadsOf = app => app.inflight.filter(c => c.name === 'getWeeklyPlanDataV2').map(c => c.args[0]);
 
-  test(`${label}: 編集中に週を移動しても、保存先は画面に出ている週になる`, () => {
-    const app = bootClient({ protectedOverrides });
-    showWeek(app, '2026/08/24', WEEK_AUG24);
-    enterEditWithChange(app);
+test('編集中に週を移動しても、保存先は画面に出ていた週になる', () => {
+  const app = bootClient();
+  showWeek(app, '2026/08/24', WEEK_AUG24);
+  enterEditWithChange(app);
+  app.run('navigateWeek(1);');
 
-    // 次の週へ移動する。編集中で未保存の変更があるので、移動の前に自動保存が走る。
-    app.run('navigateWeek(1);');
-    app.clock.advance();
+  const saves = savesOf(app);
+  assert.equal(saves.length, 1, '移動の前の自動保存が走っていません');
+  assert.equal(saves[0].args[0], '2026/08/24',
+    '移動先の週を送ると、サーバーで「その週に含まれない日付」として弾かれます');
+  const sentDates = saves[0].args[1].map(d => d.date);
+  assert.ok(sentDates.every(d => d >= '2026/08/24' && d <= '2026/08/30'),
+    `送った日付が別の週のものです: ${sentDates.join(', ')}`);
+  assert.deepEqual(loadsOf(app), ['2026/08/31'], '移動先の週を読みに行っていません');
+});
 
-    const saves = app.inflight.filter(c => /^saveWeeklyPlanData/.test(c.name));
-    assert.equal(saves.length, 1, '移動前の自動保存が走っていません');
+test('日付ジャンプでも、保存先は画面に出ていた週になる', () => {
+  const app = bootClient();
+  showWeek(app, '2026/08/24', WEEK_AUG24);
+  enterEditWithChange(app);
+  app.run('jumpToDate("2026-09-09");');
+  assert.deepEqual(savesOf(app).map(c => c.args[0]), ['2026/08/24']);
+  assert.deepEqual(loadsOf(app), ['2026/09/07']);
+});
 
-    const sentMonday = saves[0].args[0];
-    const sentDates = saves[0].args[1].map(d => d.date);
-
-    assert.equal(sentMonday, '2026/08/24',
-      `画面に出ている週（2026/08/24）ではなく ${sentMonday} を送っています。`
-      + 'サーバ側で「その週に含まれない日付」として弾かれます。');
-    assert.ok(sentDates.every(d => d >= '2026/08/24' && d <= '2026/08/30'),
-      `送った日付が別の週のものです: ${sentDates.join(', ')}`);
-  });
-
-  test(`${label}: 日付ジャンプでも保存先は画面に出ている週になる`, () => {
-    const app = bootClient({ protectedOverrides });
-    showWeek(app, '2026/08/24', WEEK_AUG24);
-    enterEditWithChange(app);
-
-    app.run('jumpToDate("2026-09-09");');
-    app.clock.advance();
-
-    const saves = app.inflight.filter(c => /^saveWeeklyPlanData/.test(c.name));
-    assert.equal(saves.length, 1);
-    assert.equal(saves[0].args[0], '2026/08/24',
-      'ジャンプ先の週を送っています');
-  });
-
-  test(`${label}: 手動保存も画面に出ている週へ送る`, () => {
-    const app = bootClient({ protectedOverrides });
-    showWeek(app, '2026/08/24', WEEK_AUG24);
-    enterEditWithChange(app);
-
-    // 週移動の途中でずれた状態（表示は 8/24 のまま、移動先だけ進んでいる）を作る
-    app.run('STATE.mondayStr = "2026/08/31";');
-    app.run('saveWeeklyPlan();');
-    app.clock.advance();
-
-    const saves = app.inflight.filter(c => /^saveWeeklyPlanData/.test(c.name));
-    assert.equal(saves.length, 1);
-    assert.equal(saves[0].args[0], '2026/08/24',
-      '画面に出ているデータと違う週へ保存しようとしています');
-  });
-}
+test('「保存する」も、画面に出ている週へ送る', () => {
+  const app = bootClient();
+  showWeek(app, '2026/08/24', WEEK_AUG24);
+  enterEditWithChange(app);
+  // 週移動の途中でずれた状態（表示は 8/24 のまま、移動先だけ進んでいる）を作る
+  app.run('STATE.mondayStr = "2026/08/31"; saveWeeklyPlan();');
+  assert.deepEqual(savesOf(app).map(c => c.args[0]), ['2026/08/24'],
+    '画面に出ているデータと違う週へ保存しようとしています');
+});
 
 // 移動が途中で止まったとき、STATE.mondayStr だけが移動先を指したまま残ると、
 // 次の操作がとなりの週に効く。教科名の誤りで移動が止まったあと「キャンセル」し、
 // 週まとめを開いて保存すると、となりの週のまとめを上書きしていた。
-for (const protectedOverrides of [false, true]) {
-  const label = protectedOverrides ? '保護版' : '通常版';
+test('教科名の誤りで移動が止まったら、次の操作の対象は画面に出ている週のまま', () => {
+  const app = bootClient();
+  showWeek(app, '2026/08/24', WEEK_AUG24);
+  enterEditWithChange(app);
+  app.run('STATE.weekData.days[0].periods[0].subject = "国語 図工"; navigateWeek(1);');
+  assert.equal(savesOf(app).length, 0, '誤りがあるのに保存を送っています');
+  assert.equal(app.STATE.weekData.mondayDateStr, '2026/08/24', '画面の週は変わらない');
+  assert.equal(app.STATE.mondayStr, '2026/08/24', 'STATE.mondayStr だけが移動先を指しています');
+  assert.deepEqual(loadsOf(app), [], '止まったのに移動先を読みに行っています');
 
-  const blocked = {
-    '教科名の誤り': app => {
-      assert.equal(app.inflight.filter(c => /^saveWeeklyPlanData/.test(c.name)).length, 0,
-        '誤りがあるのに保存を送っています');
-    },
-    '保存の失敗': app => app.inflight.find(c => /^saveWeeklyPlanData/.test(c.name))
-      .handlers.ok({ success: false, error: 'だめでした' }),
-    '通信の失敗': app => app.inflight.find(c => /^saveWeeklyPlanData/.test(c.name))
-      .handlers.fail(new Error('つながりません')),
-    '保存の競合': app => app.inflight.find(c => /^saveWeeklyPlanData/.test(c.name))
-      .handlers.ok({ success: false, conflict: true, current: { days: WEEK_AUG24, revision: 'rev-9' } })
-  };
+  // もう一度押せば、となりの週へ1つだけ進む
+  app.run('cancelEdit(); navigateWeek(1);');
+  assert.deepEqual(loadsOf(app), ['2026/08/31']);
+});
 
-  for (const [why, respond] of Object.entries(blocked)) {
-    test(`${label}: ${why}で移動が止まったら、次の操作の対象は画面に出ている週のまま`, () => {
-      const app = bootClient({ protectedOverrides });
-      showWeek(app, '2026/08/24', WEEK_AUG24);
-      enterEditWithChange(app);
-      if (why === '教科名の誤り') app.run('STATE.weekData.days[0].periods[0].subject = "国語 図工";');
+test('編集したまま続けて押しても、押した数だけ進む。保存は、書いた週の1つだけ', () => {
+  const app = bootClient();
+  showWeek(app, '2026/08/24', WEEK_AUG24);
+  enterEditWithChange(app);
+  app.run('navigateWeek(1); navigateWeek(1); navigateWeek(1);');
+  assert.equal(app.STATE.mondayStr, '2026/09/14');
+  assert.equal(loadsOf(app).at(-1), '2026/09/14');
+  assert.deepEqual(savesOf(app).map(c => c.args[0]), ['2026/08/24']);
+});
 
-      app.run('navigateWeek(1);');
-      respond(app);
-      app.clock.advance();
+test('まとめて書きかえる処理が終わるまでに週を移っていたら、移った先の週を読み直す', () => {
+  const app = bootClient();
+  showWeek(app, '2026/08/24', WEEK_AUG24);
+  app.run('navigateWeek(1);');
+  app.run('p2InvalidateWeekCache(true);'); // 一括自動入力の答えが、先に届く
+  assert.deepEqual(loadsOf(app), ['2026/08/31', '2026/08/31'], '移動を取り消して、前の週を読んでいます');
+  app.inflight[0].handlers.ok({ success: true, mondayDateStr: '2026/08/31', days: makeDays({ month: 8, firstDay: 31 }), revision: '書きかえる前' });
+  assert.equal(app.STATE.weekLoading, true, '書きかえる前に読んだ中身を出しています');
+  app.inflight[1].handlers.ok({ success: true, mondayDateStr: '2026/08/31', days: makeDays({ month: 8, firstDay: 31 }), revision: '書きかえたあと' });
+  assert.equal(app.STATE.weekData.revision, '書きかえたあと');
+});
 
-      assert.equal(app.STATE.weekData.mondayDateStr, '2026/08/24', '画面の週は変わらない');
-      assert.equal(app.STATE.mondayStr, '2026/08/24', 'STATE.mondayStr だけが移動先を指しています');
-      assert.equal(app.inflight.filter(c => c.name === 'getWeeklyPlanDataV2').length, 0,
-        '止まったのに移動先を読みに行っています');
+test('週の番号で移ろうとして止まったら、見出しは「検索中...」のままにしない', () => {
+  const app = bootClient({ serverMethods: ['getWeekByNumberV2'] });
+  const nodes = {};
+  const getElementById = app.context.document.getElementById;
+  app.context.document.getElementById = id => (nodes[id] = nodes[id] || getElementById(id));
+  showWeek(app, '2026/08/24', WEEK_AUG24);
+  enterEditWithChange(app);
+  app.run('updateWeekHeader = realUpdateWeekHeader; STATE.weekData.days[0].periods[0].subject = "国語 算数"; jumpToWeek(21);');
+  assert.equal(nodes.weekLabel.textContent, '検索中...');
+  app.inflight.pop().handlers.ok({ success: true, sheetName: '', skipped: [], weeks: [
+    { success: true, mondayDateStr: '2026/08/31', days: makeDays({ month: 8, firstDay: 31 }), weekNum: 21, revision: 'r1' }] });
 
-      // もう一度押せば、となりの週へ1つだけ進む
-      app.run('STATE.editMode = false; STATE.editBaseline = null; navigateWeek(1);');
-      app.clock.advance();
-      const loads = app.inflight.filter(c => c.name === 'getWeeklyPlanDataV2');
-      assert.equal(loads.length, 1);
-      assert.equal(loads[0].args[0], '2026/08/31');
-    });
-  }
-
-  test(`${label}: 保存を待っているあいだに続けて押しても、押した数だけ進む`, () => {
-    const app = bootClient({ protectedOverrides });
-    showWeek(app, '2026/08/24', WEEK_AUG24);
-    enterEditWithChange(app);
-
-    app.run('navigateWeek(1); navigateWeek(1); navigateWeek(1);');
-    const save = app.inflight.find(c => /^saveWeeklyPlanData/.test(c.name));
-    save.handlers.ok({ success: true, revision: 'rev-2', message: '保存しました', days: save.args[1] });
-    app.clock.advance();
-
-    const loads = app.inflight.filter(c => c.name === 'getWeeklyPlanDataV2');
-    assert.equal(loads[loads.length - 1].args[0], '2026/09/14');
-    assert.equal(app.STATE.mondayStr, '2026/09/14');
-  });
-
-  test(`${label}: 保存を待っているあいだに別の週を選び直したら、あとから選んだ週になる`, () => {
-    const app = bootClient({ protectedOverrides });
-    showWeek(app, '2026/08/24', WEEK_AUG24);
-    enterEditWithChange(app);
-
-    // 次の週 → 「キャンセル」 → 日付で 9/16 の週へ
-    app.run('navigateWeek(1); cancelEdit(); jumpToDate("2026-09-16");');
-    const respond = () => {
-      const save = app.inflight.find(c => /^saveWeeklyPlanData/.test(c.name) && !c.answered);
-      save.answered = true;
-      save.handlers.ok({ success: true, revision: 'rev-2', message: '保存しました', days: save.args[1] });
-      app.clock.advance();
-    };
-    respond();
-    if (app.inflight.some(c => /^saveWeeklyPlanData/.test(c.name) && !c.answered)) respond();
-
-    const loads = app.inflight.filter(c => c.name === 'getWeeklyPlanDataV2').map(c => c.args[0]);
-    assert.equal(loads[loads.length - 1], '2026/09/14');
-    assert.equal(app.STATE.mondayStr, '2026/09/14', '先に頼んだ移動が、あとから選んだ週を上書きしています');
-  });
-
-  test(`${label}: 週の移動を待っているあいだに一括自動入力が終わっても、移動は取り消されない`, () => {
-    const app = bootClient({ protectedOverrides });
-    showWeek(app, '2026/08/24', WEEK_AUG24);
-    enterEditWithChange(app);
-
-    app.run('navigateWeek(1);');
-    app.run('p2InvalidateWeekCache(); reloadWeeklyPlan();'); // 一括自動入力の応答が、先に届く
-    const save = app.inflight.find(c => /^saveWeeklyPlanData/.test(c.name));
-    save.handlers.ok({ success: true, revision: 'rev-2', message: '保存しました', days: save.args[1] });
-    app.clock.advance();
-
-    const loads = app.inflight.filter(c => c.name === 'getWeeklyPlanDataV2').map(c => c.args[0]);
-    assert.deepEqual(loads, ['2026/08/31']);
-    // 待っている移動が無ければ、表示中の週を読み直す
-    app.inflight.pop().handlers.ok({ success: true, mondayDateStr: '2026/08/31', days: makeDays({ month: 8, firstDay: 31 }), revision: 'r1' });
-    app.run('p2InvalidateWeekCache(); reloadWeeklyPlan();');
-    assert.equal(app.inflight.pop().args[0], '2026/08/31');
-  });
-
-  test(`${label}: 週の番号で移ろうとして止まったら、見出しは「検索中...」のままにしない`, () => {
-    const app = bootClient({ protectedOverrides, serverMethods: ['getWeekByNumberV2'] });
-    const nodes = {};
-    const getElementById = app.context.document.getElementById;
-    app.context.document.getElementById = id => (nodes[id] = nodes[id] || getElementById(id));
-    showWeek(app, '2026/08/24', WEEK_AUG24);
-    enterEditWithChange(app);
-    app.run('updateWeekHeader = realUpdateWeekHeader; STATE.weekData.days[0].periods[0].subject = "国語 算数"; jumpToWeek(21);');
-    assert.equal(nodes.weekLabel.textContent, '検索中...');
-    app.inflight.pop().handlers.ok({ success: true, sheetName: '', skipped: [], weeks: [
-      { success: true, mondayDateStr: '2026/08/31', days: makeDays({ month: 8, firstDay: 31 }), weekNum: 21, revision: 'r1' }] });
-
-    assert.equal(app.STATE.mondayStr, '2026/08/24');
-    assert.equal(nodes.weekLabel.textContent, '2026年 第20週');
-  });
-}
+  assert.equal(app.STATE.mondayStr, '2026/08/24');
+  assert.equal(nodes.weekLabel.textContent, '2026年 第20週');
+});
 
 test('週まとめは、画面に出ている週のものとして保存する', async () => {
   const app = bootClient({
@@ -328,30 +250,6 @@ test('週まとめの保存も、サーバーで学級を照らし合わせる',
   // 複数学級を使わない先生（学級名を送らない）は、いままでどおり
   assert.equal(call('saveWeeklySummary', ['2026/08/24', '直した', '']).value.success, true);
   assert.deepEqual(sundays(), ['', '直した']);
-});
-
-test('保存が成功したあとは、目的の週へ移動できる', () => {
-  const app = bootClient({ protectedOverrides: true });
-  showWeek(app, '2026/08/24', WEEK_AUG24);
-  enterEditWithChange(app);
-
-  app.run('navigateWeek(1);');
-  app.clock.advance();
-
-  const save = app.inflight.find(c => /^saveWeeklyPlanData/.test(c.name));
-  assert.ok(save, '自動保存が走っていません');
-
-  // サーバが保存に成功したことにする
-  save.handlers.ok({
-    success: true, revision: 'rev-2', message: '保存しました',
-    days: WEEK_AUG24, mondayDateStr: '2026/08/24'
-  });
-  app.clock.advance();
-
-  const loads = app.inflight.filter(c => c.name === 'getWeeklyPlanDataV2');
-  assert.ok(loads.length >= 1, '保存後に移動先の週を読みに行っていません');
-  assert.equal(loads[loads.length - 1].args[0], '2026/08/31',
-    '移動先の週を読みに行っていません');
 });
 
 test('週の取り違えを防ぐ拠り所が、サーバ応答に入っている', () => {

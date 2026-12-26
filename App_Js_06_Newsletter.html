@@ -3247,7 +3247,7 @@
             if (!result.isConfirmed) return;
             var type = result.value.type;
             showToast('info', 'AIが文章を生成しています...');
-            google.script.run
+            runAfterSave_()
                 .withSuccessHandler(function (res) {
                     if (!res.success) { showToast('error', 'AI生成失敗: ' + res.error); return; }
                     if (type === 'article') {
@@ -3347,7 +3347,7 @@
         }).then(function (result) {
             if (!result.isConfirmed) return;
             showToast('info', 'AIがお知らせを書いています... しばらくお待ちください');
-            google.script.run
+            runAfterSave_()
                 .withSuccessHandler(function (res) {
                     if (!res.success) { showToast('error', 'AI生成失敗: ' + res.error); return; }
                     if (NW.blocks.length === 0) {
@@ -3929,7 +3929,8 @@
         var kept = STATE.gradeKnown ? p2GetCachedWeek(mondayStr) : null;
         if (kept) NW.takeWeek_(kept, '週案データを読み込みました');
         else showToast('info', '週案データを読み込み中...');
-        google.script.run
+        var read = ++STATE.performance.readSeq;
+        runAfterSave_()
             .withSuccessHandler(function (data) {
                 if ((NW.mondayStr || STATE.mondayStr) !== mondayStr) return; // 待つあいだに、ほかの週へ移った
                 if (!data.success) { showToast('error', 'データ取得失敗: ' + data.error); return; }
@@ -3939,6 +3940,7 @@
                     var gNum = parseInt(data.grade, 10);
                     if (gNum >= 1 && gNum <= 6) { STATE.grade = gNum; STATE.gradeKnown = true; }
                 }
+                data = p2NewerWeek_(mondayStr, read) || data;
                 if (!kept) NW.takeWeek_(data, '週案データを読み込みました');
                 else if (JSON.stringify(NW.cleanWeek_(data)) !== JSON.stringify(NW.cleanWeek_(kept))) {
                     NW.takeWeek_(data, '週案が変わっていたので、いまの内容に入れ直しました');

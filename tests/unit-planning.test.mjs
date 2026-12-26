@@ -547,12 +547,9 @@ test('年間再配分の目標時数が実施済み時数を二重に差し引�
 });
 
 test('週案の保存でクライアントの進捗キャッシュも捨てる', () => {
-  const multiClass = read('App_Js_14_MultiClass.html');
-  const fn = multiClass.slice(
-    multiClass.indexOf('function p2UpdateCurrentWeekCache'),
-    multiClass.indexOf('function autoSaveAndThen')
-  );
-  // 全ての保存経路が通る合流点でキャッシュを捨てる
+  // どの保存も、シートに入ったところでここを通る
+  const saving = read('App_Js_21_Saving.html');
+  const fn = saving.slice(saving.indexOf('function finishWeek_'), saving.indexOf('function resendNow_'));
   assert.match(fn, /p2ForgetCounts_\(\)/);
 });
 

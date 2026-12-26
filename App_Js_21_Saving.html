@@ -1,0 +1,691 @@
+<script>
+    'use strict';
+    // ===================================================
+    // ===== 週案の保存（書いた内容を、裏で送る） =====
+    //
+    // 1回の保存には2〜3秒かかる。終わるのを待たせると、週や画面を移るたびに手が止まる。
+    // 「保存する」を押したとき・週や画面を移るときは、書いた内容を「保存待ち」に入れてすぐ先へ進み、
+    // 裏で1週ずつ順に送る。
+    //
+    // ・保存待ちの週は、読み込んだ中身よりも、先生が書いた内容を見せる。
+    // ・送れなければ、間をあけて送り直す。先生が捨てると決めるまで、書いた内容を無くさない。
+    // ・ほかの画面で直された所があれば、書いた内容と合わせる。同じマスが両方で直されていたときだけ、
+    //   どちらを残すか選んでもらう。
+    // ・保存待ちは、ページを開いているあいだだけ持つ。端末には残さない。残っているうちに閉じようとしたら、
+    //   引き止める（beforeunload）。
+    // ・週案を読む・書きかえる処理は、書いた内容を送ってから頼むこと（runAfterSave_・sendAllFirst_・saveAllFirst_）。
+    // ===================================================
+
+    /** 答えを待つかぎり。サーバーは、混み合っていると1分近くねばってから答える。 */
+    var SAVE_ANSWER_MS = 90 * 1000;
+    /** 送ってからこれだけ答えが無ければ、帯で知らせる。ほかの画面から戻ったときなら、もう来ないとみて送り直す。 */
+    var SAVE_SLOW_MS = 20 * 1000;
+    /** 送れなかったとき、次に送るまでの間（1回め・2回め…。最後のものを繰り返す）。 */
+    var SAVE_RETRY_MS = [3 * 1000, 10 * 1000, 30 * 1000, 60 * 1000];
+    /** これだけ続けて送れなかったときも、帯で知らせる。 */
+    var SAVE_TELL_FAILURES = 2;
+    /** 送れなかったばかりなら、読む処理を頼まれても、送り直さない（続けて2つ頼まれることがある）。 */
+    var SAVE_AGAIN_MS = 1000;
+    /** 合わせて送り直すあいだに、また直されていた。これだけ続いたら、間をあける。 */
+    var SAVE_MERGE_MAX = 3;
+    /** 先に頼まれた処理を送ってから、次の処理や学級の切り替えを送るまでの間。続けて送ると、サーバーで先に始まることがある。 */
+    var SAVE_LEAD_MS = 2000;
+    /** 「保存しました」を出しておく時間。 */
+    var SAVE_STATUS_DONE_MS = 2600;
+
+    // 保存待ちの週。キーは週の控え（p2WeekCacheKey）と同じで、先に書いたものから並ぶ。
+    //   key, monday, sheetName  どの学級の、どの週か
+    //   source    保存のきっかけ（変更履歴に残る）
+    //   sheet     シートの中身として、いちばん新しく分かっているもの { days, revision }
+    //   edits     先生が直したマス。マスの名前 → { to: 書いた内容, over: [この上になら書いてよい中身…] }
+    //   others    送るあいだに、ほかの画面で直されていた所の名前（合わせたことを知らせる）
+    //   merges    続けて合わせた回数
+    //   problem   先生に決めてもらうことがあるとき、'clash'（同じマスが、ほかでも直されていた）か
+    //             'refused'（サーバーに断られた。わけは reason）
+    var unsavedWeeks_ = {};
+
+    var sendingWeek_ = null;   // いま送っている週
+    var sendingSince_ = 0;
+    var answeredAt_ = 0;       // 前に送った分の、答えが分かったとき
+    var stopWaiting_ = null;   // 答えを待つのをやめて、送れなかったことにする関数
+    var saveFailures_ = 0;     // 続けて送れなかった回数
+    var isTellingTrouble_ = false; // まだ保存できていないことを、帯で知らせているか（送る週が無くなるまで続ける）
+    var saveTrouble_ = '';     // 送れなかったわけ（最後の1回）
+    var resendTimer_ = null;
+    var idleWaiters_ = [];     // 送り終わるのを待っている処理（afterNextSave_）
+    var heldCalls_ = 0;        // そのうち、先生が頼んで、まだサーバーへ送っていない処理の数（afterHeldCalls_）
+    var waitingOps_ = [];      // saveAllFirst_ で待っている処理（頼まれた順）。始めてから SAVE_LEAD_MS たつと解決する Promise
+    var savedTimer_ = null;    // 「保存しました」を出しているあいだ
+
+    // ---------- 週の中身を、マスごとにくらべる ----------
+
+    /** その日の、その行の中身。コマは、教科・単元・学習内容をひとまとまりに扱う（一部だけ混ざると、意味が通らない）。 */
+    function cellValue_(day, rowKey) {
+        var period = periodIndexOfRowKey_(rowKey);
+        if (period === null) return String(day[rowKey] || '');
+        var cell = (day.periods && day.periods[period]) || {};
+        return { subject: String(cell.subject || ''), unit: String(cell.unit || ''), content: String(cell.content || '') };
+    }
+
+    function putCellValue_(day, rowKey, value) {
+        var period = periodIndexOfRowKey_(rowKey);
+        if (period === null) day[rowKey] = value;
+        else day.periods[period] = Object.assign({}, value);
+    }
+
+    /** その週のすべてのマスについて、fn({ name, day, row, value, text }) を呼びます。text は、中身が同じかをくらべるための文字です。 */
+    function eachCell_(days, fn) {
+        days.forEach(function (day) {
+            GRID_ROWS.forEach(function (row) {
+                var value = cellValue_(day, row.key);
+                fn({ name: day.date + ' ' + row.key, day: day, row: row, value: value, text: JSON.stringify(value) });
+            });
+        });
+    }
+
+    /** before と after で中身のちがうマス（after のほう）。直す前の中身は before に入る。 */
+    function changedCells_(before, after) {
+        var texts = {};
+        eachCell_(before, function (cell) { texts[cell.name] = cell.text; });
+        var changed = [];
+        eachCell_(after, function (cell) {
+            if (cell.text !== texts[cell.name]) changed.push(Object.assign(cell, { before: texts[cell.name] }));
+        });
+        return changed;
+    }
+
+    /** days の写しに、source のマスを入れたもの。振り返りなど、マスのほかは days のまま。 */
+    function takeCells_(days, source) {
+        var values = {};
+        eachCell_(source, function (cell) { values[cell.name] = cell.value; });
+        var copy = JSON.parse(JSON.stringify(days));
+        eachCell_(copy, function (cell) {
+            if (cell.name in values) putCellValue_(cell.day, cell.row.key, values[cell.name]);
+        });
+        return copy;
+    }
+
+    /** 先生に見せる（シートに入れたい）中身。シートの中身に、先生が直したマスを入れたもの。 */
+    function wantedDays_(week) {
+        var days = JSON.parse(JSON.stringify(week.sheet.days));
+        eachCell_(days, function (cell) {
+            var edit = week.edits[cell.name];
+            if (edit) putCellValue_(cell.day, cell.row.key, edit.to);
+        });
+        return days;
+    }
+
+    /** 先生が直したマスのうち、ほかの画面でも直されていて、どちらを残すか決められないもの（中身は、ほかの画面のもの）。 */
+    function clashes_(week) {
+        var clashes = [];
+        eachCell_(week.sheet.days, function (cell) {
+            var edit = week.edits[cell.name];
+            if (edit && cell.text !== JSON.stringify(edit.to) && edit.over.indexOf(cell.text) < 0) clashes.push(cell);
+        });
+        return clashes;
+    }
+
+    function allowOver_(edit, text) { if (edit.over.indexOf(text) < 0) edit.over.push(text); }
+
+    /** 「7/6(月) 3校時」。 */
+    function cellLabel_(cell) { return ocDayName_(cell.day) + ' ' + cell.row.label; }
+
+    // ---------- 保存待ちに入れる ----------
+
+    /** 「保存する」ボタン。 */
+    function saveWeeklyPlan() {
+        commitEdit_('manual-save');
+    }
+
+    /** 編集中の内容を保存待ちに入れてから、週や画面を移ります。教科名に誤りがあれば、移りません。 */
+    function autoSaveAndThen(callback) {
+        if (commitEdit_('auto-save')) callback();
+    }
+
+    /**
+     * 編集中の内容を保存待ちに入れ、閲覧モードに戻して、裏で送りはじめます。
+     * @param {string} source 保存のきっかけ（変更履歴に残る）
+     * @returns {boolean} 教科名に誤りがあって入れられなければ、わけを知らせて false（編集モードのまま）
+     */
+    function commitEdit_(source) {
+        if (!STATE.editMode || !STATE.weekData) return true;
+        var seen = savedWeekDays();
+        var typed = collectCurrentEditData();
+        var errors = validateDaysSubjects(typed, seen);
+        if (errors.length) {
+            showToast('error', '教科名の入力に誤りがあるため、保存できません'
+                + (source === 'auto-save' ? '（画面の切り替えは、やめました）: ' : ': ')
+                + errors[0] + (errors.length > 1 ? '（他' + (errors.length - 1) + '件）' : '')
+                + ' 直すか、「キャンセル」で変更を捨ててください。');
+            return false;
+        }
+
+        var key = p2WeekCacheKey(displayedWeekMondayStr(), STATE.weekData.sheetName);
+        var changed = changedCells_(seen, typed);
+        if (changed.length && !unsavedWeeks_[key]) unsavedWeeks_[key] = newUnsavedWeek_(key, seen);
+        var week = unsavedWeeks_[key];
+        if (!week) { // 変えた所が無い
+            cancelEdit();
+            if (source === 'manual-save') showToast('info', '変更はありませんでした');
+            return true;
+        }
+
+        changed.forEach(function (cell) {
+            var edit = week.edits[cell.name] = week.edits[cell.name] || { over: [] };
+            edit.to = cell.value;
+            allowOver_(edit, cell.before);
+        });
+        week.source = source;
+        week.problem = '';
+        STATE.editBaseline = takeCells_(typed, wantedDays_(week)); // exitEditMode が、この内容にして閉じる
+        exitEditMode();
+        keepUnsavedWeek_(week);
+        p2ForgetCounts_();
+        sendNextWeek_();
+        return true;
+    }
+
+    /** @param {Object[]} seen 編集を始めたときに見えていた中身 */
+    function newUnsavedWeek_(key, seen) {
+        var kept = STATE.performance.weekCache[key]; // 編集しているあいだに、新しい中身が届いていることがある
+        var sheet = kept ? { days: kept.data.days, revision: kept.data.revision }
+            : { days: seen, revision: STATE.weekData.revision };
+        return {
+            key: key,
+            monday: displayedWeekMondayStr(),
+            sheetName: STATE.weekData.sheetName || expectedClassSheetName(),
+            source: '',
+            sheet: JSON.parse(JSON.stringify(sheet)),
+            edits: {},
+            others: [],
+            merges: 0,
+            problem: '',
+            reason: ''
+        };
+    }
+
+    /** 週の控えを、先生に見せる中身にそろえます。 */
+    function keepUnsavedWeek_(week) {
+        var perf = STATE.performance;
+        // 控えが無いのは、書いているあいだに、一括転記などで捨てたとき。保存が済んだら読み直す（at: 0）
+        var kept = perf.weekCache[week.key] || { data: JSON.parse(JSON.stringify(STATE.weekData)), at: 0 };
+        kept.data.days = takeCells_(kept.data.days, wantedDays_(week));
+        kept.data.revision = week.sheet.revision;
+        kept.read = ++perf.readSeq; // いま読んでいる途中の答えは、もう古い
+        perf.weekCache[week.key] = kept;
+    }
+
+    /** 分かっている中身が変わったら、控えと、出ていれば画面も、そろえます。 */
+    function showUnsavedWeek_(week) {
+        keepUnsavedWeek_(week);
+        if (isShownWeek_(week)) p2ApplyWeekData(p2GetCachedWeek(week.monday), { kept: true });
+    }
+
+    /** 画面にある週か。ほかの週を読んでいるあいだも含む（読めなければ、画面にあった週へ戻る）。 */
+    function isWeekOnScreen_(week) {
+        return !!STATE.weekData && p2WeekCacheKey(displayedWeekMondayStr(), STATE.weekData.sheetName) === week.key;
+    }
+
+    function isShownWeek_(week) { return !STATE.weekLoading && isWeekOnScreen_(week); }
+
+    function hasUnsavedWeeks_() { return Object.keys(unsavedWeeks_).length > 0; }
+
+    /** いまの学級の、保存待ちの週の中身（出ている週は除く）。シートから数えたものに、足して見せるときに使う。 */
+    function otherUnsavedDays_() {
+        return Object.keys(unsavedWeeks_).map(function (key) { return unsavedWeeks_[key]; })
+            .filter(function (week) { return isShownClass_(week.sheetName) && !isShownWeek_(week); })
+            .reduce(function (days, week) { return days.concat(wantedDays_(week)); }, []);
+    }
+
+    // ---------- 送る ----------
+
+    /** 次に送る週。先生に決めてもらうことがある週は、含めない。無ければ undefined。 */
+    function nextWeek_() {
+        return Object.keys(unsavedWeeks_).map(function (key) { return unsavedWeeks_[key]; })
+            .filter(function (week) { return !week.problem; })[0];
+    }
+
+    /** 保存待ちの週を、1つ送ります。送っている途中なら、終わってから続けて送ります。 */
+    function sendNextWeek_() {
+        if (sendingWeek_) { settleSaving_(); return; }
+        clearTimeout(resendTimer_);
+        resendTimer_ = null;
+        var week = nextWeek_();
+        if (!week) {
+            saveFailures_ = 0;
+            saveTrouble_ = '';
+            isTellingTrouble_ = false;
+            settleSaving_();
+            return;
+        }
+        if (clashes_(week).length) {
+            week.problem = 'clash';
+            whenNoDialog_(function () {
+                if (isShownWeek_(week) && STATE.view === 'plan' && !STATE.editMode) askWhichToKeep_(week);
+            });
+            sendNextWeek_();
+            return;
+        }
+
+        var sent = {};
+        Object.keys(week.edits).forEach(function (name) { sent[name] = JSON.stringify(week.edits[name].to); });
+        sendingWeek_ = week;
+        sendingSince_ = Date.now();
+        var slowTimer = setTimeout(function () { isTellingTrouble_ = true; renderSaveNotice_(); }, SAVE_SLOW_MS);
+        var answered = p2Within_(SAVE_ANSWER_MS, function (result) {
+            sendingWeek_ = null;
+            answeredAt_ = Date.now();
+            clearTimeout(slowTimer);
+            takeSaveAnswer_(week, sent, result || { isCut: true, error: 'サーバーから返事がありません' });
+        });
+        stopWaiting_ = answered.giveUp;
+        settleSaving_();
+        google.script.run
+            .withSuccessHandler(function (result) {
+                p2LogTiming('週案の保存（' + week.source + '）', result);
+                answered(result);
+            })
+            .withFailureHandler(function (e) { answered({ isCut: true, error: e && e.message }); })
+            .saveWeeklyPlanDataProtected(week.monday, wantedDays_(week), week.sheet.revision, week.source, week.sheetName);
+    }
+
+    /** @param {Object} sent 送ったマスの中身。待つあいだに、また書き直されていることがある */
+    function takeSaveAnswer_(week, sent, result) {
+        if (result.success) {
+            saveFailures_ = 0;
+            saveTrouble_ = '';
+            week.merges = 0;
+            week.sheet = { days: result.days, revision: result.revision };
+            var now = {};
+            eachCell_(result.days, function (cell) { now[cell.name] = cell.text; });
+            Object.keys(sent).forEach(function (name) {
+                var edit = week.edits[name];
+                if (JSON.stringify(edit.to) === sent[name]) delete week.edits[name];
+                else allowOver_(edit, now[name]); // 送っているあいだに、書き直していた
+            });
+            if (finishWeek_(week)) tellSaved_(week, result.updatedCount ? result.message : ''); // 0日分なら、前に送った分が書けていた
+            sendNextWeek_();
+            return;
+        }
+
+        if (result.conflict) {
+            // ほかの画面で直された所を受けとり、先生が書いた所だけを入れ直して、すぐ送る
+            changedCells_(week.sheet.days, result.current.days).forEach(function (cell) {
+                if (!week.edits[cell.name]) week.others.push(cellLabel_(cell));
+            });
+            week.sheet = { days: result.current.days, revision: result.current.revision };
+            finishWeek_(week);
+            if (week.merges++ < SAVE_MERGE_MAX) { sendNextWeek_(); return; }
+        } else if (!result.isCut && !result.busy) {
+            week.problem = 'refused';
+            week.reason = String(result.error || '').split('\n\n元のメッセージ')[0]; // 英語の原文は、帯には出さない
+            sendNextWeek_();
+            return;
+        }
+        // 間をあけて送り直す。同じ週だけが送れないこともあるので、次はほかの週から
+        delete unsavedWeeks_[week.key];
+        unsavedWeeks_[week.key] = week;
+        week.merges = 0;
+        saveTrouble_ = troubleText_(result);
+        if (result.error) console.warn('[週案エディタ] 週案を送れませんでした: ' + result.error);
+        resendTimer_ = setTimeout(sendNextWeek_, SAVE_RETRY_MS[Math.min(saveFailures_, SAVE_RETRY_MS.length - 1)]);
+        saveFailures_++;
+        if (saveFailures_ >= SAVE_TELL_FAILURES) isTellingTrouble_ = true;
+        settleSaving_();
+    }
+
+    /** 送れなかったわけ。くわしい文は長く、「もう一度お試しください」とも書いてある（自動で送り直すので、先生がすることは無い）。 */
+    function troubleText_(result) {
+        if (result.conflict) return '';
+        if (result.busy) return 'サーバーが混み合っています';
+        if (/^NetworkError/i.test(result.error)) return '通信がつながりません';
+        return /[ぁ-ん]/.test(result.error) ? result.error : 'サーバーで問題が起きています'; // 英語の文を出しても、先生には分からない
+    }
+
+    /**
+     * シートの中身が分かったところで、画面をそろえ、直したマスがぜんぶ入っていれば、保存待ちから外します。
+     * @returns {boolean} 外したか
+     */
+    function finishWeek_(week) {
+        var isDone = !Object.keys(week.edits).length;
+        if (isDone) delete unsavedWeeks_[week.key];
+        showUnsavedWeek_(week);
+        p2ForgetCounts_();
+        ocRecheckNotice_();
+        // 保存できていないあいだに「時数」を開くと、書いた分の入っていない時数が出る
+        if (isDone && STATE.view === 'hours') afterNextSave_(refreshHoursView);
+        return isDone;
+    }
+
+    /** 保存できたことを知らせます。続けて送る週があるうちは、まだ言わない（見て、ページを閉じる先生がいる）。 */
+    function tellSaved_(week, message) {
+        if (!nextWeek_()) showToast('success', week.source === 'auto-save' ? '自動保存しました' : message || '保存しました');
+        if (week.others.length) {
+            showToast('info', 'ほかの画面で直された所（' + week.others.slice(0, 3).join('、')
+                + (week.others.length > 3 ? ' など' : '') + '）は、そのまま残しました。');
+        }
+        clearTimeout(savedTimer_);
+        savedTimer_ = setTimeout(function () { savedTimer_ = null; refreshSaveStatus(); }, SAVE_STATUS_DONE_MS);
+    }
+
+    /** ほかの画面から戻った・つながりが戻ったとき。次に送るのを待たずに、いま送り直す。 */
+    function resendNow_() {
+        if (document.hidden) return;
+        if (!sendingWeek_) { if (resendTimer_) sendNextWeek_(); }
+        else if (Date.now() - sendingSince_ > SAVE_SLOW_MS) { // 端末が眠っていたあいだに、答えが失われた
+            stopWaiting_();
+            sendNextWeek_();
+        }
+    }
+    document.addEventListener('visibilitychange', resendNow_);
+    window.addEventListener('online', resendNow_);
+
+    // ---------- 保存が済むのを待つ ----------
+
+    /** 保存を送っている途中か。送れなくて間をあけているあいだは、含めない。 */
+    function isSaveInFlight() { return !!sendingWeek_; }
+
+    /** 保存を送っている途中か、送り直すために間をあけているところか。急がない読み込みは、そのあいだ始めない。 */
+    function isSavePending_() { return !!sendingWeek_ || !!resendTimer_; }
+
+    /** 保存を送っていなければその場で、送っていれば終わってから、fn を呼びます。 */
+    function whenSaveIdle(fn) {
+        if (sendingWeek_) afterNextSave_(fn);
+        else fn();
+    }
+
+    /** 送っている分（いま送っていなければ、次に送る分）が終わってから、fn を呼びます。 */
+    function afterNextSave_(fn) {
+        if (idleWaiters_.indexOf(fn) < 0) idleWaiters_.push(fn);
+    }
+
+    /**
+     * 書いた内容を送ってから、fn を呼びます。送り直すために間をあけているところなら、待たずに、いま送ります。
+     * それでも送れなければ、そのまま呼びます（保存できないあいだ、読むだけの処理まで止まってしまう）。
+     */
+    function afterSave_(fn) {
+        if (resendTimer_ && p2IsOld_(answeredAt_, SAVE_AGAIN_MS)) sendNextWeek_();
+        whenSaveIdle(fn);
+    }
+
+    /** 保存の状態が動いたとき。表示を直し、送り終わっていれば、待っている処理を進めます。 */
+    function settleSaving_() {
+        refreshSaveStatus();
+        renderSaveNotice_();
+        if (sendingWeek_) return;
+        // 1つずつ別に呼ぶ。そのあいだに次の保存が始まったら、また待つ
+        idleWaiters_.splice(0).forEach(function (fn) { setTimeout(function () { whenSaveIdle(fn); }, 0); });
+    }
+
+    /**
+     * 週案を読む処理を頼むときに、google.script.run のかわりに使います（使いかたは同じ）。
+     * 書いた内容を送ってから頼みます（afterSave_）。先に頼むと、いま書いた内容が入っていない答えになる。
+     */
+    function runAfterSave_() {
+        var steps = [];
+        var runner = new Proxy({}, {
+            get: function (target, name) {
+                return function () {
+                    steps.push({ name: name, args: arguments });
+                    if (/^with(Success|Failure)Handler$/.test(name)) return runner;
+                    heldCalls_++;
+                    afterSave_(function () {
+                        heldCalls_--;
+                        steps.reduce(function (run, step) { return run[step.name].apply(run, step.args); }, google.script.run);
+                    });
+                };
+            }
+        });
+        return runner;
+    }
+
+    /**
+     * 学級が変わる処理を頼むときに使います。先に頼まれて待っている処理（saveAllFirst_・runAfterSave_・trySendAll_）が
+     * あれば、それを送ってから fn を呼びます。追いこすと、前の学級の振り返りなどが「学級がちがう」と断られ、
+     * 単元を終了にする時数は、変わったあとの学級の週案から数えてしまう。
+     */
+    function afterHeldCalls_(fn) {
+        if (waitingOps_.length) Promise.all(waitingOps_).then(function () { afterHeldCalls_(fn); });
+        else if (heldCalls_) whenSaveIdle(function () { setTimeout(fn, SAVE_LEAD_MS); });
+        else fn();
+    }
+
+    /**
+     * 書いた内容が、すべてシートに入るのを待ちます。週案をまとめて書きかえる・投稿する処理の前に使います。
+     * 打ちかけの文字があれば、それも保存して、閲覧モードに戻します。
+     * 処理は、頼まれた順に始めます。固定時間割の転記を、あとから頼まれた一括自動入力が追いこすと、
+     * 転記する前の週の続きを入れてしまう。
+     * @param {string} source 保存のきっかけ（変更履歴に残る）
+     * @param {Object} [opts] { closesWeek: true } なら、待つあいだに打ちはじめた文字も保存して、閲覧モードに戻す。
+     *   このあと、いま出ている週を画面から消す処理（週や学級の入れかえ・アプリの開き直し）に使う。
+     *   ほかの処理では、その文字は打ちかけのまま残す（打っている途中の言葉を、投稿などに入れない）
+     * @returns {Promise<boolean>} 入ったら true。入れられなければ、わけを知らせて false
+     */
+    async function saveAllFirst_(source, opts) {
+        var closesWeek = !!opts && opts.closesWeek;
+        var earlier = waitingOps_.slice();
+        var start;
+        var mine = new Promise(function (resolve) { start = resolve; });
+        waitingOps_.push(mine);
+        try {
+            do {
+                if (hasUnsavedChanges() && !commitEdit_(source)) return false;
+                if (!(await sendAllFirst_())) return false;
+                await Promise.all(earlier);
+                // 待つあいだに開いたダイアログも、閉じるまで待つ（書いている途中の文や、入れる先の欄が、無くなってしまう）。
+                // 次の処理や学級の切り替えを頼まれたら、もう待たない。ダイアログを出したまま頼む処理（復元など）と、
+                // 待ち合って止まってしまう
+                while (closesWeek && isDialogOpen_() && waitingOps_[waitingOps_.length - 1] === mine
+                    && !STATE.performance.classChanges) {
+                    await new Promise(function (resolve) { setTimeout(resolve, 1000); });
+                }
+            } while (closesWeek && (hasUnsavedChanges() || hasUnsavedWeeks_()));
+            return true;
+        } finally {
+            waitingOps_.splice(waitingOps_.indexOf(mine), 1);
+            setTimeout(start, SAVE_LEAD_MS);
+        }
+    }
+
+    /**
+     * 保存待ちの週案が、すべてシートに入るのを待ちます。いま打ちかけの文字は、そのままにします。
+     * @returns {Promise<boolean>} 入ったら true。入れられなければ、わけを知らせて false
+     */
+    function sendAllFirst_() {
+        return trySendAll_().then(function (isAllIn) {
+            if (!isAllIn) showToast('error', 'まだ保存できていない週案があるため、始められませんでした。保存できてから、もう一度お試しください。');
+            return isAllIn;
+        });
+    }
+
+    /** 保存待ちの週案を、いま送ってみます。 @returns {Promise<boolean>} すべてシートに入ったか */
+    function trySendAll_() {
+        return new Promise(function (resolve) {
+            sendNextWeek_();
+            if (isSaveInFlight()) showToast('info', '書いた内容を、先に保存しています...');
+            heldCalls_++;
+            whenSaveIdle(function () {
+                heldCalls_--;
+                resolve(!hasUnsavedWeeks_());
+            });
+        });
+    }
+
+    /** シートの中身から作ったもの（印刷する時数の表・バックアップなど）に、書いた内容の一部が入っていないとき、そう知らせます。 */
+    function warnLeftOut_(where) {
+        showToast('warning', 'まだ保存できていない週案があります。その分は、' + where + 'に入っていません。');
+    }
+
+    // ---------- 保存の状態を見せる ----------
+
+    /** 週案の画面の、モードの横に出す小さな表示。 */
+    function refreshSaveStatus() {
+        var chip = document.getElementById('saveStatus');
+        if (!chip) return;
+        var look = sendingWeek_ ? ['is-saving', 'progress_activity', '保存中...']
+            : hasUnsavedWeeks_() ? ['is-error', 'error', '保存できていません']
+                : savedTimer_ ? ['is-saved', 'check_circle', '保存しました'] : null;
+        chip.style.display = look ? 'inline-flex' : 'none';
+        if (!look) return;
+        chip.className = 'save-status ' + look[0];
+        document.getElementById('saveStatusIcon').textContent = look[1];
+        document.getElementById('saveStatusText').textContent = look[2];
+    }
+
+    /** 帯で知らせている週（先生に決めてもらうことがあるもの）。無ければ undefined。 */
+    function problemWeek_() {
+        return Object.keys(unsavedWeeks_).map(function (key) { return unsavedWeeks_[key]; })
+            .filter(function (week) { return week.problem; })[0];
+    }
+
+    function weekName_(week) {
+        var other = ocOtherClassName_(week.sheetName);
+        return (other ? '「' + other + '」の、' : '') + ocDayName_({ date: week.monday, dayLabel: '月' }) + 'からの週';
+    }
+
+    /** どの画面にいても見える、いちばん上の帯。 */
+    function renderSaveNotice_() {
+        var box = document.getElementById('saveNotice');
+        if (!box) return;
+        var week = problemWeek_();
+        var text = '';
+        var actions = [];
+        if (week && week.problem === 'clash') {
+            text = weekName_(week) + 'の週案は、同じ所がほかの画面でも直されていたので、まだ保存していません。';
+            actions = ['確かめる'];
+        } else if (week) {
+            text = weekName_(week) + 'の週案を保存できませんでした。' + week.reason;
+            actions = ['もう一度送る', '書いた内容を捨てる'];
+        } else if (hasUnsavedWeeks_() && isTellingTrouble_) {
+            text = '週案を、まだ保存できていません。自動で送り直すので、保存できるまで、この画面を閉じないでください。'
+                + (saveTrouble_ ? '（' + saveTrouble_ + '）' : '');
+            actions = ['いま送る'];
+        }
+        keepFieldInPlace_(function () {
+            box.hidden = !text;
+            var label = document.getElementById('saveNoticeText');
+            if (label.textContent !== text) label.textContent = text; // 同じ文を、読み上げさせ直さない
+            ['saveNoticeBtn', 'saveNoticeDropBtn'].forEach(function (id, index) {
+                var button = document.getElementById(id);
+                button.hidden = !actions[index];
+                button.textContent = actions[index] || '';
+            });
+        });
+        // 「いま送る」は、送っている途中も消さない。送り直すたびに帯の高さが変わり、下の表が動いてしまう
+        // （disabled にすると、押したあとのフォーカスが外れるので、見た目だけを変える）
+        document.getElementById('saveNoticeBtn').setAttribute('aria-disabled', String(!week && isSaveInFlight()));
+    }
+
+    /**
+     * 帯を出す・消すとき（fn）に、いま打っている欄を、見えている所から動かしません。
+     * 帯の分だけ表が下がると、カーソルのある欄が画面の外へ出てしまう。
+     */
+    function keepFieldInPlace_(fn) {
+        var field = document.activeElement;
+        var isTyping = !!field && !!field.closest && !!field.closest('.view');
+        var place = isTyping ? field.getBoundingClientRect() : null;
+        fn();
+        if (!place || place.bottom <= 0 || place.top >= window.innerHeight) return;
+        var moved = function () { return field.getBoundingClientRect().top - place.top; };
+        if (!moved()) return;
+        for (var box = field.parentElement; box && moved(); box = box.parentElement) {
+            if (/auto|scroll/.test(getComputedStyle(box).overflowY)) box.scrollTop += moved();
+        }
+        field.scrollIntoView({ block: 'nearest', inline: 'nearest' }); // 帯の下にかくれた分だけ、下げる
+    }
+
+    /** 帯の1つめのボタン。 */
+    function onSaveNoticeClick() {
+        var week = problemWeek_();
+        // その週をまた直しているところなら、打ちかけの文字もいっしょに送る。残しておくと、選んだ中身を、あとで上書きしてしまう
+        if (week && STATE.editMode && isShownWeek_(week)) { commitEdit_('manual-save'); return; }
+        if (week && week.problem === 'clash') { askWhichToKeep_(week); return; }
+        if (week) week.problem = '';
+        sendNextWeek_();
+    }
+
+    // ---------- 先生に決めてもらう ----------
+
+    function cellHtml_(value) {
+        var text = typeof value === 'string' ? value
+            : [value.subject, value.unit, value.content].filter(function (part) { return part; }).join('\n');
+        return text ? escHtml(text).replace(/\n/g, '<br>') : '<span class="oc-empty">（空）</span>';
+    }
+
+    /** 同じマスが、ほかの画面でも直されていたとき、どちらを残すかをたずねます。 */
+    function askWhichToKeep_(week) {
+        if (unsavedWeeks_[week.key] !== week || week.problem !== 'clash') return;
+        var clashes = clashes_(week);
+        Swal.fire({
+            title: '同じ所が、ほかの画面でも直されていました',
+            html: '<div class="oc-body"><p>' + escHtml(weekName_(week)) + 'を保存しようとしたところ、次の所は、ほかの画面'
+                + '（別のタブや端末・自動入力など）でも直されていました。どちらを残しますか？<br>'
+                + 'ここに出ていない所は、どちらの直しも残ります。</p>'
+                + clashes.map(function (cell) {
+                    return '<section class="oc-card"><h3>' + escHtml(cellLabel_(cell)) + '</h3><ul class="oc-lines">'
+                        + '<li><span class="oc-label">この画面の内容</span><span>' + cellHtml_(week.edits[cell.name].to) + '</span></li>'
+                        + '<li><span class="oc-label">ほかの画面の内容</span><span>' + cellHtml_(cell.value) + '</span></li>'
+                        + '</ul></section>';
+                }).join('') + '</div>',
+            width: 680,
+            customClass: { title: 'oc-title' },
+            showDenyButton: true,
+            showCancelButton: true,
+            focusCancel: true,
+            confirmButtonText: 'この画面の内容を残す',
+            denyButtonText: 'ほかの画面の内容を残す',
+            cancelButtonText: 'あとで決める',
+            confirmButtonColor: '#1a73e8',
+            denyButtonColor: '#5f6368'
+        }).then(function (answer) {
+            if (!answer.isConfirmed && !answer.isDenied) return;
+            clashes.forEach(function (cell) {
+                if (answer.isConfirmed) allowOver_(week.edits[cell.name], cell.text);
+                else delete week.edits[cell.name];
+            });
+            week.problem = '';
+            // ほかに保存する所が無ければ、書いた内容は1つも入っていない。「保存しました」とは言わない
+            if (answer.isDenied && finishWeek_(week)) showToast('info', 'ほかの画面の内容を残しました');
+            sendNextWeek_();
+        });
+    }
+
+    /** 帯の「書いた内容を捨てる」。 */
+    function dropUnsavedWeek() {
+        var week = problemWeek_();
+        if (!week) return;
+        var lost = Object.assign({}, week.edits);
+        var days = wantedDays_(week);
+        if (STATE.editMode && isShownWeek_(week)) { // 打ちかけの文字も、いっしょに消える
+            days = collectCurrentEditData();
+            changedCells_(savedWeekDays(), days).forEach(function (cell) { lost[cell.name] = true; });
+        }
+        var cells = [];
+        eachCell_(days, function (cell) { if (lost[cell.name]) cells.push(cell); });
+        Swal.fire({
+            icon: 'warning',
+            title: 'まだ保存できていない内容を捨てますか？',
+            html: '<div class="oc-body"><p>' + escHtml(weekName_(week)) + 'に書いた、次の内容が消えます。</p><ul class="oc-lines">'
+                + cells.map(function (cell) {
+                    return '<li><span class="oc-label">' + escHtml(cellLabel_(cell)) + '</span><span>' + cellHtml_(cell.value) + '</span></li>';
+                }).join('') + '</ul></div>',
+            width: 680,
+            showCancelButton: true,
+            focusCancel: true,
+            confirmButtonText: '捨てる',
+            cancelButtonText: 'やめる',
+            confirmButtonColor: '#ea4335'
+        }).then(function (answer) {
+            if (!answer.isConfirmed || unsavedWeeks_[week.key] !== week) return;
+            delete unsavedWeeks_[week.key];
+            delete STATE.performance.weekCache[week.key];
+            p2ForgetCounts_();
+            settleSaving_();
+            if (!isWeekOnScreen_(week)) return;
+            STATE.weekDataStale = true;
+            if (STATE.weekLoading) return; // ほかの週へ移るところ
+            if (STATE.editMode) exitEditMode();
+            loadWeeklyPlan();
+        });
+    }
+</script>

@@ -327,8 +327,8 @@ test('まとめて終了・指導の再開は、専用のサーバAPIを1回だ�
   const { readFileSync } = await import('node:fs');
   const src = readFileSync('App_Js_16_UnitProgress.html', 'utf8');
   // 1件ずつ呼ぶと復元ポイントが単元の数だけ増え、どこまで戻せばよいか分からなくなる
-  assert.match(src, /\.closeUnitsAtTaughtHours\(subject, names\)/);
-  assert.match(src, /\.reopenClosedUnits\(subject, names\)/);
+  assert.match(src, /\.closeUnitsAtTaughtHours\(subject, names, sheetName\)/);
+  assert.match(src, /\.reopenClosedUnits\(subject, names, sheetName\)/);
   assert.doesNotMatch(src, /closeUnitAtTaughtHours/);
 });
 
@@ -338,8 +338,7 @@ test('終了にする前に、未保存の入力を保存させる', async () =>
   // サーバは保存済みの週案から時数を数え直す。打ったばかりの時間を数に入れないまま
   // 実行すると、画面の「3時間で終了」に対して全0時間（＝指導しない）が書かれる。
   assert.match(src, /hasUnsavedChanges/);
-  assert.match(src, /saveCurrentWeekOnce\('close-units'\)/);
-  assert.match(src, /saveBeforeClosure\(\)\.then/);
+  assert.match(src, /saveAllFirst_\('close-units'\)\.then/);
   // 何が起きるかは確認画面に書いてある（ボタンが「保存して終了にする」に変わる）
   assert.match(src, /保存して終了にする/);
   // 保存すると編集モードを抜ける。そこでピッカーを開き直すとタスク選択へ落ちる。

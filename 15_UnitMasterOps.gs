@@ -724,10 +724,11 @@ function p4DescribeUnitClosures_(items, mode) {
  *
  * @param {string} subject 教科名
  * @param {Array<string>} unitNames 単元名の配列（表記のゆれは吸収します）
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）。時数は、その学級の週案から数える
  * @returns {Object} { success, changedCount, items, snapshotId, message }
  */
-function closeUnitsAtTaughtHours(subject, unitNames) {
-  return p4ApplyUnitClosures_(subject, unitNames, 'close');
+function closeUnitsAtTaughtHours(subject, unitNames, shownSheetName) {
+  return p4ApplyUnitClosures_(subject, unitNames, 'close', shownSheetName);
 }
 
 /**
@@ -738,10 +739,11 @@ function closeUnitsAtTaughtHours(subject, unitNames) {
  *
  * @param {string} subject 教科名
  * @param {Array<string>} unitNames 単元名の配列
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  * @returns {Object} { success, changedCount, items, snapshotId, message }
  */
-function reopenClosedUnits(subject, unitNames) {
-  return p4ApplyUnitClosures_(subject, unitNames, 'reopen');
+function reopenClosedUnits(subject, unitNames, shownSheetName) {
+  return p4ApplyUnitClosures_(subject, unitNames, 'reopen', shownSheetName);
 }
 
 /**
@@ -769,7 +771,7 @@ function closeUnitAtTaughtHours(subject, unitName) {
 }
 
 /** closeUnitsAtTaughtHours / reopenClosedUnits の中身。書き込みは1回にまとめます。 */
-function p4ApplyUnitClosures_(subject, unitNames, mode) {
+function p4ApplyUnitClosures_(subject, unitNames, mode, shownSheetName) {
   try {
     validateParams_(
       { subject, unitNames },
@@ -779,6 +781,7 @@ function p4ApplyUnitClosures_(subject, unitNames, mode) {
     ensureDataProtectionReady_();
 
     return ocWithUnitMaster_(20000, function () {
+      requireShownClass_(shownSheetName);
       const ss = getSs_();
       const sheet = ss.getSheetByName(SHEET_NAME_UNIT_MASTER);
       if (!sheet || sheet.getLastRow() < 2) throw new Error('単元マスタにデータがありません。');

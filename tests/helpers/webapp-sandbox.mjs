@@ -23,6 +23,19 @@ export function makeClock() {
   let now = 0;
   let seq = 0;
   const timers = new Map();
+  /** until までに期限の来るタイマーを、早いほうから1つ実行する。無ければ false。 */
+  const runNext = until => {
+    let next = null;
+    for (const [id, t] of timers) {
+      if (t.at > until) continue;
+      if (!next || t.at < next.t.at || (t.at === next.t.at && id < next.id)) next = { id, t };
+    }
+    if (!next) return false;
+    timers.delete(next.id);
+    now = Math.max(now, next.t.at);
+    next.t.fn();
+    return true;
+  };
   return {
     setTimeout(fn, delay) {
       const id = ++seq;
@@ -33,17 +46,13 @@ export function makeClock() {
     /** 時間を進めて、期限の来たタイマーを実行する。省略時は、答えを待つ時間切れ（1分）が来ない長さだけ進める。 */
     advance(ms = 30 * 1000) {
       const until = now + ms;
-      for (;;) {
-        let next = null;
-        for (const [id, t] of timers) {
-          if (t.at > until) continue;
-          if (!next || t.at < next.t.at || (t.at === next.t.at && id < next.id)) next = { id, t };
-        }
-        if (!next) break;
-        timers.delete(next.id);
-        now = Math.max(now, next.t.at);
-        next.t.fn();
-      }
+      while (runNext(until));
+      now = until;
+    },
+    /** advance と同じ。ただし本物のブラウザのように、タイマーとタイマーのあいだに、Promise の続きを進める。 */
+    async flow(ms = 0) {
+      const until = now + ms;
+      do await new Promise(resolve => setImmediate(resolve)); while (runNext(until));
       now = until;
     },
     get pending() { return timers.size; },
@@ -127,7 +136,7 @@ export function bootClient(options = {}) {
     navigator: {},
     localStorage: { getItem: () => null, setItem: noop },
     Swal: {
-      fire: () => Promise.resolve({}), close: noop, getHtmlContainer: () => elementStub, isVisible: () => false,
+      fire: () => Promise.resolve({}), close: noop, getHtmlContainer: () => elementStub, getPopup: () => elementStub, isVisible: () => false,
       // App_Js_09_Utils がトースト用に Swal.mixin() を呼ぶ
       mixin: () => ({ fire: () => Promise.resolve({}) })
     },
@@ -166,10 +175,11 @@ export function bootClient(options = {}) {
   // 09_Utils は formatDateLocal など、01_Core が呼ぶ土台の関数を持つ。
   // 週移動（navigateWeek）が formatDateLocal を使うので、先に読み込む。
   const files = options.wholePage ? pageScripts() : ['App_Js_09_Utils.html', 'App_Js_01_Core.html', 'App_Js_02_Plan.html',
-    'App_Js_11_Task.html', 'App_Js_14_MultiClass.html', 'App_Js_20_Background.html'];
+    'App_Js_11_Task.html', 'App_Js_14_MultiClass.html', 'App_Js_19_OutsideChanges.html',
+    'App_Js_20_Background.html', 'App_Js_21_Saving.html'];
   // 本番では App_Js_15 の保護版が最終実装になる。
   if (options.protectedOverrides) files.push('App_Js_15_DataProtection_Overrides.html');
-  for (const extra of (options.extraFiles || [])) files.push(extra);
+  for (const extra of (options.extraFiles || [])) if (!files.includes(extra)) files.push(extra);
   for (const file of files) {
     vm.runInContext(scriptBody(file), context, { filename: file });
     if (options.wholePage) clock.advance(0);
