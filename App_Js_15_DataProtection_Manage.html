@@ -63,11 +63,13 @@
             if (!res || !res.success) { showToast('error', (res && res.error) || '診断失敗'); return; }
             var report = res.report || {};
             var warnings = report.warnings || [];
-            Swal.fire({
-                icon: report.healthy ? 'success' : 'warning',
-                title: report.healthy ? 'データは正常です' : '確認が必要です',
-                html: warnings.length ? '<div style="text-align:left;">' + warnings.map(function (w) { return '・' + escHtml(w); }).join('<br>') + '</div>' : '列構成・日付・TaskIDに問題は見つかりませんでした。',
-                confirmButtonText: '閉じる'
+            whenNoDialog_(function () {
+                Swal.fire({
+                    icon: report.healthy ? 'success' : 'warning',
+                    title: report.healthy ? 'データは正常です' : '確認が必要です',
+                    html: warnings.length ? '<div style="text-align:left;">' + warnings.map(function (w) { return '・' + escHtml(w); }).join('<br>') + '</div>' : '列構成・日付・TaskIDに問題は見つかりませんでした。',
+                    confirmButtonText: '閉じる'
+                });
             });
             p3LoadProtectionStatus(false);
         }).catch(function (e) { p3SetBusy(btn, false); _onCommError(e); });

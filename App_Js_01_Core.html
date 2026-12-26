@@ -619,14 +619,10 @@
         updateWeekendToggleUI();
 
         if (STATE.weekData && STATE.weekData.days) {
-            // 編集モード中は入力中の内容を失わないよう、DOMから回収した最新値で再描画する
-            // （STATE.weekData.days は保存済みベースラインなので書き換えない）
-            var daysToRender = STATE.weekData.days;
-            if (STATE.editMode) {
-                var current = collectCurrentEditData();
-                if (current) daysToRender = current;
-            }
-            renderWeekGrid(daysToRender);
+            // 編集中の内容は入力欄にしか無い。描き直す前に手元へ取り込まないと、
+            // 隠した列に打った文字が、保存のときに抜け落ちる
+            syncEditBufferToState();
+            renderWeekGrid(STATE.weekData.days);
         }
     }
 
@@ -1113,12 +1109,15 @@
         }
     }
 
+    /** 開いているメニューを閉じます。閉じるものがあれば true を返します。 */
     function closeToolbarDropdowns() {
-        document.querySelectorAll('.tb-dropdown.open').forEach(function (dd) {
+        var opened = document.querySelectorAll('.tb-dropdown.open');
+        opened.forEach(function (dd) {
             dd.classList.remove('open');
             var toggle = dd.querySelector('.tb-dropdown-toggle');
             if (toggle) toggle.setAttribute('aria-expanded', 'false');
         });
+        return opened.length > 0;
     }
 
     // メニュー外クリックで閉じる。メニュー項目クリック時は実行後に閉じる
@@ -1131,7 +1130,8 @@
     });
 
     document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape') closeToolbarDropdowns();
+        // メニューを閉じる Esc で、週案の編集まで終わらせない
+        if (e.key === 'Escape' && closeToolbarDropdowns()) e.stopImmediatePropagation();
     });
 
     function updateWeekHeader(days, weekNum) {

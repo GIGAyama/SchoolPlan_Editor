@@ -236,7 +236,10 @@
                         p2InvalidateWeekCache(true);
                         p3LoadProtectionStatus(false);
                     });
-                }).catch(function (e) { Swal.fire({ title: '通信エラー', text: e.message || String(e), icon: 'error' }); });
+                }).catch(function (e) {
+                    Swal.fire({ title: '通信エラー', text: e.message || String(e), icon: 'error' });
+                    p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない。いまの内容を読み直す
+                });
             });
         }).catch(function (e) { Swal.fire({ title: '通信エラー', text: e.message || String(e), icon: 'error' }); });
     }

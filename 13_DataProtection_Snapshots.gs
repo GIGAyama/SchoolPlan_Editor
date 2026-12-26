@@ -148,6 +148,29 @@ function p3CreateSnapshot_(type, scope, label, payload) {
   return snapshotId;
 }
 
+/** 何週ぶんかをまとめて書きかえる前に、週ごとの復元ポイントを作る上限です。 */
+const P3_SNAPSHOT_MAX_WEEKS_ = 6;
+
+/**
+ * 週案の1週ぶんの、いまシートにある内容を、復元ポイントに残します（時程も入れます）。
+ * @param {Sheet} sheet 週案のシート
+ * @param {Object} cols 列マップ
+ * @param {string} monday 週の月曜日（"yyyy/MM/dd"）
+ * @param {Map<string, Array>} rowByDate 「日付 → 行」。その週の日が入っていること
+ * @param {string} label 復元ポイントの名前
+ * @returns {string} 復元ポイントの ID
+ */
+function p3SnapshotWeekRows_(sheet, cols, monday, rowByDate, label) {
+  const dates = p2WeekDateStrings_(monday);
+  const days = p3AddTimes_(p2BuildWeekDays_({ rowByDate }, cols, dates, {}), { rowByDate }, cols);
+  return p3CreateSnapshot_('week', sheet.getName() + '::' + monday, label, {
+    schemaVersion: P3_SCHEMA_VERSION_,
+    spreadsheetId: getSs_().getId(),
+    activeSheet: sheet.getName(),
+    week: { success: true, mondayDateStr: monday, days }
+  });
+}
+
 function p3CleanupSnapshots_(ss) {
   const sheet = p3EnsureInternalSheets_(ss).snapshots;
   // 日付列を渡す理由は p3ListSnapshotFirstRows_ と同じ（表示形式の調査を省く）
@@ -397,6 +420,12 @@ function previewWeekSnapshotFromWeb(snapshotId) {
 
 function restoreWeekSnapshotFromWeb(snapshotId) {
   const correlationId = 'restore_' + Utilities.getUuid();
+  // いまの行を読むところから、書き終わるまで握る。あいだに「年間カレンダー生成」などで行が動くと、
+  // 読んだときの行番号のまま、ほかの日へ振り返りを戻してしまう
+  const lock = tDataLock_();
+  if (!lock.tryLock(10000)) {
+    return { success: false, error: '他の保存処理が進行中です。少し待ってから再度お試しください。' };
+  }
   try {
     ensureDataProtectionReady_();
     const snapshot = p3ReadSnapshot_(snapshotId);
@@ -454,6 +483,8 @@ function restoreWeekSnapshotFromWeb(snapshotId) {
   } catch (e) {
     logError('restoreWeekSnapshotFromWeb', e);
     return { success: false, error: e.message };
+  } finally {
+    lock.releaseLock();
   }
 }
 

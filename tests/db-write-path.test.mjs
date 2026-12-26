@@ -161,7 +161,7 @@ function loadBackend(sheetRows, options = {}) {
   context.globalThis = context;
 
   for (const file of ['00_config.gs', '99_Utils.gs', '07_WebApp.gs', '12_Performance.gs',
-    '02_Database.gs', '03_PdfProcessing.gs', '21_OutsideChanges.gs']) {
+    '02_Database.gs', '03_PdfProcessing.gs', '10_MultiClass.gs', '21_OutsideChanges.gs', '22_OutsideReview.gs']) {
     vm.runInContext(read(file), context, { filename: file });
   }
 

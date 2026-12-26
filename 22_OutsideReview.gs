@@ -25,9 +25,6 @@ const OC_MAX_DAYS_ = 60;
 /** 「抜けていないか」の知らせの数の上限。 */
 const OC_MAX_GAPS_ = 10;
 
-/** 「元に戻す」の前に週ごとの復元ポイントを作る上限。これより多い週にまたがるなら丸ごと控える。 */
-const OC_MAX_SNAPSHOT_WEEKS_ = 6;
-
 /** シートに見えている日付が、アプリの日付とずれていたのを直したときの知らせ。 */
 const OC_SHIFTED_NOTE_ = 'スプレッドシートの日付が1日ずれて見えていたのを、アプリと同じ日付に直しました。';
 
@@ -1313,7 +1310,7 @@ function ocAcceptTable_(state, part) {
 function ocUndoDays_(state, part, days) {
   const ss = state.ss;
   const plan = part.plan;
-  const saved = ocSaveBeforeUndo_(ss, part, days);
+  const saved = ocSaveBeforeUndo_(part, days);
   const isFormula = ocFormulaAt_(ss.readSheets_([part.title], { render: 'FORMULA' })[0]);
 
   const inserted = ocInsertDays_(part, days.filter(day => day.kind === 'missing').map(day => day.date), isFormula);
@@ -1357,27 +1354,16 @@ function ocFormulaNote_(left) {
 }
 
 /** 元に戻す前の内容を残します。週が多いときは、復元ポイントではなく完全バックアップにします。 */
-function ocSaveBeforeUndo_(ss, part, days) {
+function ocSaveBeforeUndo_(part, days) {
   ensureDataProtectionReady_();
   const mondays = [...new Set(days.map(day => ocMondayOf_(day.date)))];
-  if (mondays.length > OC_MAX_SNAPSHOT_WEEKS_) {
+  if (mondays.length > P3_SNAPSHOT_MAX_WEEKS_) {
     return { backupId: p3CreateFullBackup_('アプリの外で変わった所を元に戻す直前').id };
   }
   return {
-    snapshotIds: mondays.map(monday => {
-      const dates = p2WeekDateStrings_(monday);
-      const rowState = p2ReadRowsForDates_(part.sheet, part.plan.cols, dates);
-      return p3CreateSnapshot_('week', part.title + '::' + monday, '自動: アプリの外で変わった所を戻す前', {
-        schemaVersion: P3_SCHEMA_VERSION_,
-        spreadsheetId: ss.getId(),
-        activeSheet: part.title,
-        week: {
-          success: true, mondayDateStr: monday,
-          days: p3AddTimes_(p2BuildWeekDays_(rowState, part.plan.cols, dates, {}), rowState, part.plan.cols),
-          revision: computeWeekRevision_([...rowState.rowByDate.values()], part.plan.cols, dates)
-        }
-      });
-    }).join(' ')
+    snapshotIds: mondays.map(monday => p3SnapshotWeekRows_(part.sheet, part.plan.cols, monday,
+      p2ReadRowsForDates_(part.sheet, part.plan.cols, p2WeekDateStrings_(monday)).rowByDate,
+      '自動: アプリの外で変わった所を戻す前')).join(' ')
   };
 }
 

@@ -141,6 +141,12 @@ export function createRuntime(world, email) {
     // at は「それまでに Google へ何回通信したか」。ロックの外で書いていないかを確かめるのに使う
     const note = (op) => world.lockLog.push({ exec: execId, email, kind, op, at: world.google.log.length });
     const acquire = () => {
+      // world.beforeAcquire: このロックを待つあいだに、同じ先生の別の操作が丸ごと済んだ形をつくる（1回だけ）
+      if (world.beforeAcquire && holder() !== execId) {
+        const meanwhile = world.beforeAcquire;
+        world.beforeAcquire = null;
+        meanwhile();
+      }
       const h = holder();
       if (h === execId) { note('reenter'); return true; }
       if (h !== null) { note('busy'); return false; }

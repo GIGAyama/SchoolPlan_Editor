@@ -55,6 +55,25 @@
         return html;
     }
 
+    /**
+     * ダイアログが開いていれば、閉じるのを待ってから行います。
+     * 新しいダイアログは前のものに置きかわるので、書いている途中の文が消えてしまう。
+     */
+    function whenNoDialog_(job) {
+        if (Swal.isVisible()) setTimeout(function () { whenNoDialog_(job); }, 1000);
+        else job();
+    }
+
+    /**
+     * ダイアログを開いているあいだに週案が描き直されて、入れるはずだった欄が無くなったら、知らせて true を返します。
+     * 無くなった欄へ入れても、画面にも週案にも出ない。
+     */
+    function isFieldGone_(field) {
+        if (field.isConnected !== false) return false;
+        showToast('warning', '週案の表示が変わったため、入れられませんでした。もう一度お試しください。');
+        return true;
+    }
+
     function openLinkInsertDialog(target) {
         Swal.fire({
             title: 'リンクを挿入',
@@ -77,7 +96,7 @@
                 return { url: url, text: text };
             }
         }).then(function (result) {
-            if (!result.isConfirmed || !result.value) return;
+            if (!result.isConfirmed || !result.value || isFieldGone_(target)) return;
             var url = result.value.url;
             var text = result.value.text;
             var insert = text ? '[' + text + '](' + url + ')' : url;

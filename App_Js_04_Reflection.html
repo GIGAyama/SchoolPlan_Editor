@@ -193,14 +193,22 @@
      */
     async function openReflectionWizard(dateStr, opts) {
         opts = opts || {};
+        if (STATE.performance.classChanges) {
+            showToast('info', '学級を切り替えています。終わってから、もう一度お試しください。');
+            return;
+        }
+        var sheetName = expectedClassSheetName();
         var ctx = await new Promise(function (resolve) {
             google.script.run
                 .withSuccessHandler(resolve)
                 .withFailureHandler(function (e) { resolve({ success: false, error: e.message }); })
-                .getReflectionContext(dateStr);
+                .getReflectionContext(dateStr, sheetName);
         });
+        // 待つあいだに学級を切り替えた。前の学級の日を、いまの学級へ書かせない
+        if (STATE.performance.classChanges || sheetName !== expectedClassSheetName()) return;
         if (!ctx.success) { showToast('error', '振り返りデータの取得に失敗: ' + ctx.error); return; }
         if (!ctx.hasLessons) { showToast('info', dateStr + ' は授業データがないため振り返りの対象外です'); return; }
+        ctx.sheetName = sheetName; // 書いた文は、開いたときの学級へ保存する
 
         if (ctx.reflection && ctx.reflection.trim()) {
             openReflectionEditor(ctx, opts);
@@ -234,7 +242,7 @@
             preConfirm: function () { return document.getElementById('reflPreview').value; }
         });
         if (res.isConfirmed) {
-            saveReflectionAndFollowUp(ctx.date, res.value, '完了');
+            saveReflectionAndFollowUp(ctx.date, res.value, '完了', ctx.sheetName);
         } else if (res.isDenied) {
             runReflectionInterview(ctx, opts);
         }
@@ -288,7 +296,7 @@
                 else if (res.isDenied) { step--; }
                 else {
                     // あとで書く（自動起動時のみ保留として記録）／閉じる
-                    if (opts.auto) deferReflectionRemote(ctx.date);
+                    if (opts.auto) deferReflectionRemote(ctx.date, ctx.sheetName);
                     return;
                 }
             } else {
@@ -314,18 +322,18 @@
                     preConfirm: function () { return document.getElementById('reflPreview').value; }
                 });
                 if (pres.isConfirmed) {
-                    saveReflectionAndFollowUp(ctx.date, pres.value, '完了');
+                    saveReflectionAndFollowUp(ctx.date, pres.value, '完了', ctx.sheetName);
                     return;
                 }
                 if (pres.isDenied) { step = steps.length - 1; continue; }
-                if (opts.auto) deferReflectionRemote(ctx.date);
+                if (opts.auto) deferReflectionRemote(ctx.date, ctx.sheetName);
                 return;
             }
         }
     }
 
     /** 振り返りを「保留（あとで書く）」として記録します。 */
-    function deferReflectionRemote(dateStr) {
+    function deferReflectionRemote(dateStr, sheetName) {
         google.script.run
             .withSuccessHandler(function (res) {
                 if (res && res.success) {
@@ -334,48 +342,82 @@
                 }
             })
             .withFailureHandler(function () { })
-            .deferReflection(dateStr);
+            .deferReflection(dateStr, sheetName);
+    }
+
+    /**
+     * 保存できなかった文をもう一度出して、保存し直せるようにします。
+     * 書いた画面はもう閉じているので、知らせるだけでは、打った文が消えてしまう。
+     * @param {string} title どの文か（例: 「12/25 の振り返り」）
+     * @param {function(string)} save もう一度保存する（直した文を受け取る）
+     */
+    function offerUnsavedText_(title, message, text, save) {
+        showToast('error', title + 'を保存できませんでした');
+        whenNoDialog_(function () {
+            Swal.fire({
+                icon: 'error',
+                title: escHtml(title) + 'を保存できませんでした',
+                html: '<div style="text-align:left;font-size:0.82rem;margin-bottom:4px;">' + escHtml(message)
+                    + '<br>打った文は、下に残っています。</div>'
+                    + '<textarea id="unsavedText" class="swal2-textarea" style="width:100%;margin:0;min-height:200px;font-size:0.85rem;line-height:1.6;">'
+                    + escHtml(text) + '</textarea>',
+                width: 560,
+                confirmButtonText: 'もう一度保存する',
+                confirmButtonColor: '#1a73e8',
+                showCancelButton: true,
+                cancelButtonText: '閉じる',
+                allowOutsideClick: false,
+                preConfirm: function () { return document.getElementById('unsavedText').value; }
+            }).then(function (res) { if (res.isConfirmed) save(res.value); });
+        });
     }
 
     /**
      * 振り返りを保存し、週の全授業日が完了した場合は自動生成された週まとめを表示します。
+     * @param {string} sheetName どの学級の振り返りか（書きはじめたときの expectedClassSheetName()）
      */
-    function saveReflectionAndFollowUp(dateStr, text, status) {
-        var sheetName = expectedClassSheetName();
+    function saveReflectionAndFollowUp(dateStr, text, status, sheetName) {
+        var failed = function (message) {
+            offerUnsavedText_(dateStr.slice(5) + ' の振り返り', message, text,
+                function (again) { saveReflectionAndFollowUp(dateStr, again, status, sheetName); });
+        };
         showToast('info', '振り返りを保存しています...');
         google.script.run
             .withSuccessHandler(function (res) {
-                if (!res.success) { showToast('error', '保存失敗: ' + res.error); return; }
+                if (!res.success) { failed(res.error); return; }
                 showToast('success', '振り返りを保存しました');
+                // 待つあいだに学級を切り替えたなら、いまの学級の週には写さない
+                if (sheetName !== expectedClassSheetName()) return;
                 applyReflectionLocal(dateStr, text, status);
                 refreshReflectionBadge();
 
                 if (!res.weekComplete) return;
                 if (res.summaryGenerated) {
-                    // 保存はもう済んでいる。学級を切り替えたあとなら、いまの学級へ保存しないよう開かない
-                    if (sheetName !== expectedClassSheetName()) return;
                     applyWeekSummaryLocally_(res.mondayStr, res.summary, sheetName);
-                    showWeeklySummaryModal(res.mondayStr, res.summary, true);
+                    showNewWeekSummary_(res.mondayStr, res.summary, sheetName);
                 } else if (res.summaryError) {
-                    Swal.fire({
-                        icon: 'warning',
-                        title: '週の振り返りがすべて完了しました',
-                        html: '週まとめ（報告）の自動生成に失敗しました。<br><span style="font-size:0.8rem;color:var(--text-sub);">'
-                            + escHtml(res.summaryError) + '</span><br>「振り返り」ボタンからいつでも再生成できます。'
+                    whenNoDialog_(function () {
+                        Swal.fire({
+                            icon: 'warning',
+                            title: '週の振り返りがすべて完了しました',
+                            html: '週まとめ（報告）の自動生成に失敗しました。<br><span style="font-size:0.8rem;color:var(--text-sub);">'
+                                + escHtml(res.summaryError) + '</span><br>「振り返り」ボタンからいつでも再生成できます。'
+                        });
                     });
                 } else if (res.summary) {
                     showToast('info', 'この週の振り返りがすべて完了しました（作成済みの週まとめを保持しています）');
                 }
             })
-            .withFailureHandler(function (e) { showToast('error', '通信エラー: ' + e.message); })
-            .saveDailyReflection(dateStr, text, status);
+            .withFailureHandler(function (e) { failed('通信エラー: ' + e.message); })
+            .saveDailyReflection(dateStr, text, status, sheetName);
     }
 
     /** 表示中の週のローカル状態（グリッドのチップ表示）を更新します。 */
     function applyReflectionLocal(dateStr, text, status) {
         if (!STATE.weekData || !STATE.weekData.days) return;
         var hit = false;
-        STATE.weekData.days.forEach(function (d) {
+        // 編集中なら「キャンセル」で戻る内容（editBaseline）にも入れる。振り返りは、もう保存してある
+        STATE.weekData.days.concat(STATE.editBaseline || []).forEach(function (d) {
             if (d.date !== dateStr) return;
             if (text !== null && text !== undefined) d.reflection = text;
             d.reflectionStatus = status;
@@ -490,6 +532,29 @@
         if (STATE.weekData && displayedWeekMondayStr() === mondayStr) STATE.weekData.weekSummary = summary;
     }
 
+    /** AIが作った週まとめを開きます（保存はもう済んでいる。学級を切り替えていたら、いまの学級へ保存しないよう開かない）。 */
+    function showNewWeekSummary_(mondayStr, summary, sheetName) {
+        whenNoDialog_(function () {
+            if (sheetName === expectedClassSheetName()) showWeeklySummaryModal(mondayStr, summary, true);
+        });
+    }
+
+    /** 週まとめを保存します。 */
+    function saveWeekSummaryText_(mondayStr, text, sheetName) {
+        var failed = function (message) {
+            offerUnsavedText_(mondayStr.slice(5) + ' の週のまとめ', message, text,
+                function (again) { saveWeekSummaryText_(mondayStr, again, sheetName); });
+        };
+        google.script.run
+            .withSuccessHandler(function (r) {
+                if (!r.success) { failed(r.error); return; }
+                showToast('success', '週まとめを保存しました');
+                applyWeekSummaryLocally_(mondayStr, text, sheetName);
+            })
+            .withFailureHandler(function (e) { failed('通信エラー: ' + e.message); })
+            .saveWeeklySummary(mondayStr, text, sheetName);
+    }
+
     /** 週まとめの表示・編集モーダル。 */
     async function showWeeklySummaryModal(mondayStr, summary, generatedNow) {
         var sheetName = expectedClassSheetName();
@@ -511,17 +576,7 @@
             preConfirm: function () { return document.getElementById('weekSummaryEdit').value; }
         });
         if (res.isConfirmed) {
-            google.script.run
-                .withSuccessHandler(function (r) {
-                    if (r.success) {
-                        showToast('success', '週まとめを保存しました');
-                        applyWeekSummaryLocally_(mondayStr, res.value, sheetName);
-                    } else {
-                        showToast('error', '保存失敗: ' + r.error);
-                    }
-                })
-                .withFailureHandler(function (e) { showToast('error', '通信エラー: ' + e.message); })
-                .saveWeeklySummary(mondayStr, res.value, sheetName);
+            saveWeekSummaryText_(mondayStr, res.value, sheetName);
         } else if (res.isDenied) {
             regenerateWeeklySummary(mondayStr, true);
         }
@@ -540,24 +595,26 @@
                 }
                 if (res.success) {
                     applyWeekSummaryLocally_(mondayStr, res.summary, sheetName);
-                    showWeeklySummaryModal(mondayStr, res.summary, true);
+                    showNewWeekSummary_(mondayStr, res.summary, sheetName);
                 } else if (res.incomplete) {
-                    Swal.fire({
-                        icon: 'question',
-                        title: '振り返りが未完了です',
-                        html: escHtml(res.error) + '<br>現時点の内容で週まとめを作成しますか？',
-                        showCancelButton: true,
-                        confirmButtonText: 'この内容で作成',
-                        cancelButtonText: 'やめる'
-                    }).then(function (r) {
-                        if (r.isConfirmed) regenerateWeeklySummary(mondayStr, true);
+                    whenNoDialog_(function () {
+                        Swal.fire({
+                            icon: 'question',
+                            title: '振り返りが未完了です',
+                            html: escHtml(res.error) + '<br>現時点の内容で週まとめを作成しますか？',
+                            showCancelButton: true,
+                            confirmButtonText: 'この内容で作成',
+                            cancelButtonText: 'やめる'
+                        }).then(function (r) {
+                            if (r.isConfirmed) regenerateWeeklySummary(mondayStr, true);
+                        });
                     });
                 } else {
                     showToast('error', '週まとめの生成に失敗: ' + res.error);
                 }
             })
             .withFailureHandler(function (e) { showToast('error', '通信エラー: ' + e.message); })
-            .generateWeeklySummary(mondayStr, !!force);
+            .generateWeeklySummary(mondayStr, !!force, sheetName);
     }
 
 </script>

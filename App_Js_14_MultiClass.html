@@ -121,23 +121,45 @@
 
     function switchMultiClass(sheetName) {
         showToast('info', '学級を切り替えています...');
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (!res.success) {
-                    showToast('error', '切り替え失敗: ' + res.error);
-                    renderClassSwitcher();
-                    return;
-                }
-                applyMultiClassState(res);
-                afterClassContextChanged();
-                var cls = res.classes.filter(function (c) { return c.sheetName === res.activeSheet; })[0];
-                showToast('success', (cls ? '「' + cls.name + '」' : '学級') + 'に切り替えました');
-            })
+        requestClassChange_(function (runner) { runner.switchActiveClassFromWeb(sheetName); }, function (res) {
+            var cls = res.classes.filter(function (c) { return c.sheetName === res.activeSheet; })[0];
+            showToast('success', (cls ? '「' + cls.name + '」' : '学級') + 'に切り替えました');
+        }, function (reason) {
+            showToast('error', '学級を切り替えられませんでした。' + reason);
+            renderClassSwitcher();
+        });
+    }
+
+    /**
+     * 学級が変わる処理を頼みます。答えが届くまでは、どの週も出しません（holdClass_）。
+     *
+     * 通信が切れたときは、いまの学級を聞き直します。答えだけが届かず、サーバでは学級が変わっていることが
+     * あるためです。画面を前の学級のままにすると、そのあと打った文字は「学級がちがう」と断られて保存できません。
+     * @param {function(Object)} send google.script.run を受け取って、頼む
+     * @param {function(Object)} done 学級が変わったあと（getMultiClassSettings() と同じ形の答えを受け取る）
+     * @param {function(string)} failed 変わらなかったとき（わけを受け取る）
+     */
+    function requestClassChange_(send, done, failed) {
+        var release = holdClass_();
+        var settle = function (isChanged, res, reason) {
+            if (!release(isChanged)) return;
+            if (!isChanged) { failed(reason); return; }
+            applyMultiClassState(res);
+            afterClassContextChanged();
+            done(res);
+        };
+        send(google.script.run
+            .withSuccessHandler(function (res) { settle(res.success, res, res.error); })
             .withFailureHandler(function (e) {
-                showToast('error', '通信エラー: ' + e.message);
-                renderClassSwitcher();
-            })
-            .switchActiveClassFromWeb(sheetName);
+                var reason = '通信エラー: ' + e.message;
+                google.script.run
+                    .withSuccessHandler(function (now) {
+                        var shown = STATE.multiClass;
+                        settle(now.success && (now.enabled !== shown.enabled || now.activeSheet !== shown.activeSheet), now, reason);
+                    })
+                    .withFailureHandler(function () { settle(false, null, reason); })
+                    .getMultiClassSettings();
+            }));
     }
 
     async function toggleMultiClassMode(checkbox) {
@@ -159,23 +181,14 @@
         }
 
         autoSaveAndThen(function () {
-            showToast('info', enable ? '複数学級モードを有効にしています...' : '複数学級モードを無効にしています...');
-            google.script.run
-                .withSuccessHandler(function (r) {
-                    if (!r.success) {
-                        showToast('error', 'エラー: ' + r.error);
-                        checkbox.checked = !enable;
-                        return;
-                    }
-                    applyMultiClassState(r);
-                    afterClassContextChanged();
-                    showToast('success', enable ? '複数学級モードを有効にしました' : '複数学級モードを無効にしました');
-                })
-                .withFailureHandler(function (e) {
-                    showToast('error', '通信エラー: ' + e.message);
-                    checkbox.checked = !enable;
-                })
-                .setMultiClassEnabledFromWeb(enable);
+            var verb = '複数学級モードを' + (enable ? '有効' : '無効') + 'に';
+            showToast('info', verb + 'しています...');
+            requestClassChange_(function (runner) { runner.setMultiClassEnabledFromWeb(enable); }, function () {
+                showToast('success', verb + 'しました');
+            }, function (reason) {
+                showToast('error', verb + 'できませんでした。' + reason);
+                checkbox.checked = !enable;
+            });
         });
     }
 
@@ -235,6 +248,7 @@
     STATE.performance = {
         bootstrapStartedAt: 0,
         weekRequestSeq: 0,
+        classChanges: 0, // 答えを待っている、学級が変わる処理の数（holdClass_）
         weekCache: {},
         masterLoading: false,
         // 単元マスタの取り直しを頼んだ回数。古い応答を見分けるのに使う。
@@ -375,6 +389,49 @@
         grid.innerHTML = '<div class="loading-state"><div class="spinner-lg"></div><p>読み込み中...</p></div>';
         var label = document.getElementById('weekLabel');
         if (label) label.textContent = '読み込み中...';
+    }
+
+    /**
+     * 週案を書きかえる処理を頼むとき、答えが届くまで編集に入れないようにします。
+     * 待っているあいだに打った文字は、そのあとの読み直しで行き場が無くなり、消えてしまうためです。
+     * 終わったら、週を読み直してください。
+     * @param {Object} [opts] { quiet: true } なら、いま出ている週はそのままにする
+     */
+    function holdWeek_(opts) {
+        STATE.performance.weekRequestSeq++; // 読んでいる途中の週が届いても出さない（出すと編集に入れる）
+        p2ShowWeekLoading(opts);
+    }
+
+    /** 学級が変わる処理の答えを待つかぎり。端末が眠ったあとなど、答えが来ないままになることがある。 */
+    var P2_CLASS_CHANGE_MS = 2 * 60 * 1000;
+
+    /**
+     * 学級が変わる処理を頼むとき、答えが届くまで、どの週も出さないようにします。週を移って打った文字も、
+     * 学級が変わると行き場が無くなり、消えてしまうためです。移った先の週は、答えが届いてから出します。
+     * @returns {function(boolean): boolean} 答えが届いたら、学級が変わったかどうかを渡して呼ぶ（変わらなかった
+     *   ときは週を出し直す）。待つのをやめたあとなら false を返すので、その答えは使わない
+     */
+    function holdClass_() {
+        var perf = STATE.performance;
+        var isWaiting = true;
+        perf.classChanges++;
+        holdWeek_();
+        var release = function (isChanged) {
+            if (!isWaiting) return false;
+            isWaiting = false;
+            clearTimeout(timer);
+            perf.classChanges--;
+            if (isChanged || perf.classChanges) return true;
+            // 待つあいだに週を移っていたら、その週を読む
+            if (!STATE.weekData || STATE.weekDataStale || STATE.mondayStr !== displayedWeekMondayStr()) doLoadWeeklyPlan();
+            else p2ReturnToDisplayedWeek();
+            return true;
+        };
+        var timer = setTimeout(function () {
+            release(false);
+            showToast('error', '終わったかどうかを確かめられませんでした。アプリを開き直してください。');
+        }, P2_CLASS_CHANGE_MS);
+        return release;
     }
 
     /**
@@ -598,6 +655,7 @@
         if (!mondayStr) return;
         var force = !!(opts && opts.force);
         if (force) p2DiscardLocalEdits();
+        if (STATE.performance.classChanges) { p2ShowWeekLoading(); return; } // 学級が決まってから読む
         var requestSeq = ++STATE.performance.weekRequestSeq;
         // force は「手元の内容はもう古い」と分かっているとき。控えも同じ古さなので見せない
         // （読み直しに失敗したとき、古い内容が「最新」のような顔で残ってしまう）。
@@ -637,7 +695,8 @@
      * doLoadWeeklyPlan() がキャッシュにある「書き換え前の週」を先に描いてしまう。
      * その状態のまま保存すると、書き換えた内容を古い内容で上書きして消してしまう。
      *
-     * @param {boolean} [reloadCurrentWeek] true なら表示中の週も読み直す
+     * @param {boolean} [reloadCurrentWeek] true なら表示中の週も読み直す。ただし、書き換えを待つあいだに
+     *   打たれた文字があれば、消さずに残す（保存のときに「保存の競合」で、どちらを残すか選べる）
      */
     function p2InvalidateWeekCache(reloadCurrentWeek) {
         if (STATE.performance && STATE.performance.weekCache) STATE.performance.weekCache = {};
@@ -646,8 +705,12 @@
         // 週の内容が変われば単元の進捗も変わる（p2UpdateCurrentWeekCache と同じ理由）
         STATE.unitProgress = null;
         STATE.unitProgressLoading = false;
-        // サーバ側を書き換えたあとの読み直しなので、手元の編集より読み直しを優先する
-        if (reloadCurrentWeek && STATE.mondayStr) doLoadWeeklyPlan({ force: true });
+        if (!reloadCurrentWeek || !STATE.mondayStr) return;
+        if (hasUnsavedChanges()) {
+            showToast('info', '編集中の内容を残すため、画面の週案はまだ前のままです。編集を終えると、新しい内容になります。');
+            return;
+        }
+        doLoadWeeklyPlan({ force: true });
     }
 
     /**
@@ -694,14 +757,16 @@
             return;
         }
         if (!STATE.editMode || !hasUnsavedChanges()) {
-            // 保存するものが無いだけで、編集モードは抜ける。exitEditMode() を通すことで
+            // 保存するものが無いだけで、編集モードは抜ける。cancelEdit() を通すことで
             // ツールバーとグリッドが必ず揃う（片方だけ閲覧になると入力が消える）。
-            if (STATE.editMode) exitEditMode();
+            // 編集しているあいだにシートの方が書きかわっていたら、cancelEdit() が読み直す。
+            if (STATE.editMode) cancelEdit();
             callback();
             return;
         }
         var days = collectCurrentEditData();
         if (!days) { callback(); return; }
+        var mutationSeq = weekDaysMutationSeq();
 
         var subjectErrors = validateDaysSubjects(days, savedWeekDays());
         if (subjectErrors.length > 0) {
@@ -720,8 +785,7 @@
                 endSaveRequest();
                 p2LogTiming('自動保存（週移動前）', result);
                 if (result.success) {
-                    adoptSavedWeekDays(result, days, null, null);
-                    STATE.weekData.revision = result.revision;
+                    adoptSavedWeekDays(result, days, null, mutationSeq);
                     // 往復のあいだに打たれた文字は days に入っていない。ここで編集モードを
                     // 抜けて描き直すとその分が消えるので、保存し直してから進む。
                     if (gridDiffersFromSaved(days)) {
@@ -782,7 +846,6 @@
                 p2LogTiming('週案の保存', result);
                 if (result.success) {
                     adoptSavedWeekDays(result, days, null, mutationSeq);
-                    STATE.weekData.revision = result.revision;
                     p2UpdateCurrentWeekCache();
                     // 往復のあいだに打った文字とセル操作は、送った days に入っていない。
                     // ここで閲覧モードへ戻して描き直すとその分が消えるので、

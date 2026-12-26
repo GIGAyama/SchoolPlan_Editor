@@ -125,6 +125,7 @@
                 .withFailureHandler(function () { /* 予定を読み込むときにもう一度届く */ })
                 .getAppSettings();
         }
+        NW.dropPhotosFromTemplates_();
         // Restore from localStorage if available
         if (NW.blocks.length === 0 && NW.autoRestore()) NW.restoreLogo_();
         NW.pushHistory(); // initial state
@@ -599,7 +600,7 @@
         NW.addBlock('masthead');
         NW.addBlock('schedule', null, { weekData: weekData || null, options: schedLetterDefaults_() });
         var lastNotes = '';
-        try { lastNotes = localStorage.getItem('nw_week_notes_v1') || ''; } catch (e) { }
+        try { lastNotes = NW.cleanRich_(localStorage.getItem('nw_week_notes_v1')); } catch (e) { }
         NW.addBlock('text', null, {
             // 前の通信で書いた3行があればそれを使う（毎週ほとんど同じなので書き直さずに済む）
             content: lastNotes || (kana
@@ -2123,7 +2124,7 @@
     NW.saveMastheadMemory_ = function (b) {
         try {
             localStorage.setItem('nw_masthead_v1', JSON.stringify({
-                kicker: b.kicker || '', title: b.title || '', info: b.info || '',
+                kicker: nwWithoutPhotos_(b.kicker || ''), title: nwWithoutPhotos_(b.title || ''), info: nwWithoutPhotos_(b.info || ''),
                 titleSize: b.titleSize, infoSize: b.infoSize, logoWidth: b.logoWidth
             }));
         } catch (e) { }
@@ -2131,8 +2132,7 @@
 
     NW.loadMastheadMemory_ = function () {
         try {
-            var v = JSON.parse(localStorage.getItem('nw_masthead_v1') || '{}');
-            return (v && typeof v === 'object') ? v : {};
+            return nwPick_(JSON.parse(localStorage.getItem('nw_masthead_v1') || '{}'), NW_MASTHEAD_MEMORY_);
         } catch (e) { return {}; }
     };
 
@@ -2356,8 +2356,7 @@
     /** 先生が決めた見出しの名前を読む（次に作る表にも引きつぐため） */
     NW.loadSchedLabels_ = function () {
         try {
-            var v = JSON.parse(localStorage.getItem('nw_sched_labels_v1') || '{}');
-            return (v && typeof v === 'object') ? v : {};
+            return nwPick_(JSON.parse(localStorage.getItem('nw_sched_labels_v1') || '{}'), NW_ROW_LABELS_);
         } catch (e) { return {}; }
     };
 
@@ -2503,7 +2502,7 @@
             // Simple text cell (event, recess1, recess2, afterschool, homework, items)
             var labels = { event: '行事', morning: '朝', recess1: '中休み', recess2: '昼休み', afterschool: '放課後', homework: '宿題', items: '持ち物' };
             var overKey = rowType + '_' + dayIdx;
-            var origVal = day[rowType] || '';
+            var origVal = nwText_(day[rowType]);
             var curVal = overrides.hasOwnProperty(overKey) ? overrides[overKey] : origVal;
             // 宿題・持ち物は1件1行の箇条書きで出す。1行の <input> で編集させると、
             // 開いた時点で改行が落ちて箇条書きが1行に潰れるので、複数行で編集させる。
@@ -2622,7 +2621,7 @@
         google.script.run
             .withSuccessHandler(function (res) {
                 NW._logoLoading = false;
-                NW._logoCache = (res && res.success && res.dataUrl) || '';
+                NW._logoCache = nwSrc_(res && res.success && res.dataUrl);
                 apply(NW._logoCache);
             })
             .withFailureHandler(function () { NW._logoLoading = false; })
@@ -2784,13 +2783,14 @@
     NW.editQrCode = function (id) {
         var block = NW.blocks.find(function (b) { return b.id === id; });
         if (!block) return;
+        var curLabel = nwPlainText_(block.label);
         Swal.fire({
             title: 'QRコード設定',
             html: '<div style="text-align:left;">'
                 + '<label style="font-size:0.85rem;font-weight:600;">URL</label>'
                 + '<input id="swalQrUrl" class="swal2-input" placeholder="https://..." value="' + escHtml(block.url || '') + '" style="margin-top:4px;">'
                 + '<label style="font-size:0.85rem;font-weight:600;margin-top:12px;display:block;">ラベル（任意）</label>'
-                + '<input id="swalQrLabel" class="swal2-input" placeholder="ラベルテキスト" value="' + escHtml(block.label || '') + '" style="margin-top:4px;">'
+                + '<input id="swalQrLabel" class="swal2-input" placeholder="ラベルテキスト" value="' + escHtml(curLabel) + '" style="margin-top:4px;">'
                 + '<label style="font-size:0.85rem;font-weight:600;margin-top:12px;display:block;">サイズ</label>'
                 + '<select id="swalQrSize" class="swal2-select" style="margin-top:4px;width:100%;"><option value="150"' + (block.qrSize === 150 ? ' selected' : '') + '>小 (150px)</option><option value="200"' + (block.qrSize === 200 ? ' selected' : '') + '>中 (200px)</option><option value="300"' + (block.qrSize === 300 ? ' selected' : '') + '>大 (300px)</option></select>'
                 + '</div>',
@@ -2808,7 +2808,7 @@
             if (!result.isConfirmed) return;
             NW.pushHistory();
             block.url = result.value.url;
-            block.label = result.value.label;
+            if (result.value.label !== curLabel) block.label = escHtml(result.value.label);
             block.qrSize = result.value.qrSize;
             NW.render();
         });
@@ -3120,7 +3120,7 @@
         }).then(function (result) {
             if (!result.isConfirmed || !result.value) return;
             // Strip content but keep structure
-            var tplBlocks = JSON.parse(JSON.stringify(NW.blocks));
+            var tplBlocks = NW.stripImagesForLocalSave_(NW.blocks);
             tplBlocks.forEach(function (b) {
                 if (b.type === 'heading') b.content = b.content.replace(/<[^>]*>/g, '').trim() ? b.content : '見出し';
                 // 役目のあるテキスト（表の下の持ち物・当番、「お知らせ」）は毎週同じなので残す
@@ -3143,13 +3143,24 @@
         });
     };
 
+    /** 前の版では、本文に貼りつけた写真がテンプレートといっしょに端末へ残った。残っていれば、写真だけを落とします。 */
+    NW.dropPhotosFromTemplates_ = function () {
+        var saved = localStorage.getItem('nw_templates') || '';
+        if (saved.indexOf('data:image') === -1) return;
+        try {
+            localStorage.setItem('nw_templates', JSON.stringify(nwList_(JSON.parse(saved)).map(function (template) {
+                return Object.assign({}, template, { blocks: NW.stripImagesForLocalSave_(nwList_(template.blocks)) });
+            })));
+        } catch (e) { /* 読めない控えがあっても、学級通信は開けるようにする */ }
+    };
+
     NW.openTemplates = function () {
         var templates = JSON.parse(localStorage.getItem('nw_templates') || '[]');
         if (templates.length === 0) { showToast('info', 'テンプレートがありません。「テンプレ保存」で作成してください。'); return; }
         var html = '<div style="max-height:350px;overflow-y:auto;">';
         templates.forEach(function (tpl, i) {
             html += '<div style="display:flex;align-items:center;justify-content:space-between;padding:10px 8px;border-bottom:1px solid #f1f3f4;">'
-                + '<div><strong>' + escHtml(tpl.name) + '</strong><br><span style="font-size:0.75rem;color:#5f6368;">ブロック数: ' + tpl.blocks.length + '</span></div>'
+                + '<div><strong>' + escHtml(tpl.name) + '</strong><br><span style="font-size:0.75rem;color:#5f6368;">ブロック数: ' + nwList_(tpl.blocks).length + '</span></div>'
                 + '<div style="white-space:nowrap;">'
                 + '<button class="btn btn-primary btn-sm" onclick="NW.applyTemplate(' + i + ');Swal.close();">適用</button> '
                 + '<button class="btn btn-outline btn-sm" style="color:#ea4335;border-color:#ea4335;" onclick="NW.deleteTemplate(' + i + ');Swal.close();">削除</button>'
@@ -3162,12 +3173,16 @@
     NW.applyTemplate = function (index) {
         var templates = JSON.parse(localStorage.getItem('nw_templates') || '[]');
         if (!templates[index]) return;
-        NW.blocks = JSON.parse(JSON.stringify(templates[index].blocks));
-        NW.blocks.forEach(function (b) { b.id = NW.genId(); });
+        var blocks = NW.cleanBlocks_(templates[index].blocks);
+        if (!blocks.length) { showToast('error', 'テンプレートの中身が見つかりません'); return; }
+        blocks.forEach(function (b) { delete b.srcStripped; delete b.photoStripped; });
+        NW.blocks = blocks;
         NW._history = [];
         NW._historyIdx = -1;
         NW.render();
         NW.pushHistory();
+        // 題字の画像はテンプレートに入れていないので、いつもの題字を入れる
+        NW.restoreLogo_();
         showToast('success', 'テンプレートを適用しました');
     };
 
@@ -3430,6 +3445,231 @@
         Swal.fire({ title: 'キーボードショートカット', html: html, confirmButtonText: '閉じる', width: 450 });
     };
 
+    // ---- 開いた中身の点検 ----
+    // 保存した通信（ドライブの JSON）・下書き・テンプレート・前回の題字などは、アプリの外でも書きかえられる
+    // （ドライブのファイルを直せる AI や、書き写したファイルなど）。通信の字は HTML として画面に入れるので、
+    // そのまま使うと、ファイルに書かれた命令まで動いてしまう。
+    // 画面に出す前に必ずここを通し、知っている欄だけを、正しい形のときだけ写し取る。
+    //   ・字の飾り（太字・色・表・リンク・ルビなど）は残し、動くもの（script や onclick）は落とす
+    //   ・無い欄は無いままにする（古い通信の見え方を変えないため。既定は描くほうが決める）
+    // ここを通ったあとの中身は、画面・印刷・Classroom への書き出しで、そのまま使ってよい。
+    // ⚠️ ブロックに欄を足したら、NW_BLOCK_FIELDS_ にも足すこと。足さないと、開き直したときに消える
+    //    （tests/newsletter-open-is-safe.test.mjs が見張っている）。
+
+    var NW_RICH_TAGS_ = /^(A|ABBR|ADDRESS|ARTICLE|ASIDE|B|BDI|BDO|BIG|BLOCKQUOTE|BR|CAPTION|CENTER|CITE|CODE|COL|COLGROUP|DD|DEL|DFN|DIV|DL|DT|EM|FIGCAPTION|FIGURE|FONT|FOOTER|H[1-6]|HEADER|HR|I|IMG|INS|KBD|LI|MAIN|MARK|NAV|OL|P|PRE|Q|RB|RP|RT|RTC|RUBY|S|SAMP|SECTION|SMALL|SPAN|STRIKE|STRONG|SUB|SUP|TABLE|TBODY|TD|TFOOT|TH|THEAD|TIME|TR|TT|U|UL|VAR|WBR)$/;
+    // 中の字ごと落とすもの。ここにも上にも無いもの（<button> など）は、ただの箱に替えて中の字を残す
+    var NW_RICH_DROP_ = /^(APPLET|AUDIO|BASE|CANVAS|EMBED|FRAME|FRAMESET|IFRAME|LINK|MATH|META|NOEMBED|NOFRAMES|NOSCRIPT|OBJECT|PLAINTEXT|SCRIPT|SELECT|STYLE|SVG|TEMPLATE|TEXTAREA|TITLE|VIDEO|XMP)$/i;
+    // ただの箱に替えるとき、行が分かれるもの。<span> にすると、前後の行とつながってしまう
+    var NW_RICH_LINES_ = /^(DETAILS|DIALOG|DIR|FIELDSET|FORM|HGROUP|LEGEND|LISTING|MENU|SEARCH|SUMMARY)$/;
+    var NW_RICH_ATTRS_ = /^(style|color|face|size|align|valign|width|height|colspan|rowspan|span|border|bordercolor|rules|frame|cellpadding|cellspacing|bgcolor|nowrap|hspace|vspace|clear|alt|start|type|reversed|value|lang|dir)$/;
+
+    /** HTML の字を、読むだけの入れ物に入れる（中の script や onerror は動かず、画像も取りにいかない） */
+    function nwParse_(html) {
+        return new DOMParser().parseFromString('<!DOCTYPE html><body>' + html, 'text/html').body;
+    }
+
+    /** 文字か数なら文字に、ほか（入れ子・null など）は空にする */
+    function nwText_(v) {
+        return typeof v === 'string' ? v : (typeof v === 'number' || typeof v === 'boolean') ? String(v) : '';
+    }
+
+    /** 編集欄に入れる字。飾りだけを残し、動くものを落とす */
+    NW.cleanRich_ = function (html) {
+        var text = nwText_(html);
+        if (text.indexOf('<') < 0) return text;
+        var body = nwParse_(text);
+        Array.prototype.slice.call(body.querySelectorAll('*')).forEach(function (el) {
+            if (NW_RICH_DROP_.test(el.tagName)) { el.remove(); return; }
+            if (!NW_RICH_TAGS_.test(el.tagName)) {
+                var box = el.ownerDocument.createElement(NW_RICH_LINES_.test(el.tagName) ? 'div' : 'span');
+                if (el.hasAttribute('style')) box.setAttribute('style', el.getAttribute('style'));
+                while (el.firstChild) box.appendChild(el.firstChild);
+                el.parentNode.insertBefore(box, el);
+                el.remove();
+                el = box;
+            }
+            Array.prototype.slice.call(el.attributes).forEach(function (a) {
+                var ok = NW_RICH_ATTRS_.test(a.name)
+                    || (a.name === 'href' && /^\s*(https?:|mailto:|tel:)/i.test(a.value))
+                    || (a.name === 'src' && /^\s*(https?:|data:image\/)/i.test(a.value));
+                if (!ok) el.removeAttribute(a.name);
+            });
+            // 画面いっぱいの見えないリンクで、アプリのボタンのかわりに押させる書きかたを止める
+            if (/^(fixed|sticky)$/.test(el.style.position)) el.style.position = '';
+            if (el.style.webkitUserModify) el.style.webkitUserModify = '';
+        });
+        return body.innerHTML;
+    };
+
+    /** 本文に貼りつけた写真を抜く（字は残す）。端末に写真を残さないため（stripImagesForLocalSave_） */
+    function nwWithoutPhotos_(html) {
+        if (!/<img/i.test(html)) return html;
+        var body = nwParse_(html);
+        Array.prototype.slice.call(body.querySelectorAll('img')).forEach(function (img) { img.remove(); });
+        return body.innerHTML;
+    }
+
+    /** 画像の場所。アプリが入れるのは data:image/…;base64, の形。引用符や < が混じるものは使わない */
+    function nwSrc_(v) {
+        var s = nwText_(v);
+        return /^(data:image\/|https?:\/\/)/i.test(s) && !/["'<>\\\s]/.test(s) ? s : '';
+    }
+    function nwColor_(v) {
+        var s = nwText_(v).trim();
+        return /^(#[0-9a-f]{3,8}|[a-z]{3,30}|(rgb|hsl)a?\([\d\s.,%\/]+\))$/i.test(s) ? s : '';
+    }
+    function nwFont_(v) {
+        var s = nwText_(v);
+        return /["<>&;:{}()\\]/.test(s) ? '' : s;
+    }
+    function nwWord_(v) { return /^[\w-]{1,40}$/.test(nwText_(v)) ? nwText_(v) : ''; }
+    function nwFlag_(v) { return typeof v === 'boolean' ? v : undefined; }
+    function nwOneOf_(list) { return function (v) { return list.indexOf(v) >= 0 ? v : undefined; }; }
+    function nwWithin_(min, max) {
+        return function (v) {
+            var n = parseFloat(nwText_(v));
+            return isFinite(n) ? Math.min(max, Math.max(min, n)) : undefined;
+        };
+    }
+    function nwList_(v) { return Array.isArray(v) ? v : []; }
+
+    /** fields に書いてある欄だけを、書いてある調べ方で写す。元に無い欄は足さない */
+    function nwPick_(from, fields) {
+        var out = {};
+        if (!from || typeof from !== 'object') return out;
+        Object.keys(fields).forEach(function (k) {
+            if (!Object.prototype.hasOwnProperty.call(from, k)) return;
+            var v = fields[k](from[k]);
+            if (v !== undefined) out[k] = v;
+        });
+        return out;
+    }
+    function nwEach_(fields) {
+        return function (v) { return nwList_(v).map(function (x) { return nwPick_(x, fields); }); };
+    }
+    function nwNested_(fields) { return function (v) { return nwPick_(v, fields); }; }
+
+    /** 週案の1週ぶん。表に出す欄だけを持つ（先生の振り返りは、通信にも下書きにも要らない） */
+    var NW_WEEK_FIELDS_ = {
+        days: nwEach_({
+            date: nwText_, dayLabel: nwText_, holiday: nwText_, event: nwText_, morning: nwText_,
+            recess1: nwText_, recess2: nwText_, afterschool: nwText_, homework: nwText_, items: nwText_,
+            periods: nwEach_({ subject: nwText_, unit: nwText_, content: nwText_ })
+        })
+    };
+    NW.cleanWeek_ = function (week) {
+        return week && Array.isArray(week.days) ? nwPick_(week, NW_WEEK_FIELDS_) : null;
+    };
+
+    /** 表のセルの書き替え。鍵は「period_校時_曜日」「homework_曜日」の形だけ */
+    function nwCells_(v) {
+        var out = {};
+        Object.keys(v || {}).forEach(function (k) {
+            if (/^(period_[0-5]|event|morning|recess1|recess2|afterschool|homework|items|closed)_[0-6]$/.test(k)) out[k] = nwText_(v[k]);
+        });
+        return out;
+    }
+
+    var NW_ROW_LABELS_ = {
+        event: nwText_, morning: nwText_, recess1: nwText_, recess2: nwText_,
+        afterschool: nwText_, homework: nwText_, items: nwText_
+    };
+    var NW_SCHED_PT_ = nwWithin_(1, 100);
+    var NW_SCHED_FIELDS_ = {
+        showEvent: nwFlag_, showMorning: nwFlag_, showRecess: nwFlag_, showAfterSchool: nwFlag_,
+        showHomework: nwFlag_, showItems: nwFlag_, showSaturday: nwFlag_, closedDays: nwFlag_,
+        dateFirst: nwFlag_, hideHours: nwFlag_,
+        hiddenPeriods: function (v) { return nwList_(v).filter(function (p) { return [1, 2, 3, 4, 5, 6].indexOf(p) >= 0; }); },
+        displayMode: nwOneOf_(['subject', 'subjectUnit', 'full']),
+        dateSize: nwOneOf_(['s', 'm', 'l', 'xl']),
+        headerColor: nwColor_,
+        tableStyle: nwOneOf_(['app', 'letter']),
+        sizes: function (v) {
+            return v ? nwPick_(v, { subject: NW_SCHED_PT_, sub: NW_SCHED_PT_, list: NW_SCHED_PT_, label: NW_SCHED_PT_ }) : null;
+        },
+        rowHeight: nwWithin_(0, 100),
+        rowLabels: nwNested_(NW_ROW_LABELS_)
+    };
+
+    var NW_PX_ = nwWithin_(1, 400);
+    var NW_PERCENT_ = nwWithin_(5, 100);
+    var NW_ALIGN_ = nwOneOf_(['left', 'center', 'right']);
+    var nwRich_ = NW.cleanRich_;
+    var NW_TEXT_FIELDS_ = {
+        content: nwRich_, fontSize: NW_PX_, align: NW_ALIGN_, bold: nwFlag_,
+        fontFamily: nwFont_, color: nwColor_, bgColor: nwColor_
+    };
+    var NW_MASTHEAD_MEMORY_ = {
+        kicker: nwRich_, title: nwRich_, info: nwRich_, titleSize: NW_PX_, infoSize: NW_PX_, logoWidth: NW_PERCENT_
+    };
+    // どのブロックにもある欄
+    var NW_COMMON_FIELDS_ = {
+        role: nwWord_, srcStripped: nwFlag_, photoStripped: nwFlag_,
+        borderColor: nwColor_, borderRadius: nwWithin_(0, 200), blockBgColor: nwColor_
+    };
+    // ブロックの種類ごとの欄（NW.addBlock と同じ並び）
+    var NW_BLOCK_FIELDS_ = {
+        heading: NW_TEXT_FIELDS_,
+        text: NW_TEXT_FIELDS_,
+        image: {
+            src: nwSrc_, width: NW_PERCENT_, float: nwOneOf_(['none', 'left', 'right']),
+            wrapText: nwRich_, wrapAlign: NW_ALIGN_, wrapFontSize: NW_PX_, wrapFontFamily: nwFont_,
+            wrapBold: nwFlag_, wrapColor: nwColor_, caption: nwRich_
+        },
+        gallery: { images: nwEach_({ src: nwSrc_, caption: nwRich_ }), columns: nwOneOf_([1, 2, 3, 4]) },
+        schedule: { weekData: NW.cleanWeek_, cellOverrides: nwCells_, options: nwNested_(NW_SCHED_FIELDS_) },
+        qrcode: { url: nwText_, qrSize: nwWithin_(50, 600), label: nwRich_ },
+        divider: {},
+        columns: {
+            columns: nwOneOf_([1, 2, 3, 4]), colRatio: nwOneOf_(['equal', '1:2', '2:1', '1:3', '3:1']),
+            colData: nwEach_({ content: nwRich_, src: nwSrc_, caption: nwRich_ })
+        },
+        masthead: {
+            src: nwSrc_, logoWidth: NW_PERCENT_, kicker: nwRich_, title: nwRich_, titleSize: NW_PX_,
+            info: nwRich_, infoSize: NW_PX_, dateAuto: nwFlag_, dateText: nwText_, fontFamily: nwFont_
+        },
+        article: {
+            title: nwRich_, content: nwRich_, fontSize: NW_PX_, fontFamily: nwFont_, underline: nwFlag_, numbered: nwFlag_
+        },
+        wordart: {
+            content: nwText_, fontSize: NW_PX_, align: NW_ALIGN_, fontFamily: nwFont_, waColor: nwColor_,
+            waGradient: nwFlag_, waGradC1: nwColor_, waGradC2: nwColor_, waGradAngle: nwWithin_(0, 360),
+            waGradExtra: function (v) { return /^(,#[0-9a-f]{3,8}){0,10}$/i.test(nwText_(v)) ? nwText_(v) : ''; },
+            waStroke: nwFlag_, waStrokeColor: nwColor_, waStrokeWidth: nwWithin_(0, 50),
+            waShadow: nwFlag_, waShadowColor: nwColor_, waShadowX: nwWithin_(-100, 100), waShadowY: nwWithin_(-100, 100),
+            waShadowBlur: nwWithin_(0, 100),
+            wa3d: nwFlag_, wa3dColor: nwColor_, wa3dDepth: nwWithin_(0, 50),
+            waBgDark: nwFlag_, waSpacing: nwWithin_(-20, 100), preset: nwWord_
+        }
+    };
+    // これが無いと描けない（「undefined」と出る・止まる）欄だけは、無いときに足す
+    var NW_BLOCK_NEEDS_ = {
+        heading: function () { return { content: '' }; },
+        text: function () { return { content: '' }; },
+        image: function () { return { float: 'none', wrapText: '' }; },
+        gallery: function () { return { images: [], columns: 2 }; },
+        schedule: function () { return { cellOverrides: {}, options: {} }; },
+        columns: function () { return { columns: 2, colData: [] }; }
+    };
+
+    /**
+     * ブロックの並びを点検して、新しいブロックの並びを返す。番号（id）はここで振り直す。
+     * 知らない種類のものは入れない（何か所あったかは、長さの差で分かる）。
+     * 何千もあると、開くたびに画面が止まる。ふつうの通信は多くても数十なので、500までにする。
+     */
+    NW.cleanBlocks_ = function (blocks) {
+        return nwList_(blocks).slice(0, 500).filter(function (b) {
+            return b && typeof b.type === 'string' && Object.prototype.hasOwnProperty.call(NW_BLOCK_FIELDS_, b.type);
+        }).map(function (b) {
+            var needs = NW_BLOCK_NEEDS_[b.type] ? NW_BLOCK_NEEDS_[b.type]() : {};
+            return Object.assign({ id: NW.genId(), type: b.type }, needs,
+                nwPick_(b, NW_BLOCK_FIELDS_[b.type]), nwPick_(b, NW_COMMON_FIELDS_));
+        });
+    };
+
+    /** 対象週。「2026/12/21」の形のときだけ使う */
+    function nwMonday_(v) { return /^\d{4}\/\d{1,2}\/\d{1,2}$/.test(nwText_(v)) ? v : ''; }
+
     // ---- localStorage auto-save / restore ----
 
     /**
@@ -3449,6 +3689,14 @@
             if (b.src) { b.src = ''; if (b.type === 'masthead') b.srcStripped = true; }
             if (b.images) b.images.forEach(function (img) { if (img.src) img.src = ''; });
             if (b.colData) b.colData.forEach(function (col) { if (col.src) col.src = ''; });
+            // 本文に貼りつけた写真も同じ。字だけを残す
+            [b].concat(b.images || [], b.colData || []).forEach(function (part) {
+                ['content', 'wrapText', 'caption', 'label', 'kicker', 'title', 'info'].forEach(function (k) {
+                    if (typeof part[k] !== 'string' || !/<img/i.test(part[k])) return;
+                    part[k] = nwWithoutPhotos_(part[k]);
+                    b.photoStripped = true;
+                });
+            });
         });
         return copy;
     };
@@ -3466,9 +3714,11 @@
      */
     NW.writeDraft_ = function () {
         clearTimeout(NW._saveTimer);
+        var blocks = [];
         try {
+            blocks = NW.stripImagesForLocalSave_(NW.blocks);
             localStorage.setItem('nw_autosave', JSON.stringify({
-                blocks: NW.stripImagesForLocalSave_(NW.blocks),
+                blocks: blocks,
                 nextId: NW.nextId, mondayStr: NW.mondayStr
             }));
         } catch (e) {
@@ -3480,7 +3730,7 @@
         }
         // 表の下の「毎日の持ち物・給食当番・そうじ当番」は毎週ほとんど同じなので、
         // 次に「いつもの学級通信」を組むときに入れられるよう覚えておく（児童の名前は入らない欄）
-        var notes = NW.blocks.find(function (b) { return b.role === 'week-notes'; });
+        var notes = blocks.find(function (b) { return b.role === 'week-notes'; });
         if (notes && String(notes.content || '').replace(/<[^>]*>/g, '').trim()) {
             try { localStorage.setItem('nw_week_notes_v1', notes.content); } catch (ignore) { }
         }
@@ -3508,10 +3758,10 @@
             var saved = localStorage.getItem('nw_autosave');
             if (!saved) return false;
             var data = JSON.parse(saved);
-            if (data.blocks && data.blocks.length > 0) {
-                NW.blocks = data.blocks;
-                NW.nextId = data.nextId || 1;
-                if (data.mondayStr) {
+            var blocks = NW.cleanBlocks_(data.blocks);
+            if (blocks.length > 0) {
+                NW.blocks = blocks;
+                if (nwMonday_(data.mondayStr)) {
                     NW.mondayStr = data.mondayStr;
                     document.getElementById('nwWeekLabel').textContent = NW.mondayStr + '週';
                 }
@@ -3519,8 +3769,10 @@
                 // 写真はブラウザに残していないので、復元しても空のままになる。
                 // 黙っていると「消えた」と見えるため、入れ直しが要ることを伝える。
                 // 題字の画像はドライブから入れ直す（NW.restoreLogo_）ので、ここでは数えない
-                var needsPhotos = data.blocks.some(function (b) {
-                    return b.type === 'image' || b.type === 'gallery' || b.type === 'columns';
+                var needsPhotos = false;
+                blocks.forEach(function (b) {
+                    if (b.type === 'image' || b.type === 'gallery' || b.type === 'columns' || b.photoStripped) needsPhotos = true;
+                    delete b.photoStripped; // 1回知らせたら、次からは言わない
                 });
                 if (needsPhotos && typeof showToast === 'function') {
                     showToast('info', '編集中の内容を復元しました。写真は端末に残していないため、入れ直してください。');
@@ -3558,7 +3810,7 @@
         NW.saveEditable();
         if (NW.blocks.length === 0) { showToast('error', 'ブロックがありません'); return; }
         var titleBlock = NW.blocks.find(function (b) { return b.type === 'heading'; });
-        var defaultTitle = titleBlock ? titleBlock.content.replace(/<[^>]*>/g, '') : '無題';
+        var defaultTitle = titleBlock ? nwPlainText_(titleBlock.content).replace(/\s+/g, ' ').trim() : '無題';
         Swal.fire({
             title: '学級通信を保存',
             input: 'text',
@@ -3621,20 +3873,24 @@
     };
 
     NW._applyLoadedData = function (data) {
-        NW.blocks = data.blocks || [];
-        NW.nextId = data.nextId || 1;
-        if (data.mondayStr) {
+        var saved = nwList_(data && data.blocks);
+        var blocks = NW.cleanBlocks_(saved);
+        // 中身が読めないときは、いま編集しているものを消さない
+        if (!blocks.length) { showToast('error', '読込失敗: 学級通信の中身が見つかりません'); return; }
+        NW.blocks = blocks;
+        if (nwMonday_(data.mondayStr)) {
             NW.mondayStr = data.mondayStr;
             document.getElementById('nwWeekLabel').textContent = NW.mondayStr + '週';
         }
-        if (data.scheduleData) NW.scheduleData = data.scheduleData;
+        NW.scheduleData = NW.cleanWeek_(data.scheduleData) || NW.scheduleData;
         NW._history = [];
         NW._historyIdx = -1;
         NW.render();
         NW.pushHistory();
         // 題字の画像が入っていない通信（画像を落とした下書きから保存したものなど）には、いつもの題字を入れる
         NW.restoreLogo_();
-        showToast('success', '読み込みました');
+        if (blocks.length === saved.length) showToast('success', '読み込みました');
+        else showToast('warning', '読み込みました。読めないところが ' + (saved.length - blocks.length) + ' か所あったので、そこは出していません。');
     };
 
     NW.doLoadFromSheet = function (fileId) {
@@ -3676,6 +3932,8 @@
                     var gNum = parseInt(data.grade, 10);
                     if (gNum >= 1 && gNum <= 6) { STATE.grade = gNum; STATE.gradeKnown = true; }
                 }
+                // 表に出す欄だけを持つ。先生の振り返りを、下書き（この端末）や保存した通信に残さない
+                data = NW.cleanWeek_(data) || { days: [] };
                 NW.scheduleData = data;
                 showToast('success', '週案データを読み込みました');
                 var hasSchedule = NW.blocks.some(function (b) { return b.type === 'schedule'; });
@@ -4192,11 +4450,22 @@
         page.style.setProperty('--nw-unzoom', String(z < 1 ? 1 / z : 1));
     };
 
+    /** XML に入れられない字（PowerPoint の中の改行など）と注釈を除く。1つでも残ると、全体が絵にならない */
+    function nwXmlSafe_(xml) {
+        return xml.replace(/<!--[\s\S]*?-->/g, '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, ' ');
+    }
+
     NW.captureNewsletter_ = function (scale) {
         return NW.layoutPrintFrame_().then(function (frame) {
             return new Promise(function (resolve, reject) {
                 var fdoc = frame.fdoc;
                 var cleanup = frame.cleanup;
+                // ほかのサイトに置いてある画像は、この方法では描かれない。抜けたまま送らず、知らせる
+                if (fdoc.querySelector('img[src^="http" i]')) {
+                    cleanup();
+                    reject(new Error('本文に貼りつけたほかのサイトの画像は、PDF・画像の形では送れません。「画像」ブロックで入れ直してください'));
+                    return;
+                }
                 var contentH = Math.ceil(fdoc.documentElement.scrollHeight);
                 var pages = Math.max(1, Math.ceil((contentH - 2) / NW_A4_PX.h));
                 var w = NW_A4_PX.w, h = pages * NW_A4_PX.h;
@@ -4213,7 +4482,7 @@
                     wrap.appendChild(copy);
                 });
                 Array.prototype.forEach.call(fdoc.body.childNodes, function (n) { wrap.appendChild(n.cloneNode(true)); });
-                var xhtml = new XMLSerializer().serializeToString(wrap);
+                var xhtml = nwXmlSafe_(new XMLSerializer().serializeToString(wrap));
                 cleanup();
                 var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '">'
                     + '<foreignObject x="0" y="0" width="100%" height="100%">' + xhtml + '</foreignObject></svg>';

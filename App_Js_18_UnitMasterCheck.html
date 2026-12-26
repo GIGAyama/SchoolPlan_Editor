@@ -144,11 +144,13 @@
                     showToast('error', '修復エラー: ' + ((res && res.error) || '不明なエラー'));
                     return;
                 }
-                Swal.fire({
-                    icon: 'success',
-                    title: '修復が完了しました',
-                    html: escHtml(res.message || '') + '<br><span style="font-size:0.8rem;color:#666;">復元ポイントを作成済みです。</span>',
-                    confirmButtonColor: '#1a73e8'
+                whenNoDialog_(function () {
+                    Swal.fire({
+                        icon: 'success',
+                        title: '修復が完了しました',
+                        html: escHtml(res.message || '') + '<br><span style="font-size:0.8rem;color:#666;">復元ポイントを作成済みです。</span>',
+                        confirmButtonColor: '#1a73e8'
+                    });
                 });
                 STATE.umDataLoaded = false;
                 if (typeof loadUnitMasterData === 'function') loadUnitMasterData();

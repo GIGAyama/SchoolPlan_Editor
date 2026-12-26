@@ -18,7 +18,11 @@ function p3ClearDatabaseInputsByHeader_() {
   };
 }
 
-function clearDatabaseDataProtectedFromWeb() {
+/**
+ * [Webアプリ API] いま開いている学級の週案の入力を、完全バックアップを作ってからクリアします。
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
+ */
+function clearDatabaseDataProtectedFromWeb(shownSheetName) {
   // 週案保存(saveWeeklyPlanDataV2)と同じロック（tDataLock_）で直列化する。
   // ロック無しだと保存の読取→書込の間にクリアが割り込み、クリア済みデータが
   // 保存側のメモリ上の行で部分的に復活するなどの交錯が起こり得る。
@@ -31,6 +35,7 @@ function clearDatabaseDataProtectedFromWeb() {
     return { success: false, error: '他の保存処理が進行中です。少し待ってから再度お試しください。' };
   }
   try {
+    requireShownClass_(shownSheetName);
     ensureDataProtectionReady_();
     const backup = p3CreateFullBackup_('データベースクリア直前');
     const before = getDbSchemaDiagnosticsFromWeb();

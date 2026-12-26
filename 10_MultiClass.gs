@@ -23,6 +23,17 @@ function getActiveClassSheetName_() {
 }
 
 /**
+ * 画面に出ている学級が、いま開いている学級とちがうときは、書きこむ前に止めます。
+ * 別の窓で学級を切り替えると、前の学級を出したままの画面から、別の学級のシートへ書いてしまうためです。
+ * シートを選ぶのと同じ実行の中で呼ぶこと。
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（画面の expectedClassSheetName()）。空なら確かめません
+ */
+function requireShownClass_(shownSheetName) {
+  const otherClass = ocOtherClassMessage_(shownSheetName);
+  if (otherClass) throw new Error(otherClass);
+}
+
+/**
  * 学級リストをスクリプトプロパティへ保存します。
  * @param {Array} list
  */
