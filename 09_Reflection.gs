@@ -23,23 +23,25 @@ const WEEK_SUMMARY_MARKER = '【週まとめ】';
  * @returns {Object} 最新の列マップ（getDbColumns() と同形式）
  */
 function ensureReflectionColumns_() {
-  let cols = getDbColumns();
+  const cols = getDbColumns();
   if (cols.REFLECTION && cols.REFLECTION_STATUS) return cols;
 
-  const ss = getSs_();
-  const sheet = getDbSheet_(ss);
-  if (!sheet) throw new Error(`シート「${SHEET_NAME_DATABASE}」が見つかりません。`);
+  // 足すのは、そのシートではじめて使うときの1回だけ。同時に開いたもう1つの画面と、2つずつ
+  // 足さないように、ほかの操作が終わるのを待って、見出しを読み直してから足す
+  ocWithLockIfFree_(() => {
+    const sheet = getDbSheet_(getSs_());
+    if (!sheet) throw new Error(`シート「${SHEET_NAME_DATABASE}」が見つかりません。`);
 
-  const headersToAdd = [];
-  if (!cols.REFLECTION) headersToAdd.push('振り返り');
-  if (!cols.REFLECTION_STATUS) headersToAdd.push('振り返り状態');
+    const headers = sheet.getDataRange().getValues({ dateColumns: [] })[0];
+    const now = buildDbColumnMapFromHeaders_(headers, sheet.getName());
+    const headersToAdd = [];
+    if (!now.REFLECTION) headersToAdd.push('振り返り');
+    if (!now.REFLECTION_STATUS) headersToAdd.push('振り返り状態');
+    if (headersToAdd.length === 0) return;
 
-  if (headersToAdd.length > 0) {
-    const startCol = sheet.getLastColumn() + 1;
-    sheet.getRange(1, startCol, 1, headersToAdd.length).setValues([headersToAdd]);
-    clearDbColumnsCache();
+    sheet.getRange(1, sheet.getLastColumn() + 1, 1, headersToAdd.length).setValues([headersToAdd]);
     logInfo('データベースに振り返り用の列を追加しました: ' + headersToAdd.join('・'));
-  }
+  });
   return getDbColumns();
 }
 
@@ -155,46 +157,39 @@ function writeWeekSummaryToSunday_(dbSheet, dbData, cols, sundayIdx, summary) {
 }
 
 /**
- * [Webアプリ API] 今日の振り返り状況を返します（自動起動判定・バッジ表示用）。
- * @returns {Object} { success, today, hasLessons, status, reflection, pendingCount }
+ * [Webアプリ API] 今日の振り返りの状況と、まだ「完了」になっていない日（授業がある、今日以前の日）を返します。
+ * 自動起動の判定・ボタンの数・「振り返り」の画面の一覧に使います。
+ * @returns {Object} { success, today, hasLessons, status, reflection, pendingCount, pending } pending は新しい順に60日まで
  */
 function getTodayReflectionStatus() {
   try {
-    const cols = ensureReflectionColumns_();
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
-    // 未記入件数の集計に使うのは日付・各校時・振り返り関連の列だけ。
-    // 起動のたびに年間分の全列を読む必要はない。
-    const dbData = p2ReadColumnsForAllRows_(dbSheet, cols, [
-      'DATE', 'PERIOD1', 'PERIOD2', 'PERIOD3', 'PERIOD4', 'PERIOD5', 'PERIOD6',
-      'REFLECTION', 'REFLECTION_STATUS'
-    ]);
-
+    const { cols, data } = readWholePlan_({ reflection: true });
     const todayStr = formatDate(new Date());
-    let hasLessons = false;
-    let status = '';
-    let reflection = '';
-    let pendingCount = 0;
+    const today = { hasLessons: false, status: '', reflection: '' };
+    const pending = [];
 
-    for (let i = 1; i < dbData.length; i++) {
-      const row = dbData[i];
-      const d = row[cols.DATE - 1];
-      if (!(d instanceof Date)) continue;
-      const ds = formatDate(d);
-      if (ds > todayStr) continue;
-      if (!rowHasLessons_(row, cols)) continue;
+    for (let i = 1; i < data.length; i++) {
+      const row = data[i];
+      const date = row[cols.DATE - 1];
+      if (!(date instanceof Date)) continue;
+      const dateStr = formatDate(date);
+      if (dateStr > todayStr || !rowHasLessons_(row, cols)) continue;
 
-      const st = String(row[cols.REFLECTION_STATUS - 1] || '').trim();
-      if (st !== REFLECTION_STATUS_DONE) pendingCount++;
-      if (ds === todayStr) {
-        hasLessons = true;
-        status = st;
-        reflection = String(row[cols.REFLECTION - 1] || '');
-      }
+      const status = String(row[cols.REFLECTION_STATUS - 1] || '').trim();
+      if (dateStr === todayStr) Object.assign(today, { hasLessons: true, status, reflection: String(row[cols.REFLECTION - 1] || '') });
+      if (status === REFLECTION_STATUS_DONE) continue;
+      pending.push({
+        date: dateStr,
+        dayLabel: cols.DAY_OF_WEEK ? String(row[cols.DAY_OF_WEEK - 1] || '') : '',
+        event: cols.EVENT ? String(row[cols.EVENT - 1] || '') : '',
+        subjects: [1, 2, 3, 4, 5, 6].map(n => String(row[cols['PERIOD' + n] - 1] || '').trim()).filter(Boolean).join('・'),
+        status: status
+      });
     }
 
-    return { success: true, today: todayStr, hasLessons, status, reflection, pendingCount };
+    pending.sort((a, b) => b.date.localeCompare(a.date)); // 直近の書き忘れから対応できるように
+    return Object.assign({ success: true, today: todayStr }, today,
+      { pendingCount: pending.length, pending: pending.slice(0, 60) });
   } catch (e) {
     logError('getTodayReflectionStatus', e);
     return { success: false, error: e.message };
@@ -213,11 +208,7 @@ function getReflectionContext(dateStr, shownSheetName) {
       dateStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ }
     });
     requireShownClass_(shownSheetName);
-    const cols = ensureReflectionColumns_();
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
-    const dbData = dbSheet.getDataRange().getValues();
+    const { cols, data: dbData } = readWholePlan_({ reflection: true });
 
     const idx = findDbRowIndexByDateStr_(dbData, cols, dateStr);
     if (idx === -1) return { success: false, error: `DBに ${dateStr} の行が見つかりません` };
@@ -230,7 +221,7 @@ function getReflectionContext(dateStr, shownSheetName) {
     }));
 
     // 日曜日に授業がある場合、セル内の週まとめ部分は編集対象から除外して日次部分のみ返す
-    let reflection = String(row[cols.REFLECTION - 1] || '');
+    let reflection = p2Text_(row[cols.REFLECTION - 1]);
     if (rowHasLessons_(row, cols)) {
       const markerPos = reflection.indexOf(WEEK_SUMMARY_MARKER);
       if (markerPos >= 0) reflection = reflection.substring(0, markerPos).trimEnd();
@@ -254,55 +245,10 @@ function getReflectionContext(dateStr, shownSheetName) {
   }
 }
 
-/**
- * [Webアプリ API] 授業があるのに振り返りが「完了」になっていない日（今日以前）の一覧を返します。
- * 保留された振り返りに任意のタイミングで取り組むための一覧です。
- * @returns {Object} { success, list: [{date, dayLabel, weekNum, event, subjects, status}] }
- */
+/** [Webアプリ API] まだ「完了」になっていない日の一覧だけ。アプリが新しくなる前に開いた画面が、まだ使っています。 */
 function getPendingReflections() {
-  try {
-    const cols = ensureReflectionColumns_();
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
-    const dbData = dbSheet.getDataRange().getValues();
-
-    const todayStr = formatDate(new Date());
-    const list = [];
-
-    for (let i = 1; i < dbData.length; i++) {
-      const row = dbData[i];
-      const d = row[cols.DATE - 1];
-      if (!(d instanceof Date)) continue;
-      const ds = formatDate(d);
-      if (ds > todayStr) continue;
-      if (!rowHasLessons_(row, cols)) continue;
-
-      const st = String(row[cols.REFLECTION_STATUS - 1] || '').trim();
-      if (st === REFLECTION_STATUS_DONE) continue;
-
-      const subjects = [];
-      for (let n = 1; n <= 6; n++) {
-        const v = String(row[cols['PERIOD' + n] - 1] || '').trim();
-        if (v) subjects.push(v);
-      }
-      list.push({
-        date: ds,
-        dayLabel: cols.DAY_OF_WEEK ? String(row[cols.DAY_OF_WEEK - 1] || '') : '',
-        weekNum: cols.WEEK_NUM ? (row[cols.WEEK_NUM - 1] || '') : '',
-        event: cols.EVENT ? String(row[cols.EVENT - 1] || '') : '',
-        subjects: subjects.join('・'),
-        status: st
-      });
-    }
-
-    // 新しい日付が上に来るように降順で返す（直近の書き忘れから対応できるように）
-    list.sort((a, b) => b.date.localeCompare(a.date));
-    return { success: true, list: list.slice(0, 60) };
-  } catch (e) {
-    logError('getPendingReflections', e);
-    return { success: false, error: e.message };
-  }
+  const status = getTodayReflectionStatus();
+  return status.success ? { success: true, list: status.pending } : status;
 }
 
 /**
@@ -334,9 +280,11 @@ function computeWeekReflectionProgress_(dbData, cols, mondayStr) {
  * @param {string} reflectionText 振り返り本文
  * @param {string} status "完了" または "保留"
  * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
+ * @param {string[]} [knownTexts] 先生が見て知っている文。シートにほかの文が入っていたら（ほかの画面で書いた）、
+ *   上書きせずに { success: false, error, current: その文 } を返す
  * @returns {Object} { success, weekComplete, mondayStr, summaryGenerated, summary, summaryError }
  */
-function saveDailyReflection(dateStr, reflectionText, status, shownSheetName) {
+function saveDailyReflection(dateStr, reflectionText, status, shownSheetName, knownTexts) {
   try {
     validateParams_({ dateStr, reflectionText }, {
       dateStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ },
@@ -347,28 +295,28 @@ function saveDailyReflection(dateStr, reflectionText, status, shownSheetName) {
     }
 
     requireShownClass_(shownSheetName);
-    const cols = ensureReflectionColumns_();
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
-
     // 書いたあとの内容は、このあとの週完了の判定に使う
-    const dbData = ocWithLockIfFree_(() => {
-      const data = dbSheet.getDataRange().getValues();
+    const { cols, data: dbData, current } = ocWithLockIfFree_(() => {
+      const plan = readWholePlan_({ reflection: true });
+      const { cols, data } = plan;
       const idx = findDbRowIndexByDateStr_(data, cols, dateStr);
       if (idx === -1) throw new Error(`DBに ${dateStr} の行が見つかりません`);
 
       // 日曜日（週まとめ保存先）の日次振り返りを更新する場合、セル内の週まとめ部分は保持する
       let text = String(reflectionText || '');
-      const existingCell = String(data[idx][cols.REFLECTION - 1] || '');
-      const markerPos = existingCell.indexOf(WEEK_SUMMARY_MARKER);
-      if (markerPos >= 0 && rowHasLessons_(data[idx], cols)) {
-        const summaryPart = existingCell.substring(markerPos);
-        text = text.trimEnd() + (text.trim() ? '\n\n' : '') + summaryPart;
-      }
-      writeReflectionCells_(dbSheet, data, cols, idx, { REFLECTION: text, REFLECTION_STATUS: status });
-      return data;
+      const existingCell = p2Text_(data[idx][cols.REFLECTION - 1]);
+      const markerPos = rowHasLessons_(data[idx], cols) ? existingCell.indexOf(WEEK_SUMMARY_MARKER) : -1;
+      const daily = (markerPos >= 0 ? existingCell.substring(0, markerPos) : existingCell).trim();
+      if (daily && knownTexts && !knownTexts.concat(text).some(known => String(known).trim() === daily)) return { current: daily };
+
+      if (markerPos >= 0) text = text.trimEnd() + (text.trim() ? '\n\n' : '') + existingCell.substring(markerPos);
+      writeReflectionCells_(plan.sheet, data, cols, idx, { REFLECTION: text, REFLECTION_STATUS: status });
+      return plan;
     });
+    if (current) {
+      return { success: false, current: current,
+        error: 'ほかの画面で、この日の振り返りが書きかえられています。もう一度保存すると、いま保存されている文は、打った文に置きかわります。' };
+    }
 
     const result = { success: true, status: status, weekComplete: false, summaryGenerated: false, summary: '' };
     if (status !== REFLECTION_STATUS_DONE) return result;
@@ -413,16 +361,11 @@ function deferReflection(dateStr, shownSheetName) {
       dateStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ }
     });
     requireShownClass_(shownSheetName);
-    const cols = ensureReflectionColumns_();
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
-
     ocWithLockIfFree_(() => {
-      const dbData = dbSheet.getDataRange().getValues();
-      const idx = findDbRowIndexByDateStr_(dbData, cols, dateStr);
+      const { sheet, cols, data } = readWholePlan_({ reflection: true });
+      const idx = findDbRowIndexByDateStr_(data, cols, dateStr);
       if (idx === -1) throw new Error(`DBに ${dateStr} の行が見つかりません`);
-      writeReflectionCells_(dbSheet, dbData, cols, idx, { REFLECTION_STATUS: REFLECTION_STATUS_HOLD });
+      writeReflectionCells_(sheet, data, cols, idx, { REFLECTION_STATUS: REFLECTION_STATUS_HOLD });
     });
     return { success: true };
   } catch (e) {
@@ -500,7 +443,7 @@ ${contextText}`;
   ocWithLockIfFree_(() => {
     // AI の返事を待つ何十秒かのあいだに、行が動いていることがある。保存先は、書く直前に探し直す
     ss.readSheets_([dbSheet.getName()]);
-    const latest = dbSheet.getDataRange().getValues();
+    const latest = readWholePlan_({ reflection: true }).data;
     const sundayIdx = findSundayRowIndexByWeek_(latest, cols, mondayStr);
     if (sundayIdx === -1) throw new Error(noSundayRow);
     writeWeekSummaryToSunday_(dbSheet, latest, cols, sundayIdx, summary);
@@ -522,11 +465,7 @@ function generateWeeklySummary(mondayStr, force, shownSheetName) {
       mondayStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ }
     });
     requireShownClass_(shownSheetName);
-    const cols = ensureReflectionColumns_();
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
-    const dbData = dbSheet.getDataRange().getValues();
+    const { cols, data: dbData } = readWholePlan_({ reflection: true });
 
     const progress = computeWeekReflectionProgress_(dbData, cols, mondayStr);
     if (!progress.complete && !force) {
@@ -559,10 +498,8 @@ function saveWeeklySummary(mondayStr, text, expectedSheetName) {
       mondayStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ },
       text: { type: 'string', maxLength: 10000 }
     });
-    const cols = ensureReflectionColumns_();
-    const ss = getSs_();
-    const dbSheet = getDbSheet_(ss);
-    if (!dbSheet) throw new Error('データベースシートが見つかりません');
+    const dbSheet = getDbSheet_(getSs_());
+    if (!dbSheet) throw new Error(dbSheetMissingMessage_());
     // 週案の保存（saveWeeklyPlanDataV2）と同じ照合。学級を切り替えた直後に届くと、
     // 別の学級の週まとめを上書きしてしまう。
     if (expectedSheetName && expectedSheetName !== dbSheet.getName()) {
@@ -570,10 +507,10 @@ function saveWeeklySummary(mondayStr, text, expectedSheetName) {
         + `「${expectedSheetName}」の週まとめを保存できませんでした。元の学級へ戻してから、もう一度保存してください。`);
     }
     ocWithLockIfFree_(() => {
-      const dbData = dbSheet.getDataRange().getValues();
-      const sundayIdx = findSundayRowIndexByWeek_(dbData, cols, mondayStr);
+      const { sheet, cols, data } = readWholePlan_({ reflection: true });
+      const sundayIdx = findSundayRowIndexByWeek_(data, cols, mondayStr);
       if (sundayIdx === -1) throw new Error(`週まとめの保存先（${mondayStr} 週の日曜日の行）がDBに見つかりません`);
-      writeWeekSummaryToSunday_(dbSheet, dbData, cols, sundayIdx, String(text || ''));
+      writeWeekSummaryToSunday_(sheet, data, cols, sundayIdx, String(text || ''));
     });
     return { success: true };
   } catch (e) {

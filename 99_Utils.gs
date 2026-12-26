@@ -373,7 +373,7 @@ function repairTruncatedJsonArray_(text) {
 
 /**
  * 指定週（7日分）の保存対象セル値からリビジョン（MD5ハッシュ）を計算します。
- * getWeeklyPlanData と saveWeeklyPlanData が同一ロジックで算出し、楽観ロックの基準に用います。
+ * 読み込み（getWeeklyPlanDataV2）と保存（saveWeeklyPlanWeek_）が同じ計算で出し、楽観ロックの基準に用います。
  * クライアントは値を解釈せずトークンとして往復させるため、表示整形の差異に影響されません。
  * @param {Array[]} dbData データベースシートの全行データ（getValuesの結果）
  * @param {Object} dbCols getDbColumns() の列マップ（1始まり）
@@ -677,6 +677,12 @@ function describeApiDisabledError_(apiName, code, message) {
   if (code >= 500) {
     return `${apiName} が、いま応えられないようです（Google の側の、一時的な不調です）。`
       + '少し待ってから、もう一度お試しください。'
+      + `\n\n元のメッセージ: ${text}`;
+  }
+
+  // シートが直接消された・名前が変わった。覚えていたシートの一覧は捨てる（sheetsFetch_）ので、もう一度で通ることが多い
+  if (code === 400 && /Unable to parse range/.test(text)) {
+    return 'スプレッドシートの中に、読み書きするシートが見つかりませんでした（消したか、名前が変わったようです）。もう一度お試しください。'
       + `\n\n元のメッセージ: ${text}`;
   }
 

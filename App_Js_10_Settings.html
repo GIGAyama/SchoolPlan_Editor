@@ -7,6 +7,10 @@
         google.script.run
             .withSuccessHandler(function (res) {
                 if (res.success) {
+                    // 開いてすぐ打ちはじめていたら、そのまま残す。同じ中身のときも描き直さない
+                    // （打とうとしていた欄からカーソルが外れ、続けて打った文字がどこにも入らない）
+                    var isSame = STATE.timetableLoaded && timetableKeyOf_(res.data) === STATE.timetableSaved;
+                    if (hasUnsavedTimetableChanges() || isSame) return;
                     renderTimetableEditor(res.data);
                     STATE.timetableLoaded = true;
                 } else {
@@ -29,6 +33,19 @@
         if (!STATE.timetableLoaded || STATE.timetableSaved === null) return false;
         if (!document.getElementById('tt_0_time')) return false;
         return JSON.stringify(gatherTimetableData()) !== STATE.timetableSaved;
+    }
+
+    /** サーバーの固定時間割を、gatherTimetableData() と同じ形の文字にします（画面と同じ中身かをくらべる）。 */
+    function timetableKeyOf_(data) {
+        return JSON.stringify(data.map(function (dayData, d) {
+            var periods = [];
+            var freePeriods = [];
+            for (var p = 0; p < 6; p++) {
+                periods.push((dayData.periods && dayData.periods[p]) || '');
+                freePeriods.push(!!(dayData.freePeriods && dayData.freePeriods[p]));
+            }
+            return { day: d, time: dayData.time || '', morning: dayData.morning || '', periods: periods, freePeriods: freePeriods };
+        }));
     }
 
     function renderTimetableEditor(data) {
@@ -301,7 +318,7 @@
               + '設定タブの「固定時間割エディタ」で入力し、<b>保存</b>してから転記してください。</div>'
             : '';
 
-        var result = await Swal.fire({
+        var result = await askWhenNoDialog_({
             title: title,
             width: 620,
             icon: empty ? 'warning' : 'question',
@@ -323,6 +340,7 @@
             showToast('error', '表示中の週が設定されていません。');
             return;
         }
+        var sheetName = expectedClassSheetName(); // 学級も同じ
         var timetable = await confirmTimetableBeforeTransfer(
             '時間割の転記',
             '<p style="margin:0;">' + escHtml(mondayStr) + ' 週の月〜金に、保存済みの固定時間割を転記します。'
@@ -348,7 +366,7 @@
                 _onCommError(e);
                 p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない。いまの内容を読み直す
             })
-            .applyTimetableToWeek(mondayStr, expectedClassSheetName());
+            .applyTimetableToWeek(mondayStr, sheetName);
     }
 
     // ===== 長期休業期間設定 & 年間一括転記 =====
@@ -381,6 +399,7 @@
             springStart: document.getElementById('vacSpringStart').value,
             springEnd: document.getElementById('vacSpringEnd').value
         };
+        var sheetName = expectedClassSheetName(); // 確かめているあいだに、学級が変わるかもしれない
 
         var timetable = await confirmTimetableBeforeTransfer(
             '年間一括転記',
@@ -404,7 +423,7 @@
                 showToast('error', 'エラー: ' + e.message);
                 p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない。いまの内容を読み直す
             })
-            .processBulkTransferWithExclusion(dates, expectedClassSheetName());
+            .processBulkTransferWithExclusion(dates, sheetName);
     }
 
     // ===== 教科別標準時数エディタ =====
@@ -437,6 +456,15 @@
         });
     }
 
+    /** 担当学年が変わったことを、手元へ写します。標準時数も、その学年のものに変わっています。 */
+    function takeGrade_(grade, standardHours) {
+        STATE.grade = parseInt(grade, 10) || 3;
+        if (typeof NW !== 'undefined' && NW.onGradeKnown_) NW.onGradeKnown_(grade);
+        STATE.stdHoursData = standardHours;
+        renderStdHoursEditor(standardHours);
+        p2ForgetCounts_();
+    }
+
     function saveStdHours() {
         var data = [];
         var container = document.getElementById('standardHoursEditor');
@@ -452,28 +480,25 @@
                 if (res.success) {
                     showToast('success', '' + res.message);
                     STATE.stdHoursData = data;
+                    p2ForgetCounts_(); // 時数の表には、標準時数も載る
                 } else {
                     showToast('error', 'エラー: ' + res.error);
                 }
             })
             .withFailureHandler(_onCommError)
-            .saveStandardHours(data);
+            .saveStandardHours(data, expectedClassSheetName());
     }
 
     // ===== 時数集計ダッシュボード =====
     function loadHoursSummary() {
         if (!STATE.mondayStr) return;
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (res.success) {
-                    STATE.hoursSummaryData = res.data;
-                    renderHoursSummary(res.data);
-                } else {
-                    showToast('error', '時数集計エラー: ' + (res.error || ''));
-                }
-            })
-            .withFailureHandler(_onCommError)
-            .getHoursSummary(STATE.mondayStr);
+        var mondayStr = STATE.mondayStr;
+        p2WithHours_(mondayStr, function (hours) {
+            if (!hours) { showToast('error', '時数を読み込めませんでした。「更新」を押すと、もう一度読み込みます。'); return; }
+            if (STATE.mondayStr !== mondayStr) return;
+            STATE.hoursSummaryData = hours;
+            renderHoursSummary(hours);
+        });
     }
 
     function renderHoursSummary(data) {
@@ -694,12 +719,25 @@
         // 保存直後の再取得では「保存しました」の直後に「読み込み中...」が出て
         // 保存に失敗したように見えるため、silent 指定でトーストを抑止する
         if (!opts || !opts.silent) showToast('info', 'システム設定を読み込み中...');
+        // 届くまでのあいだに先生が書きはじめた欄は、そのまま残す
+        var valueOf = function (id) {
+            var el = document.getElementById(id);
+            return el.type === 'checkbox' ? el.checked : el.value;
+        };
+        var before = {};
+        ['sysCourseName', 'sysPostHour', 'sysAutoPostHold', 'sysGeminiApiKey', 'sysModuleEnabled'].forEach(function (id) {
+            before[id] = valueOf(id);
+        });
+        var fill = function (id, value) {
+            if (valueOf(id) !== before[id]) return;
+            document.getElementById(id)[typeof value === 'boolean' ? 'checked' : 'value'] = value;
+        };
         google.script.run
             .withSuccessHandler(function (res) {
-                document.getElementById('sysCourseName').value = res.courseName || '';
-                document.getElementById('sysPostHour').value = res.postHour || '';
+                fill('sysCourseName', res.courseName || '');
+                fill('sysPostHour', res.postHour || '');
                 renderAutoPostStatus(res.autoPost);
-                document.getElementById('sysAutoPostHold').checked = res.autoPostHold !== false;
+                fill('sysAutoPostHold', res.autoPostHold !== false);
                 // Geminiモデル名を保留値として保存し、モデル一覧取得後に反映する
                 var modelSelect = document.getElementById('sysGeminiModelName');
                 modelSelect.dataset.pendingValue = res.geminiModelName || 'gemini-2.5-flash';
@@ -717,26 +755,26 @@
                         google.script.run
                             .withSuccessHandler(function (r) {
                                 if (r.success) {
-                                    STATE.grade = parseInt(newGrade, 10) || 3;
-                                    if (typeof NW !== 'undefined' && NW.onGradeKnown_) NW.onGradeKnown_(newGrade);
+                                    takeGrade_(newGrade, r.data);
                                     showToast('success', r.message);
-                                    // 標準時数エディタの内容も再描画する
-                                    STATE.stdHoursData = r.data;
-                                    renderStdHoursEditor(r.data);
                                 } else {
+                                    gradeSelect.value = STATE.grade;
                                     showToast('error', 'エラー: ' + r.error);
                                 }
                             })
-                            .withFailureHandler(_onCommError)
-                            .saveGrade(newGrade);
+                            .withFailureHandler(function (e) {
+                                gradeSelect.value = STATE.grade;
+                                _onCommError(e);
+                            })
+                            .saveGrade(newGrade, expectedClassSheetName());
                     };
                 }
 
                 // APIキー（マスク表示対応）
-                document.getElementById('sysGeminiApiKey').value = res.geminiApiKey || '';
+                fill('sysGeminiApiKey', res.geminiApiKey || '');
 
                 // モジュール学習
-                document.getElementById('sysModuleEnabled').checked = !!res.moduleEnabled;
+                fill('sysModuleEnabled', !!res.moduleEnabled);
 
                 STATE.isSystemSettingsLoaded = true;
 
@@ -852,6 +890,7 @@
             .withSuccessHandler(function (res) {
                 if (res.success) {
                     showToast('success', res.message);
+                    p2ForgetCounts_(); // モジュール学習を入れると、時数の数えかたが変わる
                     // 保存後、念のため再取得してリフレッシュ
                     STATE.isSystemSettingsLoaded = false;
                     loadSystemSettings({ silent: true });
@@ -999,7 +1038,7 @@
             return;
         }
 
-        var swalResult = await Swal.fire({
+        var swalResult = await askWhenNoDialog_({
             title: escHtml(String(year)) + '年度のカレンダーを作り直す',
             html: buildCalendarConfirmHtml(preview),
             icon: preview.droppedDays > 0 ? 'warning' : 'question',
@@ -1058,41 +1097,42 @@
      */
     function loadTenantInfo() {
         google.script.run
-            .withSuccessHandler(function (status) {
-                if (!status || !status.success) {
-                    // 後方互換: getTenantStatus 非対応の旧バックエンドでは何も壊さない
-                    var nameEl0 = document.getElementById('tenantDbName');
-                    if (nameEl0) nameEl0.textContent = '（状態を取得できません）';
-                    return;
-                }
-                var nameEl = document.getElementById('tenantDbName');
-                var idEl = document.getElementById('tenantDbId');
-                var emailEl = document.getElementById('tenantDbEmail');
-                var openWrap = document.getElementById('tenantDbOpenWrap');
-                var openLink = document.getElementById('tenantDbOpenLink');
-                var createBtn = document.getElementById('tenantCreateBtn');
-
-                TENANT_CURRENT_SPREADSHEET_ID = status.spreadsheetId || '';
-
-                if (nameEl) nameEl.textContent = status.linked ? (status.spreadsheetName || '(名称不明)') : '未紐付け';
-                if (idEl) idEl.textContent = status.spreadsheetId || '-';
-                if (emailEl) emailEl.textContent = status.email || '-';
-
-                if (openWrap && openLink) {
-                    if (status.linked && status.spreadsheetId) {
-                        openLink.href = 'https://docs.google.com/spreadsheets/d/' + status.spreadsheetId + '/edit';
-                        openWrap.style.display = 'block';
-                    } else {
-                        openWrap.style.display = 'none';
-                    }
-                }
-                if (createBtn) {
-                    createBtn.disabled = !status.canCreate;
-                    createBtn.title = status.canCreate ? '' : '配布元がテンプレートを設定するまで新規作成は利用できません';
-                }
-            })
+            .withSuccessHandler(applyTenantInfo_)
             .withFailureHandler(_onCommError)
             .getTenantStatus();
+    }
+
+    function applyTenantInfo_(status) {
+        var nameEl = document.getElementById('tenantDbName');
+        if (!status || !status.success) {
+            // 後方互換: getTenantStatus 非対応の旧バックエンドでは何も壊さない
+            if (nameEl) nameEl.textContent = '（状態を取得できません）';
+            return;
+        }
+        var idEl = document.getElementById('tenantDbId');
+        var emailEl = document.getElementById('tenantDbEmail');
+        var openWrap = document.getElementById('tenantDbOpenWrap');
+        var openLink = document.getElementById('tenantDbOpenLink');
+        var createBtn = document.getElementById('tenantCreateBtn');
+
+        TENANT_CURRENT_SPREADSHEET_ID = status.spreadsheetId || '';
+
+        if (nameEl) nameEl.textContent = status.linked ? (status.spreadsheetName || '(名称不明)') : '未紐付け';
+        if (idEl) idEl.textContent = status.spreadsheetId || '-';
+        if (emailEl) emailEl.textContent = status.email || '-';
+
+        if (openWrap && openLink) {
+            if (status.linked && status.spreadsheetId) {
+                openLink.href = 'https://docs.google.com/spreadsheets/d/' + status.spreadsheetId + '/edit';
+                openWrap.style.display = 'block';
+            } else {
+                openWrap.style.display = 'none';
+            }
+        }
+        if (createBtn) {
+            createBtn.disabled = !status.canCreate;
+            createBtn.title = status.canCreate ? '' : '配布元がテンプレートを設定するまで新規作成は利用できません';
+        }
     }
 
     // ===== データベースの選び方（drive.file スコープ運用） =====

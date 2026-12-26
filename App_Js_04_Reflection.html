@@ -17,7 +17,7 @@
         google.script.run
             .withSuccessHandler(function (res) {
                 if (!res || !res.success) return;
-                updateReflectionBadge(res.pendingCount || 0);
+                takeReflectionStatus_(res);
                 var isAfterSchool = new Date().getHours() >= REFLECTION_AFTERSCHOOL_HOUR;
                 // 未記入（保留でも完了でもない）の場合のみ自動起動する
                 if (isAfterSchool && res.hasLessons && res.status === '') {
@@ -35,12 +35,35 @@
         badge.style.display = count > 0 ? 'inline-flex' : 'none';
     }
 
-    function refreshReflectionBadge() {
+    /**
+     * 振り返りの状況（getTodayReflectionStatus の答え）を受けとり、ボタンの数と、開いている一覧に出します。
+     */
+    function takeReflectionStatus_(res) {
+        var isSame = JSON.stringify(res.pending) === JSON.stringify(STATE.pendingReflections);
+        STATE.pendingReflections = res.pending;
+        updateReflectionBadge(res.pendingCount);
+        var list = document.getElementById('reflHubPending');
+        if (list && !isSame) list.innerHTML = pendingReflectionsHtml_(res.pending);
+    }
+
+    /**
+     * 振り返りの状況を読み直します。
+     * @param {function(string)} [onDone] 終わったら呼ぶ。読めなかったときは、そのわけを渡す
+     */
+    function refreshReflectionBadge(onDone) {
+        var sheetName = expectedClassSheetName();
+        var finish = function (error) { if (onDone) onDone(error); };
         google.script.run
             .withSuccessHandler(function (res) {
-                if (res && res.success) updateReflectionBadge(res.pendingCount || 0);
+                if (!isShownClass_(sheetName)) {
+                    // 待つあいだに学級を切り替えた。前の学級の分は使わない
+                    if (onDone) refreshReflectionBadge(onDone);
+                    return;
+                }
+                if (res && res.success) takeReflectionStatus_(res);
+                finish(res && res.success ? '' : (res ? res.error : '答えがありません'));
             })
-            .withFailureHandler(function () { })
+            .withFailureHandler(function (e) { finish(e.message); })
             .getTodayReflectionStatus();
     }
 
@@ -191,30 +214,62 @@
      * @param {string} dateStr "yyyy/MM/dd"
      * @param {Object} opts { auto: boolean } auto=true は放課後の自動起動（「あとで書く」で保留可能）
      */
-    async function openReflectionWizard(dateStr, opts) {
+    function openReflectionWizard(dateStr, opts) {
         opts = opts || {};
         if (STATE.performance.classChanges) {
             showToast('info', '学級を切り替えています。終わってから、もう一度お試しください。');
             return;
         }
         var sheetName = expectedClassSheetName();
-        var ctx = await new Promise(function (resolve) {
+        var ask = function (onReady) {
             google.script.run
-                .withSuccessHandler(resolve)
-                .withFailureHandler(function (e) { resolve({ success: false, error: e.message }); })
+                .withSuccessHandler(onReady)
+                .withFailureHandler(function (e) { onReady({ success: false, error: e.message }); })
                 .getReflectionContext(dateStr, sheetName);
-        });
-        // 待つあいだに学級を切り替えた。前の学級の日を、いまの学級へ書かせない
-        if (STATE.performance.classChanges || sheetName !== expectedClassSheetName()) return;
-        if (!ctx.success) { showToast('error', '振り返りデータの取得に失敗: ' + ctx.error); return; }
-        if (!ctx.hasLessons) { showToast('info', dateStr + ' は授業データがないため振り返りの対象外です'); return; }
-        ctx.sheetName = sheetName; // 書いた文は、開いたときの学級へ保存する
+        };
+        var open = function (ctx) {
+            // 待つあいだに学級を切り替えた。前の学級の日を、いまの学級へ書かせない
+            if (STATE.performance.classChanges || !isShownClass_(sheetName)) return;
+            if (!ctx.success) { showToast('error', '振り返りデータの取得に失敗: ' + ctx.error); return; }
+            if (!ctx.hasLessons) { showToast('info', dateStr + ' は授業データがないため振り返りの対象外です'); return; }
+            ctx.sheetName = sheetName; // 書いた文は、開いたときの学級へ保存する
 
-        if (ctx.reflection && ctx.reflection.trim()) {
-            openReflectionEditor(ctx, opts);
+            if (ctx.reflection.trim()) openReflectionEditor(ctx, opts);
+            else runReflectionInterview(ctx, opts);
+        };
+
+        var kept = keptReflectionContext_(dateStr);
+        if (!kept) {
+            p2OpenWhenReady_({ title: escHtml(dateStr.slice(5)) + ' の振り返り', width: 560 }, ask, open);
             return;
         }
-        runReflectionInterview(ctx, opts);
+        open(kept);
+        // 控えたあとに、ほかの端末で書いた文があるかもしれない。まだ何も打っていなければ、その文で開き直す
+        // （打ちはじめていたら、保存のときに両方の文を見せる。saveDailyReflection の knownTexts）
+        if (opts.auto) return; // 自動で開くのは、起動のすぐあと（控えたばかり）
+        var popup = Swal.getPopup();
+        ask(function (now) {
+            if (!now.success || now.reflection.trim() === kept.reflection.trim() || Swal.getPopup() !== popup) return;
+            var box = popup.querySelector('textarea');
+            if (box.value !== box.defaultValue) return;
+            open(now);
+            showToast('info', 'ほかの画面で書いた振り返りを読み込みました');
+        });
+    }
+
+    /** 日曜日の欄で、日々の振り返りと週まとめを分ける見出し（09_Reflection.gs と同じ）。 */
+    var WEEK_SUMMARY_MARKER = '【週まとめ】';
+
+    /** 手元に控えてある、授業のある日なら、読みに行かずに、その日の計画と振り返りを返します（getReflectionContext と同じ形）。 */
+    function keptReflectionContext_(dateStr) {
+        var day = p2KeptDay_(dateStr);
+        // 授業の無い日に見えても、控えたあとで、ほかの端末が授業を書いたのかもしれない
+        if (!day || !dayHasLessons(day)) return null;
+        return {
+            success: true, date: dateStr, dayLabel: day.dayLabel, event: day.event, periods: day.periods,
+            hasLessons: true, status: day.reflectionStatus,
+            reflection: (day.reflection || '').split(WEEK_SUMMARY_MARKER)[0].trimEnd()
+        };
     }
 
     /** 「12/25（金）の振り返り」。ダイアログの題は HTML として読まれる。 */
@@ -242,7 +297,7 @@
             preConfirm: function () { return document.getElementById('reflPreview').value; }
         });
         if (res.isConfirmed) {
-            saveReflectionAndFollowUp(ctx.date, res.value, '完了', ctx.sheetName);
+            saveReflectionAndFollowUp(ctx.date, res.value, '完了', ctx.sheetName, [ctx.reflection]);
         } else if (res.isDenied) {
             runReflectionInterview(ctx, opts);
         }
@@ -322,7 +377,7 @@
                     preConfirm: function () { return document.getElementById('reflPreview').value; }
                 });
                 if (pres.isConfirmed) {
-                    saveReflectionAndFollowUp(ctx.date, pres.value, '完了', ctx.sheetName);
+                    saveReflectionAndFollowUp(ctx.date, pres.value, '完了', ctx.sheetName, [ctx.reflection]);
                     return;
                 }
                 if (pres.isDenied) { step = steps.length - 1; continue; }
@@ -338,7 +393,8 @@
             .withSuccessHandler(function (res) {
                 if (res && res.success) {
                     showToast('info', '保留にしました。「振り返り」ボタンからいつでも再開できます。');
-                    applyReflectionLocal(dateStr, null, '保留');
+                    // 待つあいだに学級を切り替えたなら、いまの学級の週には写さない
+                    if (isShownClass_(sheetName)) applyReflectionLocal(dateStr, null, '保留');
                 }
             })
             .withFailureHandler(function () { })
@@ -349,45 +405,62 @@
      * 保存できなかった文をもう一度出して、保存し直せるようにします。
      * 書いた画面はもう閉じているので、知らせるだけでは、打った文が消えてしまう。
      * @param {string} title どの文か（例: 「12/25 の振り返り」）
-     * @param {function(string)} save もう一度保存する（直した文を受け取る）
+     * @param {?function(string)} save もう一度保存する（直した文を受け取る）。null なら、写し取ってもらうだけ
+     * @param {string} [current] いま保存されている、ほかの文（ほかの画面で書きかえられていたとき）
      */
-    function offerUnsavedText_(title, message, text, save) {
+    function offerUnsavedText_(title, message, text, save, current) {
         showToast('error', title + 'を保存できませんでした');
-        whenNoDialog_(function () {
+        var offer = function () {
             Swal.fire({
                 icon: 'error',
                 title: escHtml(title) + 'を保存できませんでした',
                 html: '<div style="text-align:left;font-size:0.82rem;margin-bottom:4px;">' + escHtml(message)
-                    + '<br>打った文は、下に残っています。</div>'
+                    + (current ? '<div style="margin:8px 0;padding:6px 10px;max-height:140px;overflow-y:auto;white-space:pre-wrap;'
+                        + 'border:1px solid var(--border);border-radius:6px;background:var(--surface-2);">'
+                        + '<b>いま保存されている文</b>\n' + escHtml(current) + '</div>' : '<br>')
+                    + '打った文は、下に残っています。</div>'
                     + '<textarea id="unsavedText" class="swal2-textarea" style="width:100%;margin:0;min-height:200px;font-size:0.85rem;line-height:1.6;">'
                     + escHtml(text) + '</textarea>',
                 width: 560,
+                showConfirmButton: !!save,
                 confirmButtonText: 'もう一度保存する',
                 confirmButtonColor: '#1a73e8',
                 showCancelButton: true,
                 cancelButtonText: '閉じる',
                 allowOutsideClick: false,
+                didOpen: function (popup) {
+                    var box = popup.querySelector('#unsavedText');
+                    box.addEventListener('input', function () { text = box.value; });
+                },
                 preConfirm: function () { return document.getElementById('unsavedText').value; }
-            }).then(function (res) { if (res.isConfirmed) save(res.value); });
-        });
+            }).then(function (res) {
+                if (res.isConfirmed) save(res.value);
+                // 先生が閉じたのでなければ、ほかのダイアログに置きかわった。文が消えないよう、そのあとでもう一度出す
+                else if (res.isDismissed && !res.dismiss) whenNoDialog_(offer);
+            });
+        };
+        whenNoDialog_(offer);
     }
 
     /**
      * 振り返りを保存し、週の全授業日が完了した場合は自動生成された週まとめを表示します。
      * @param {string} sheetName どの学級の振り返りか（書きはじめたときの expectedClassSheetName()）
+     * @param {string[]} knownTexts 先生が見て知っている文（開いたときの文）。シートにほかの文があれば、上書きせずに知らせる
      */
-    function saveReflectionAndFollowUp(dateStr, text, status, sheetName) {
-        var failed = function (message) {
+    function saveReflectionAndFollowUp(dateStr, text, status, sheetName, knownTexts) {
+        var failed = function (message, current) {
+            // いま打った文も「知っている文」に入れる。書けていて、返事だけが来なかったのかもしれない
+            var known = knownTexts.concat(text, current || []);
             offerUnsavedText_(dateStr.slice(5) + ' の振り返り', message, text,
-                function (again) { saveReflectionAndFollowUp(dateStr, again, status, sheetName); });
+                function (again) { saveReflectionAndFollowUp(dateStr, again, status, sheetName, known); }, current);
         };
         showToast('info', '振り返りを保存しています...');
         google.script.run
             .withSuccessHandler(function (res) {
-                if (!res.success) { failed(res.error); return; }
+                if (!res.success) { failed(res.error, res.current); return; }
                 showToast('success', '振り返りを保存しました');
                 // 待つあいだに学級を切り替えたなら、いまの学級の週には写さない
-                if (sheetName !== expectedClassSheetName()) return;
+                if (!isShownClass_(sheetName)) return;
                 applyReflectionLocal(dateStr, text, status);
                 refreshReflectionBadge();
 
@@ -409,25 +482,33 @@
                 }
             })
             .withFailureHandler(function (e) { failed('通信エラー: ' + e.message); })
-            .saveDailyReflection(dateStr, text, status, sheetName);
+            .saveDailyReflection(dateStr, text, status, sheetName, knownTexts);
     }
 
-    /** 表示中の週のローカル状態（グリッドのチップ表示）を更新します。 */
+    /**
+     * 保存した振り返りを、手元のデータにも写します（まだの日の一覧・控えてある週・表示中の週）。
+     * 控えを古いままにすると、その週へ移ったときや、もう一度開いたときに、書く前の状態が出てしまう。
+     */
     function applyReflectionLocal(dateStr, text, status) {
-        if (!STATE.weekData || !STATE.weekData.days) return;
-        var hit = false;
-        // 編集中なら「キャンセル」で戻る内容（editBaseline）にも入れる。振り返りは、もう保存してある
-        STATE.weekData.days.concat(STATE.editBaseline || []).forEach(function (d) {
-            if (d.date !== dateStr) return;
-            if (text !== null && text !== undefined) d.reflection = text;
-            d.reflectionStatus = status;
-            hit = true;
+        STATE.pendingReflections = STATE.pendingReflections && STATE.pendingReflections.filter(function (item) {
+            if (item.date === dateStr) item.status = status;
+            return item.status !== '完了';
         });
+        var write = function (days) {
+            var day = days.filter(function (d) { return d.date === dateStr; })[0];
+            if (!day) return false;
+            if (text !== null && text !== undefined) day.reflection = text;
+            day.reflectionStatus = status;
+            return true;
+        };
+        // アプリの外で変わったと知らせている所を、いま直したのかもしれない（App_Js_19_OutsideChanges）
+        if (typeof ocRecheckNotice_ === 'function') ocRecheckNotice_();
+        p2KeptWeeks_().forEach(function (week) { if (write(week.days)) p2CacheWeek(week); });
+        if (!STATE.weekData || !STATE.weekData.days || !write(STATE.weekData.days)) return;
+        // 編集中なら「キャンセル」で戻る内容にも入れる。振り返りは、もう保存してある
+        write(STATE.editBaseline || []);
         // 編集モード中の再描画は入力内容を壊すため行わない（次回描画時に反映される）
-        if (hit && !STATE.editMode) renderWeekGrid(STATE.weekData.days);
-        // 週キャッシュも更新する。しないと週を移動して戻ったときに、
-        // キャッシュにある保存前の振り返り状態へ表示が巻き戻る。
-        if (hit && typeof p2UpdateCurrentWeekCache === 'function') p2UpdateCurrentWeekCache();
+        if (!STATE.editMode) renderWeekGrid(STATE.weekData.days);
     }
 
     /** 表示中の週の振り返り進捗（授業日数と完了数）をローカルデータから算出します。 */
@@ -445,21 +526,21 @@
 
     /** 振り返りハブ: 保留・未記入の一覧と、表示中の週の週まとめ操作。 */
     function openReflectionHub() {
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (!res.success) { showToast('error', '一覧の取得に失敗: ' + res.error); return; }
-                renderReflectionHub(res.list || []);
-            })
-            .withFailureHandler(function (e) { showToast('error', '通信エラー: ' + e.message); })
-            .getPendingReflections();
+        if (STATE.pendingReflections) {
+            renderReflectionHub(STATE.pendingReflections);
+            refreshReflectionBadge(); // ほかの端末で書いているかもしれない。変わっていれば、開いたまま一覧が新しくなる
+            return;
+        }
+        p2OpenWhenReady_({ title: '振り返りと週報', width: 520 }, refreshReflectionBadge, function (error) {
+            if (error) showToast('error', '一覧の取得に失敗: ' + error);
+            else renderReflectionHub(STATE.pendingReflections || []);
+        });
     }
 
-    function renderReflectionHub(pendingList) {
-        updateReflectionBadge(pendingList.length);
+    /** まだの日（保留・未記入）の一覧。日を押すと、その日の振り返りを開く。 */
+    function pendingReflectionsHtml_(pendingList) {
         var todayStr = formatDateLocal(new Date());
-        var html = '<div style="text-align:left;">';
-
-        html += '<div style="font-weight:600;font-size:0.85rem;margin-bottom:6px;">未記入・保留中の振り返り（' + pendingList.length + '件）</div>';
+        var html = '<div style="font-weight:600;font-size:0.85rem;margin-bottom:6px;">未記入・保留中の振り返り（' + pendingList.length + '件）</div>';
         if (pendingList.length === 0) {
             html += '<div style="font-size:0.82rem;color:var(--text-sub);padding:10px;border:1px dashed var(--border);border-radius:6px;text-align:center;">未完了の振り返りはありません 🎉</div>';
         } else {
@@ -470,7 +551,7 @@
                     : '<span class="refl-hub-status todo">未記入</span>';
                 var isToday = item.date === todayStr;
                 var detail = item.event ? ('行事: ' + item.event) : item.subjects;
-                html += '<div class="refl-hub-item" data-date="' + escAttr(item.date) + '">'
+                html += '<div class="refl-hub-item" role="button" tabindex="0" data-date="' + escAttr(item.date) + '">'
                     + '<div style="flex:1;min-width:0;">'
                     + '<div style="font-weight:600;font-size:0.85rem;">' + escHtml(item.date.slice(5)) + '（' + escHtml(item.dayLabel || '') + '）'
                     + (isToday ? ' <span style="color:var(--primary-text);font-size:0.72rem;">今日</span>' : '') + '</div>'
@@ -479,6 +560,12 @@
             });
             html += '</div>';
         }
+        return html;
+    }
+
+    function renderReflectionHub(pendingList) {
+        var html = '<div style="text-align:left;">'
+            + '<div id="reflHubPending">' + pendingReflectionsHtml_(pendingList) + '</div>';
 
         var ws = (STATE.weekData && STATE.weekData.weekSummary) ? STATE.weekData.weekSummary : '';
         var progress = computeLocalWeekProgress();
@@ -499,12 +586,12 @@
             cancelButtonText: '閉じる',
             didOpen: function () {
                 var c = Swal.getHtmlContainer();
-                c.querySelectorAll('.refl-hub-item').forEach(function (el) {
-                    el.addEventListener('click', function () {
-                        var date = el.getAttribute('data-date');
-                        Swal.close();
-                        openReflectionWizard(date, {});
-                    });
+                pressByKey(c);
+                c.querySelector('#reflHubPending').addEventListener('click', function (e) {
+                    var item = e.target.closest('.refl-hub-item');
+                    if (!item) return;
+                    Swal.close();
+                    openReflectionWizard(item.getAttribute('data-date'), {});
                 });
                 var sbtn = c.querySelector('#reflHubSummaryBtn');
                 if (sbtn) sbtn.addEventListener('click', function () {
@@ -514,7 +601,7 @@
                     var mondayStr = displayedWeekMondayStr();
                     var wsNow = (STATE.weekData && STATE.weekData.weekSummary) ? STATE.weekData.weekSummary : '';
                     if (wsNow) showWeeklySummaryModal(mondayStr, wsNow, false);
-                    else regenerateWeeklySummary(mondayStr, false);
+                    else regenerateWeeklySummary(mondayStr, false, expectedClassSheetName());
                 });
             }
         });
@@ -526,16 +613,19 @@
      * @param {string} sheetName 頼んだときの学級（expectedClassSheetName()）。切り替わっていたら写さない
      */
     function applyWeekSummaryLocally_(mondayStr, summary, sheetName) {
-        if (sheetName !== expectedClassSheetName()) return;
-        var kept = STATE.performance.weekCache[p2WeekCacheKey(mondayStr)];
-        if (kept) kept.data.weekSummary = summary;
+        if (!isShownClass_(sheetName)) return;
+        p2KeptWeeks_().forEach(function (week) {
+            if (week.mondayDateStr !== mondayStr) return;
+            week.weekSummary = summary;
+            p2CacheWeek(week); // 先に頼んだ読み込みがこのあとで届いても、書く前の文には戻さない
+        });
         if (STATE.weekData && displayedWeekMondayStr() === mondayStr) STATE.weekData.weekSummary = summary;
     }
 
     /** AIが作った週まとめを開きます（保存はもう済んでいる。学級を切り替えていたら、いまの学級へ保存しないよう開かない）。 */
     function showNewWeekSummary_(mondayStr, summary, sheetName) {
         whenNoDialog_(function () {
-            if (sheetName === expectedClassSheetName()) showWeeklySummaryModal(mondayStr, summary, true);
+            if (isShownClass_(sheetName)) showWeeklySummaryModal(mondayStr, summary, true);
         });
     }
 
@@ -578,17 +668,19 @@
         if (res.isConfirmed) {
             saveWeekSummaryText_(mondayStr, res.value, sheetName);
         } else if (res.isDenied) {
-            regenerateWeeklySummary(mondayStr, true);
+            regenerateWeeklySummary(mondayStr, true, sheetName);
         }
     }
 
-    /** 週まとめのAI生成（再生成）。振り返りが未完了の場合は確認のうえ force で生成します。 */
-    function regenerateWeeklySummary(mondayStr, force) {
-        var sheetName = expectedClassSheetName();
+    /**
+     * 週まとめのAI生成（再生成）。振り返りが未完了の場合は確認のうえ force で生成します。
+     * @param {string} sheetName どの学級の週か（週まとめを開いたときの expectedClassSheetName()）
+     */
+    function regenerateWeeklySummary(mondayStr, force, sheetName) {
         showToast('info', 'AIが週まとめを作成しています...');
         google.script.run
             .withSuccessHandler(function (res) {
-                if (sheetName !== expectedClassSheetName()) {
+                if (!isShownClass_(sheetName)) {
                     // ここで開くと、前の学級のまとめを、いまの学級へ保存してしまう
                     showToast('info', '学級を切り替えたため、作成した週まとめは開きませんでした。元の学級で、もう一度作成してください。');
                     return;
@@ -606,7 +698,7 @@
                             confirmButtonText: 'この内容で作成',
                             cancelButtonText: 'やめる'
                         }).then(function (r) {
-                            if (r.isConfirmed) regenerateWeeklySummary(mondayStr, true);
+                            if (r.isConfirmed) regenerateWeeklySummary(mondayStr, true, sheetName);
                         });
                     });
                 } else {

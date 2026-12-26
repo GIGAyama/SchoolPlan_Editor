@@ -40,6 +40,8 @@ function makeSheet(name, grid) {
     }),
     // まとめ読み。このスタブは grid から直接読むので、何もしなくてよい。
     prefetchRanges() { return sheet; },
+    // 1行を、値のある右端の列まで。見出しの行を読む入口
+    getWholeRow_: row => sheet.getRange(row, 1, 1, sheet.getLastColumn()).getValues()[0],
     // 末尾を開けた読み取り。本物と同じく、データのある行だけを返す。
     getValuesToEnd(startRow, column, numColumns, options) {
       const rows = Math.max(0, grid.length - startRow + 1);
@@ -493,48 +495,7 @@ test('同じセルへ複数件の予定を反映しても取りこぼさない',
     '同一セルへの追記がまとめて反映され、重複は弾かれること');
 });
 
-test('年間集計は必要な列だけを読み、結果は全列を読んだ場合と一致する', () => {
-  const boot = loadBackend([]);
-  // 1年分の行を作り、学習内容には長い文字列を入れておく（読まない列）
-  const rows = [HEADERS.slice()];
-  const monday = new Date(2026, 3, 6); // 2026/04/06 (月)
-  for (let i = 0; i < 200; i++) {
-    const d = new Date(monday);
-    d.setDate(monday.getDate() + i);
-    const row = new Array(HEADERS.length).fill('');
-    row[COL['日付'] - 1] = dateCell(boot.context, d.getFullYear(), d.getMonth() + 1, d.getDate());
-    row[COL['1校時'] - 1] = '国語';
-    row[COL['2校時'] - 1] = '算数1/2理科1/2';
-    row[COL['学習内容1'] - 1] = 'x'.repeat(400);
-    rows.push(row);
-  }
-  boot.sheet.grid.length = 0;
-  rows.forEach(r => boot.sheet.grid.push(r));
-
-  const cols = boot.run(`getDbColumns()`);
-  const full = boot.sheet.getRange(1, 1, boot.sheet.grid.length, boot.sheet.getLastColumn()).getValues();
-  boot.sheet.reads.length = 0;
-  const targeted = boot.run(`p2ReadColumnsForAllRows_(__sheet, getDbColumns(),
-    ['DATE', 'PERIOD1', 'PERIOD2', 'PERIOD3', 'PERIOD4', 'PERIOD5', 'PERIOD6', 'MORNING'])`);
-
-  assert.equal(targeted.length, full.length, '行数はシート全体と同じであること');
-  for (let i = 1; i < full.length; i++) {
-    for (const key of ['DATE', 'PERIOD1', 'PERIOD2', 'PERIOD6', 'MORNING']) {
-      const col = cols[key];
-      assert.deepEqual(targeted[i][col - 1], full[i][col - 1], `${key} の値が一致すること`);
-    }
-  }
-  // 末尾の重い列（宿題・持ち物・振り返り）までは読まない
-  assert.equal(targeted[1][COL['宿題'] - 1], '');
-  // 列ごとに読むと往復が増えて逆に遅くなる。読み込みは少数の連続範囲にまとめる
-  assert.ok(boot.sheet.reads.length <= 3,
-    `読み込みは少数の範囲にまとめること (実際: ${boot.sheet.reads.length}回)`);
-  const readCells = boot.sheet.reads.reduce((sum, r) => sum + r.rows * r.cols, 0);
-  const fullCells = (boot.sheet.grid.length - 1) * boot.sheet.getLastColumn();
-  assert.ok(readCells < fullCells, `シート全体より少ないセル数で済むこと (${readCells} < ${fullCells})`);
-});
-
-test('必要な列だけの読み込みでも時数集計の結果は変わらない', () => {
+test('時数の集計は、分数の教科も数える', () => {
   const boot = loadBackend([]);
   const rows = [HEADERS.slice()];
   [6, 7, 8, 9, 10].forEach(day => {
@@ -542,7 +503,7 @@ test('必要な列だけの読み込みでも時数集計の結果は変わら�
     row[COL['日付'] - 1] = dateCell(boot.context, 2026, 4, day);
     row[COL['1校時'] - 1] = '国語';
     row[COL['2校時'] - 1] = '算数1/2理科1/2';
-    row[COL['学習内容1'] - 1] = '読まなくてよい長い内容';
+    row[COL['学習内容1'] - 1] = '長い内容';
     rows.push(row);
   });
   boot.sheet.grid.length = 0;

@@ -9,7 +9,7 @@
     // ===== 行の操作中は、一覧を止める =====
     //
     // 一覧の行は「シートの行番号」で指している。行を足す・消すと番号が1つずつずれるが、
-    // 画面の一覧はサーバの応答と読み直しが終わるまで古い番号のままになる。
+    // 画面の一覧はサーバの応答が来るまで古い番号のままになる。
     // そのあいだに次の行を押すと、押した行とは別の行が相手になる（実際に、
     // 3時間目・4時間目と続けて消すと5時間目が消えていた）。
     // サーバ側でも中身を照らして確かめている（umResolveRow_）が、そもそも
@@ -43,20 +43,148 @@
         return { subject: row.subject, unitName: row.unitName, hourNum: row.hourNum, activity: row.activity };
     }
 
+    // ===== 直している行 =====
+    //
+    // どの行かは STATE.umEditingRowIndex（シートの行番号）で指す。ほかの行を足す・消すと番号がずれ、読み直すと
+    // 並びも変わるので、そのたびに同じ行を指し直す。打ちかけの文字は、表を描き直しても消えないように控える。
+
+    var umOriginal_ = null; // 直しはじめたときの、その行の中身
+    var umDraft_ = null;    // 打ちかけの中身
+    var umIsSent_ = false;  // 打ちかけの中身を、もう一度送ったか（保存できたか分からないまま、開き直した）
+    var umChangedRow_ = null; // 直しているあいだに、ほかの画面などで変わっていたときの、いまの中身
+    var UM_EDIT_FIELDS = {
+        subject: 'umEditSubject', unitName: 'umEditUnitName', totalHours: 'umEditTotal', hourNum: 'umEditHour', activity: 'umEditActivity'
+    };
+
     /**
-     * 行を足す・消す操作の応答を受けとる。成功なら done を呼ぶ。
-     * 行番号がずれるので、成功でも失敗でも一覧を読み直す（そこで操作の停止も解ける）。
-     * 一覧が古かった（res.stale）ときは、その旨を伝えて押し直してもらう。
+     * @param {?Object} row 直す行。null なら、直すのをやめる
+     * @param {Object} [draft] 編集欄に入れておく、打ちかけの中身
+     * @param {boolean} [isSent] その中身を送ったが、保存できたと分からなかったか
      */
-    function umAfterRowOperation(res, failLabel, done) {
-        if (res && res.success) {
-            if (done) done(res);
-            invalidateMasterData(); // 週案サジェストへ反映
-        } else {
+    function umEditRow_(row, draft, isSent) {
+        STATE.umEditingRowIndex = row ? row.rowIndex : null;
+        umOriginal_ = row ? Object.assign({}, row) : null;
+        umDraft_ = draft || null;
+        umIsSent_ = !!isSent;
+        umChangedRow_ = null;
+    }
+
+    /** 編集欄に入っている中身。編集欄が出ていなければ null */
+    function umTyped_() {
+        if (!document.getElementById(UM_EDIT_FIELDS.subject)) return null;
+        var typed = {};
+        Object.keys(UM_EDIT_FIELDS).forEach(function (name) { typed[name] = document.getElementById(UM_EDIT_FIELDS[name]).value; });
+        return typed;
+    }
+
+    /** 直しているあいだに表を描き直すときは、その前に呼びます。 */
+    function umKeepDraft_() {
+        if (STATE.umEditingRowIndex !== null) umDraft_ = umTyped_() || umDraft_;
+    }
+
+    /**
+     * 一覧を読み直したあと、直していた行を中身で探して、開いたままにします。
+     *
+     * 同じ中身の行が無ければ、ほかの画面で直されたか、時数がつけ直されている。それらしい行が分かれば、
+     * いまの中身を編集欄に出して、書きかえてよいかを先生に決めてもらう。分からなければ、打った文を返す。
+     * @param {Object[]} before 読み直す前の一覧
+     */
+    function umFindEditing_(before) {
+        if (STATE.umEditingRowIndex === null) return;
+        var at = STATE.umEditingRowIndex;
+        var original = umOriginal_;
+        var draft = umDraft_;
+        var fields = Object.keys(UM_EDIT_FIELDS);
+        var rowsLike = function (rows, wanted, names) {
+            return rows.filter(function (r) {
+                return ['subject', 'unitName'].concat(names).every(function (name) { return String(r[name]) === String(wanted[name]); });
+            });
+        };
+        // 送った中身の行がもうあれば、答えが来なかっただけで、保存できている
+        if (umIsSent_ && rowsLike(STATE.umAllRows, draft, fields).length) { umEditRow_(null); return; }
+
+        var row = rowsLike(STATE.umAllRows, original, ['hourNum', 'activity'])
+            .sort(function (a, b) { return Math.abs(a.rowIndex - at) - Math.abs(b.rowIndex - at); })[0];
+        var isChanged = !row || !!umChangedRow_;
+        if (!row) {
+            // 時数がつけ直された：同じ学習活動の行が前と同じ数だけあれば、上から数えて同じ番目の行
+            var was = rowsLike(before, original, ['activity']);
+            var now = rowsLike(STATE.umAllRows, original, ['activity']);
+            if (was.length === now.length) row = now[was.filter(function (r) { return r.rowIndex < at; }).length];
+        }
+        if (!row) {
+            // 学習活動が直された：同じ時数の行のうち、前の一覧に無かった学習活動のもの
+            var likely = rowsLike(STATE.umAllRows, original, ['hourNum']).filter(function (r) { return !rowsLike(before, r, ['activity']).length; });
+            if (likely.length === 1) row = likely[0];
+        }
+        var typed = fields.filter(function (name) { return draft && String(draft[name]) !== String(original[name]); });
+        if (!row) {
+            umEditRow_(null);
+            var message = '直していた行が、見つかりません。ほかの画面で、消されたか、変わったようです。';
+            if (!typed.length) showToast('warning', message);
+            else offerUnsavedText_(original.subject + '「' + original.unitName + '」の行', message, typed.map(function (name) { return draft[name]; }).join('\n'), null);
+            return;
+        }
+        // 先生がさわっていない欄は、いまの中身に合わせる
+        umEditRow_(row, draft && fields.reduce(function (merged, name) {
+            merged[name] = typed.indexOf(name) < 0 ? row[name] : draft[name];
+            return merged;
+        }, {}));
+        if (isChanged && typed.length) umChangedRow_ = Object.assign({}, row);
+    }
+
+    /** 直しているあいだに行が変わっていたことを、編集欄の下に出す文。変わっていなければ空 */
+    function umChangedNoteHtml_() {
+        if (!umChangedRow_) return '';
+        return '<p class="um-changed" role="alert">直しているあいだに、この行が変わりました。保存すると、いまの中身と置きかわります。<br>'
+            + 'いまの中身：' + (umChangedRow_.hourNum ? escHtml(String(umChangedRow_.hourNum)) + '時間目 ' : '')
+            + '<b>' + (escHtml(umChangedRow_.activity) || '（学習活動は空）') + '</b></p>';
+    }
+
+    /**
+     * 行を足す・消す・直す操作の応答を受けとり、操作の停止を解く。
+     * 一覧が古かった（res.stale）ときは、その旨を伝え、読み直してから押し直してもらう。
+     * @param {?Object} res サーバの応答
+     * @param {string} failLabel 失敗を知らせるときの見出し
+     * @param {string} doneMessage 成功の知らせ
+     * @param {boolean} isInPlace 画面の思っていた行が相手だったか。違っていれば、行番号がずれている
+     *     （ほかの画面でも変わった）ので、一覧を読み直す
+     * @param {function()} [apply] 結果を一覧の行（STATE.umAllRows）へ写す
+     */
+    function umAfterRowOperation(res, failLabel, doneMessage, isInPlace, apply) {
+        if (!res || !res.success) {
             showToast(res && res.stale ? 'warning' : 'error',
                 res && res.stale ? res.error : failLabel + ': ' + (res ? res.error : '応答がありません'));
+            loadUnitMasterData();
+            return;
         }
-        loadUnitMasterData();
+        showToast('success', doneMessage);
+        invalidateMasterData(); // 週案サジェストへ反映
+        if (!isInPlace) { loadUnitMasterData(); return; }
+        if (apply) {
+            umKeepDraft_();
+            apply();
+            umShowRows_();
+        }
+        umSetBusy(false);
+        if (!STATE.umDataLoaded) umReloadWhenFree();
+    }
+
+    /** afterRowIndex のすぐ下に行を足したことを、一覧へ写す。 */
+    function umInsertRow_(afterRowIndex, data) {
+        var below = STATE.umAllRows.filter(function (r) { return r.rowIndex > afterRowIndex; });
+        below.forEach(function (r) { r.rowIndex++; });
+        STATE.umAllRows.splice(STATE.umAllRows.length - below.length, 0, Object.assign({ rowIndex: afterRowIndex + 1 }, data));
+        if (STATE.umEditingRowIndex > afterRowIndex) STATE.umEditingRowIndex++; // 直していなければ null で、何も起きない
+        umRowLimit++; // 足した行が、「続きを出す」の後ろにかくれないように
+    }
+
+    /** 行を消したことを、一覧へ写す。 */
+    function umRemoveRow_(rowIndex) {
+        STATE.umAllRows = STATE.umAllRows.filter(function (r) { return r.rowIndex !== rowIndex; });
+        STATE.umAllRows.forEach(function (r) { if (r.rowIndex > rowIndex) r.rowIndex--; });
+        if (STATE.umEditingRowIndex === rowIndex) umEditRow_(null);
+        else if (STATE.umEditingRowIndex > rowIndex) STATE.umEditingRowIndex--;
     }
 
     /** 通信に失敗したとき。サーバで反映されたかどうか分からないので、読み直して確かめる。 */
@@ -76,118 +204,171 @@
         loadUnitMasterData();
     }
 
-    var umLoadSeq = 0; // 一覧を読みに行った回数
+    /** 「単元」の画面を開いたとき。読んであればすぐに出し、変わっていないかを裏で確かめる。 */
+    function umOpen_() {
+        if (STATE.umEditingRowIndex !== null || umBusy) return;
+        if (!STATE.umDataLoaded) umReadRows_();
+        unitRowsStore_.check('', P2_SHOWN_FRESH_MS, function (res) {
+            if (!res || JSON.stringify(res.rows) === JSON.stringify(STATE.umAllRows)) return;
+            // 直しはじめていたら、打った文字を消さない。直し終わってから読み直す（umReloadWhenFree）
+            if (STATE.umEditingRowIndex !== null || umBusy) { STATE.umDataLoaded = false; return; }
+            umTakeRows_(res);
+        });
+    }
 
-    /** 一覧を読み直します。重ねて頼んだときは、あとに頼んだ分の答えだけを使います（前の答えで直しはじめた行を消さない）。 */
+    /** 一覧を読み直します。 */
     function loadUnitMasterData() {
-        var seq = ++umLoadSeq;
-        var tbody = document.getElementById('umTableBody');
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:40px;"><div class="spinner-lg"></div><p>単元マスタを読み込み中...</p></td></tr>';
+        unitRowsStore_.forget();
+        umReadRows_();
+    }
 
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (seq !== umLoadSeq) return;
-                if (res.success) {
-                    STATE.umAllRows = res.rows || [];
-                    STATE.umDataLoaded = true;
-                    STATE.umEditingRowIndex = null; // 行番号がずれているかもしれない。別の行を開かない
-                    // 教科フィルタのプルダウンを更新
-                    var sel = document.getElementById('umFilterSubject');
-                    var currentVal = sel.value;
-                    sel.innerHTML = '<option value="">全教科</option>';
-                    (res.subjects || []).forEach(function (s) {
-                        var opt = document.createElement('option');
-                        opt.value = s;
-                        opt.textContent = s;
-                        sel.appendChild(opt);
-                    });
-                    sel.value = currentVal; // フィルタ値を維持
-                    renderUnitMasterTable();
-                } else {
-                    tbody.innerHTML = '<tr><td colspan="6" style="color:var(--danger-text);padding:20px;">読込エラー: ' + escHtml(res.error) + '</td></tr>';
-                }
-                umSetBusy(false);
-            })
-            .withFailureHandler(function (e) {
-                if (seq !== umLoadSeq) return;
-                tbody.innerHTML = '<tr><td colspan="6" style="color:var(--danger-text);padding:20px;">通信エラー: ' + escHtml(e.message) + '</td></tr>';
-                umSetBusy(false);
-            })
-            .getUnitMasterData();
+    /** 一覧がそろったら出します。それまでは、前の一覧を、押せないようにして出しておきます。 */
+    function umReadRows_() {
+        var tbody = document.getElementById('umTableBody');
+        umKeepDraft_();
+        umSetBusy(true);
+        if (!STATE.umDataLoaded) {
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:40px;"><div class="spinner-lg"></div><p>単元マスタを読み込み中...</p></td></tr>';
+        }
+        unitRowsStore_.get('', function (res) {
+            umSetBusy(false);
+            if (res) { umTakeRows_(res); return; }
+            STATE.umDataLoaded = false;
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:40px; color:var(--danger-text);">単元マスタを読み込めませんでした。'
+                + '<br><button class="btn btn-outline btn-sm" style="margin-top:8px;" onclick="loadUnitMasterData()">もう一度読み込む</button></td></tr>';
+        });
+    }
+
+    function umTakeRows_(res) {
+        var before = STATE.umAllRows;
+        umKeepDraft_();
+        STATE.umAllRows = res.rows;
+        STATE.umDataLoaded = true;
+        umFindEditing_(before);
+        umShowRows_();
+    }
+
+    /** 一覧と、教科の絞りこみを作り直します（選んである教科は、そのまま）。 */
+    function umShowRows_() {
+        var sel = document.getElementById('umFilterSubject');
+        var currentVal = sel.value;
+        var subjects = STATE.umAllRows.map(function (r) { return r.subject; }).filter(function (subject, i, all) {
+            return subject && all.indexOf(subject) === i;
+        });
+        sel.innerHTML = '<option value="">全教科</option>';
+        subjects.forEach(function (s) {
+            var opt = document.createElement('option');
+            opt.value = s;
+            opt.textContent = s;
+            sel.appendChild(opt);
+        });
+        sel.value = currentVal;
+        renderUnitMasterTable();
     }
 
     function getFilteredUmRows() {
         var subjectFilter = document.getElementById('umFilterSubject').value;
-        var unitFilter = (document.getElementById('umFilterUnit').value || '').trim().toLowerCase();
+        var words = (document.getElementById('umFilterUnit').value || '').trim().toLowerCase();
         return STATE.umAllRows.filter(function (r) {
             if (subjectFilter && r.subject !== subjectFilter) return false;
-            if (unitFilter && (r.unitName || '').toLowerCase().indexOf(unitFilter) === -1) return false;
-            return true;
+            return !words || (r.unitName + '\n' + r.activity).toLowerCase().indexOf(words) >= 0;
         });
+    }
+
+    // ===== 表に出す行の数 =====
+    //
+    // 単元マスタは1000行をこえる。ぜんぶを表に出すと、動きの遅い端末では、開く・直す・絞りこむ
+    // たびに1〜2秒止まる。はじめの分だけを出しておき、下へめくったら続きを足す。
+
+    var UM_FIRST_ROWS = 100;
+    var umRowLimit = UM_FIRST_ROWS;
+
+    /** 教科や言葉で絞りこんだとき。 */
+    function filterUnitMasterTable() {
+        umKeepDraft_();
+        umRowLimit = UM_FIRST_ROWS;
+        renderUnitMasterTable();
+        document.querySelector('.um-table-wrapper').scrollTop = 0;
     }
 
     function renderUnitMasterTable() {
         var filtered = getFilteredUmRows();
-        var tbody = document.getElementById('umTableBody');
-        var countEl = document.getElementById('umRowCount');
-        countEl.textContent = filtered.length + ' / ' + STATE.umAllRows.length + ' 件';
+        var editingAt = filtered.map(function (r) { return r.rowIndex; }).indexOf(STATE.umEditingRowIndex);
+        umRowLimit = Math.max(umRowLimit, editingAt + 1); // 直している行は、かならず出す
+        document.getElementById('umRowCount').textContent = filtered.length + ' / ' + STATE.umAllRows.length + ' 件';
+        document.getElementById('umTableBody').innerHTML = filtered.length ? umRowsHtml_(filtered, 0)
+            : '<tr><td colspan="6" style="text-align:center; padding:40px; color:var(--text-hint);">該当するデータがありません</td></tr>';
+    }
 
-        if (filtered.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; padding:40px; color:var(--text-hint);">該当するデータがありません</td></tr>';
-            return;
+    /** 表の続きを足します。いちばん下まで何度も待たせないように、出ている行を2倍ずつにします。 */
+    function umShowMoreRows() {
+        var shown = umRowLimit;
+        umRowLimit *= 2;
+        document.getElementById('umMoreRows').remove();
+        document.getElementById('umTableBody').insertAdjacentHTML('beforeend', umRowsHtml_(getFilteredUmRows(), shown));
+    }
+
+    // 下へめくって、出ている行の終わりが近づいたとき（どこをめくっても届くように、document で受ける）
+    document.addEventListener('scroll', function () {
+        var more = STATE.view === 'unitmaster' && document.getElementById('umMoreRows');
+        if (more && more.getBoundingClientRect().top < window.innerHeight * 2) umShowMoreRows();
+    }, true);
+
+    /** 絞りこんだ行の from 番目から、出してよいところまで。まだ続きがあれば、続きを出すボタンも付けます。 */
+    function umRowsHtml_(rows, from) {
+        var html = rows.slice(from, umRowLimit).map(function (r, i) {
+            var above = rows[from + i - 1];
+            return umRowHtml_(r, !above || above.subject !== r.subject || above.unitName !== r.unitName);
+        }).join('');
+        return rows.length <= umRowLimit ? html : html
+            + '<tr id="umMoreRows"><td colspan="6" class="um-cell-center">'
+            + '<button class="btn btn-outline btn-sm" onclick="umShowMoreRows()">続きを出す（あと' + (rows.length - umRowLimit) + '件）</button></td></tr>';
+    }
+
+    /** @param {boolean} isFirst 単元の先頭行か（同じ教科・同じ単元の、いちばん上の行） */
+    function umRowHtml_(r, isFirst) {
+        var isEditing = (STATE.umEditingRowIndex === r.rowIndex);
+        var trClass = (isFirst ? ' um-unit-first' : '') + (isEditing ? ' um-editing' : '');
+
+        if (isEditing) {
+            var typed = umDraft_ || r;
+            return '<tr class="' + trClass.trim() + '" data-row="' + r.rowIndex + '">'
+                + '<td><input class="um-input" id="umEditSubject" value="' + escAttr(typed.subject) + '"></td>'
+                + '<td><input class="um-input" id="umEditUnitName" value="' + escAttr(typed.unitName) + '"></td>'
+                + '<td class="um-cell-center"><input class="um-input um-input-sm" id="umEditTotal" type="number" min="0" value="' + escAttr(String(typed.totalHours)) + '"></td>'
+                + '<td class="um-cell-center"><input class="um-input um-input-sm" id="umEditHour" type="number" min="0" value="' + escAttr(String(typed.hourNum)) + '"></td>'
+                + '<td><textarea class="um-input" id="umEditActivity" rows="2">\n' + escHtml(typed.activity) + '</textarea>' + umChangedNoteHtml_() + '</td>'
+                + '<td><div class="um-btn-group">'
+                + '<button class="um-btn um-btn-save" onclick="saveUmEdit(' + r.rowIndex + ')" title="保存"><span class="material-symbols-outlined" style="font-size:18px;">check</span></button>'
+                + '<button class="um-btn um-btn-cancel" onclick="cancelUmEdit()" title="キャンセル"><span class="material-symbols-outlined" style="font-size:18px;">close</span></button>'
+                + '</div></td></tr>';
         }
+        // 単元の先頭行にだけ「AIで時数を再構成」を出す。
+        // 自動生成される「〜 のまとめ」は1時間固定のため対象外。
+        var canRecompose = isFirst && r.unitName && r.unitName.indexOf('のまとめ') === -1;
+        // 引用符の問題を避けるため、行番号だけ渡して呼び出し先で STATE から引く
+        var recomposeBtn = canRecompose
+            ? '<button class="um-btn um-btn-ai" onclick="openUnitRecomposeFromRow(' + r.rowIndex + ')" title="AIで時数を再構成"><span class="material-symbols-outlined" style="font-size:18px;">auto_fix_high</span></button>'
+            : '';
 
-        // 単元の先頭行を判定（同教科+同単元の最初の行）
-        var prevKey = '';
-        var html = '';
-        for (var i = 0; i < filtered.length; i++) {
-            var r = filtered[i];
-            var key = r.subject + '||' + r.unitName;
-            var isFirst = (key !== prevKey);
-            prevKey = key;
-            var isEditing = (STATE.umEditingRowIndex === r.rowIndex);
-            var trClass = (isFirst ? ' um-unit-first' : '') + (isEditing ? ' um-editing' : '');
-
-            if (isEditing) {
-                html += '<tr class="' + trClass.trim() + '" data-row="' + r.rowIndex + '">'
-                    + '<td><input class="um-input" id="umEditSubject" value="' + escAttr(r.subject) + '"></td>'
-                    + '<td><input class="um-input" id="umEditUnitName" value="' + escAttr(r.unitName) + '"></td>'
-                    + '<td class="um-cell-center"><input class="um-input um-input-sm" id="umEditTotal" type="number" min="0" value="' + escAttr(String(r.totalHours)) + '"></td>'
-                    + '<td class="um-cell-center"><input class="um-input um-input-sm" id="umEditHour" type="number" min="0" value="' + escAttr(String(r.hourNum)) + '"></td>'
-                    + '<td><textarea class="um-input" id="umEditActivity" rows="2">\n' + escHtml(r.activity) + '</textarea></td>'
-                    + '<td><div class="um-btn-group">'
-                    + '<button class="um-btn um-btn-save" onclick="saveUmEdit(' + r.rowIndex + ')" title="保存"><span class="material-symbols-outlined" style="font-size:18px;">check</span></button>'
-                    + '<button class="um-btn um-btn-cancel" onclick="cancelUmEdit()" title="キャンセル"><span class="material-symbols-outlined" style="font-size:18px;">close</span></button>'
-                    + '</div></td></tr>';
-            } else {
-                // 単元の先頭行にだけ「AIで時数を再構成」を出す。
-                // 自動生成される「〜 のまとめ」は1時間固定のため対象外。
-                var canRecompose = isFirst && r.unitName && r.unitName.indexOf('のまとめ') === -1;
-                // 引用符の問題を避けるため、行番号だけ渡して呼び出し先で STATE から引く
-                var recomposeBtn = canRecompose
-                    ? '<button class="um-btn um-btn-ai" onclick="openUnitRecomposeFromRow(' + r.rowIndex + ')" title="AIで時数を再構成"><span class="material-symbols-outlined" style="font-size:18px;">auto_fix_high</span></button>'
-                    : '';
-
-                html += '<tr class="' + trClass.trim() + '" data-row="' + r.rowIndex + '">'
-                    + '<td>' + escHtml(r.subject) + '</td>'
-                    + '<td>' + escHtml(r.unitName) + '</td>'
-                    + '<td class="um-cell-center">' + escHtml(String(r.totalHours)) + '</td>'
-                    + '<td class="um-cell-center">' + escHtml(String(r.hourNum)) + '</td>'
-                    + '<td>' + escHtml(r.activity) + '</td>'
-                    + '<td><div class="um-btn-group">'
-                    + recomposeBtn
-                    + '<button class="um-btn" onclick="startUmEdit(' + r.rowIndex + ')" title="編集"><span class="material-symbols-outlined" style="font-size:18px;">edit</span></button>'
-                    + '<button class="um-btn um-btn-insert" onclick="insertUmRowAfter(' + r.rowIndex + ')" title="この行の後に追加"><span class="material-symbols-outlined" style="font-size:18px;">add</span></button>'
-                    + '<button class="um-btn um-btn-danger" onclick="deleteUmRow(' + r.rowIndex + ')" title="削除"><span class="material-symbols-outlined" style="font-size:18px;">delete</span></button>'
-                    + '</div></td></tr>';
-            }
-        }
-        tbody.innerHTML = html;
+        return '<tr class="' + trClass.trim() + '" data-row="' + r.rowIndex + '">'
+            + '<td>' + escHtml(r.subject) + '</td>'
+            + '<td>' + escHtml(r.unitName) + '</td>'
+            + '<td class="um-cell-center">' + escHtml(String(r.totalHours)) + '</td>'
+            + '<td class="um-cell-center">' + escHtml(String(r.hourNum)) + '</td>'
+            + '<td>' + escHtml(r.activity) + '</td>'
+            + '<td><div class="um-btn-group">'
+            + recomposeBtn
+            + '<button class="um-btn" onclick="startUmEdit(' + r.rowIndex + ')" title="編集"><span class="material-symbols-outlined" style="font-size:18px;">edit</span></button>'
+            + '<button class="um-btn um-btn-insert" onclick="insertUmRowAfter(' + r.rowIndex + ')" title="この行の後に追加"><span class="material-symbols-outlined" style="font-size:18px;">add</span></button>'
+            + '<button class="um-btn um-btn-danger" onclick="deleteUmRow(' + r.rowIndex + ')" title="削除"><span class="material-symbols-outlined" style="font-size:18px;">delete</span></button>'
+            + '</div></td></tr>';
     }
 
     // --- 編集 ---
     function startUmEdit(rowIndex) {
-        STATE.umEditingRowIndex = rowIndex;
+        if (umBusy) return;
+        umEditRow_(STATE.umAllRows.find(function (r) { return r.rowIndex === rowIndex; }));
         renderUnitMasterTable();
         // 最初の入力欄にフォーカス
         setTimeout(function () {
@@ -197,52 +378,42 @@
     }
 
     function cancelUmEdit() {
-        STATE.umEditingRowIndex = null;
+        umEditRow_(null);
         renderUnitMasterTable();
         if (!STATE.umDataLoaded) umReloadWhenFree();
     }
 
     function saveUmEdit(rowIndex) {
-        var data = {
-            subject: document.getElementById('umEditSubject').value.trim(),
-            unitName: document.getElementById('umEditUnitName').value.trim(),
-            totalHours: document.getElementById('umEditTotal').value.trim(),
-            hourNum: document.getElementById('umEditHour').value.trim(),
-            activity: document.getElementById('umEditActivity').value.trim()
-        };
+        var data = umTyped_();
+        Object.keys(data).forEach(function (name) { data[name] = data[name].trim(); });
 
         if (!data.subject) { showToast('error', '教科名を入力してください'); return; }
 
         var localRow = STATE.umAllRows.find(function (r) { return r.rowIndex === rowIndex; });
         // 書き換える前の中身。サーバはこれと照らして、行がずれていないかを確かめる
         var expected = umExpectedOf(localRow);
+        var before = Object.assign({ rowIndex: rowIndex }, localRow);
         if (!umBeginRowOperation()) return;
 
         // UIを即座に反映
-        if (localRow) {
-            localRow.subject = data.subject;
-            localRow.unitName = data.unitName;
-            localRow.totalHours = data.totalHours;
-            localRow.hourNum = data.hourNum;
-            localRow.activity = data.activity;
-        }
-        STATE.umEditingRowIndex = null;
-        renderUnitMasterTable();
+        if (localRow) Object.assign(localRow, data);
+        umEditRow_(null);
+        umShowRows_();
 
+        // 保存できなければ、一覧を元に戻し、打った文字を入れて、編集欄をもう一度開く（一覧を読み直したところで出る）
+        var reopen = function () {
+            if (localRow) Object.assign(localRow, before);
+            umEditRow_(before, data, true);
+        };
         google.script.run
             .withSuccessHandler(function (res) {
-                if (res && res.success && res.rowIndex === rowIndex) {
-                    // 行は動いていない。読み直さずに、そのまま続けられるようにする
-                    showToast('success', '保存しました');
-                    invalidateMasterData(); // 週案サジェストへ反映
-                    umSetBusy(false);
-                    if (!STATE.umDataLoaded) umReloadWhenFree();
-                    return;
-                }
-                // 行がずれていた（別の行として保存された）か、保存できなかった。一覧を取り直す
-                umAfterRowOperation(res, '保存エラー', function () { showToast('success', '保存しました'); });
+                if (!res || !res.success) reopen();
+                umAfterRowOperation(res, '保存エラー', '保存しました', !!res && res.rowIndex === rowIndex);
             })
-            .withFailureHandler(umOnRowOperationError)
+            .withFailureHandler(function (e) {
+                reopen();
+                umOnRowOperationError(e);
+            })
             .updateUnitMasterRow(rowIndex, data, expected);
     }
 
@@ -285,12 +456,19 @@
         showToast('info', '行を追加中...');
         // 最後の行の後に追加
         var last = STATE.umAllRows.length > 0 ? STATE.umAllRows[STATE.umAllRows.length - 1] : null;
+        umSendInsert_(last, result.value, '追加エラー', '行を追加しました');
+    }
+
+    /** @param {?Object} after この行のすぐ下に足す。1行も無ければ null */
+    function umSendInsert_(after, data, failLabel, doneMessage) {
+        var afterRowIndex = after ? after.rowIndex : 1; // 1行目は見出し
         google.script.run
             .withSuccessHandler(function (res) {
-                umAfterRowOperation(res, '追加エラー', function () { showToast('success', '行を追加しました'); });
+                umAfterRowOperation(res, failLabel, doneMessage, !!res && res.newRowIndex === afterRowIndex + 1,
+                    function () { umInsertRow_(afterRowIndex, data); });
             })
             .withFailureHandler(umOnRowOperationError)
-            .insertUnitMasterRow(last ? last.rowIndex : 1, result.value, umExpectedOf(last));
+            .insertUnitMasterRow(afterRowIndex, data, umExpectedOf(after));
     }
 
     // --- 行挿入（特定行の後）---
@@ -307,12 +485,7 @@
 
         if (!umBeginRowOperation()) return;
         showToast('info', '行を挿入中...');
-        google.script.run
-            .withSuccessHandler(function (res) {
-                umAfterRowOperation(res, '挿入エラー', function () { showToast('success', '行を挿入しました'); });
-            })
-            .withFailureHandler(umOnRowOperationError)
-            .insertUnitMasterRow(afterRowIndex, newData, umExpectedOf(srcRow));
+        umSendInsert_(srcRow, newData, '挿入エラー', '行を挿入しました');
     }
 
     // --- 行削除 ---

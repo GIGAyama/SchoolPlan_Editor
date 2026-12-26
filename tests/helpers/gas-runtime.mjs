@@ -97,18 +97,39 @@ export function createWorld(options = {}) {
     lockLog: [],               // { exec, email, kind: 'script'|'user', op: 'acquire'|'reenter'|'busy'|'release', at }
     execSeq: 0,
     executions: [],            // { fn, email, fetches, ok, error }
+    beforeReadProps: null,     // 利用者の設定をまとめて読む直前に呼ぶ（例外を投げると、読めなかったことになる）
     now: null,                 // 固定したいときの「いま」(ms)
   };
 }
 
-function propsApi(store) {
+/** 世界をまるごと写す。同じ場面から、いくつもの筋書きを試すときに使う（作りなおすより速い）。 */
+export function copyWorld(world) {
+  const copies = new Map();
+  const copy = value => {
+    if (value === null || typeof value !== 'object' || Buffer.isBuffer(value)) return value;
+    if (copies.has(value)) return copies.get(value);
+    const target = value instanceof Map ? new Map() : Array.isArray(value) ? [] : Object.create(Object.getPrototypeOf(value));
+    copies.set(value, target);
+    if (value instanceof Map) value.forEach((item, key) => target.set(key, copy(item)));
+    else Object.keys(value).forEach(key => { target[key] = copy(value[key]); });
+    return target;
+  };
+  return copy(world);
+}
+
+/** 本物のプロパティは、1つの値が 9KB まで。それより大きいと断る。 */
+function checkedValue(v) {
+  if (Buffer.byteLength(String(v)) > 9 * 1024) throw new Error('Exception: 引数が大きすぎます: value');
+  return String(v);
+}
+function propsApi(store, beforeRead = () => {}) {
   return {
     getProperty: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
-    setProperty: (k, v) => { store[k] = String(v); },
-    setProperties: (obj, deleteOthers) => { if (deleteOthers) Object.keys(store).forEach((k) => delete store[k]); Object.entries(obj).forEach(([k, v]) => { store[k] = String(v); }); },
+    setProperty: (k, v) => { store[k] = checkedValue(v); },
+    setProperties: (obj, deleteOthers) => { const next = Object.entries(obj).map(([k, v]) => [k, checkedValue(v)]); if (deleteOthers) Object.keys(store).forEach((k) => delete store[k]); next.forEach(([k, v]) => { store[k] = v; }); },
     deleteProperty: (k) => { delete store[k]; },
     deleteAllProperties: () => { Object.keys(store).forEach((k) => delete store[k]); },
-    getProperties: () => ({ ...store }),
+    getProperties: () => { beforeRead(); return { ...store }; },
     getKeys: () => Object.keys(store),
   };
 }
@@ -196,7 +217,7 @@ export function createRuntime(world, email) {
       AuthMode: {}, EventType: { CLOCK: 'CLOCK' }, WeekDay: {},
     },
     PropertiesService: {
-      getUserProperties: () => propsApi(world.userProps.get(email)),
+      getUserProperties: () => propsApi(world.userProps.get(email), () => world.beforeReadProps && world.beforeReadProps()),
       getScriptProperties: () => propsApi(world.scriptProps),
       getDocumentProperties: () => null,
     },

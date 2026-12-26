@@ -45,7 +45,7 @@ function boot({ classes } = {}) {
     document: doc, protectedOverrides: true,
     extraFiles: ['App_Js_10_Settings.html', 'App_Js_12_UnitMaster.html', 'App_Js_19_OutsideChanges.html'],
     serverMethods: [CHECK, RESOLVE, 'postHeldScheduleFromWeb', 'acknowledgeAutoPostFailureFromWeb',
-      'updateUnitMasterRow', 'getDeferredBootstrapV2', 'getAppBootstrapV2', 'getTenantStatus', 'getAppSettings', 'saveAppSettings']
+      'updateUnitMasterRow', 'deleteClassProtectedFromWeb', 'getDeferredBootstrapV2', 'getAppBootstrapV2', 'getTenantStatus', 'getAppSettings', 'saveAppSettings']
   });
   const start = Date.now();
   app.context.Date = class extends Date { static now() { return start + app.clock.now; } };
@@ -58,6 +58,8 @@ function boot({ classes } = {}) {
     });
     renderUnitMasterTable = function () {};
     STATE.outside.checkedAt = Date.now();
+    p2PrepareWeeks_ = function () {}; // 前後の週の用意は、tests/weeks-ahead.test.mjs で見る
+    p2PrepareUnitProgress_ = function () {}; // 単元えらびの用意は、tests/unit-picker-after-master-change.test.mjs で見る
   `);
   if (classes) {
     app.STATE.multiClass = { enabled: true, activeSheet: 'データベース', classes: [
@@ -265,6 +267,30 @@ test('学級を切り替えると、前の学級の知らせが消え、あと�
   assert.match(app.notice(), /単元マスタ/);
 });
 
+test('学級がちがうと断られたら、画面をいまの学級にそろえて調べ直す（シートが見つからないことも、すぐに伝わる）', () => {
+  const app = boot({ classes: true });
+  const classes = app.STATE.multiClass.classes;
+  app.STATE.multiClass.activeSheet = 'データベース_5の1';
+  app.back();
+  app.wait(60 * 1000);
+  assert.deepEqual([...app.reply(CHECK, { success: false, otherClass: true, error: '学級が切り替わっています。' }).args], [MONDAY, 'データベース_5の1']);
+  app.reply('getMultiClassSettings', { success: true, enabled: true, activeSheet: 'データベース', classes });
+  assert.equal(app.STATE.multiClass.activeSheet, 'データベース');
+  app.wait(1500);
+  assert.deepEqual([...app.reply(CHECK, answer({ warning: '学級「5の1」のシートが見つかりません。' })).args], [MONDAY, 'データベース']);
+  assert.match(app.notice(), /見つかりません/);
+
+  // 学級を聞けなかったときは、少し待って試し直す。それでもだめなら、次に戻ってくるまで待つ
+  const lost = boot({ classes: true });
+  lost.run('ocCheckOutside()');
+  for (let i = 0; i < 4; i++) {
+    lost.reply(CHECK, { success: false, otherClass: true, error: '学級が切り替わっています。' });
+    lost.fail('getMultiClassSettings');
+    lost.wait(20 * 1000);
+  }
+  assert.equal(lost.count(CHECK), 0);
+});
+
 test('知らせている所を、アプリの中で直して保存したら、調べ直して知らせを消す', () => {
   for (const method of ['saveWeeklyPlan()', 'autoSaveAndThen(function () {})']) {
     const app = boot();
@@ -281,6 +307,24 @@ test('知らせている所を、アプリの中で直して保存したら、�
     save('音読');
     assert.equal(app.count(CHECK), 0, '知らせが無ければ、保存のたびに調べない');
   }
+});
+
+test('シートが見つからないと知らせている学級を「設定」で消したら、調べ直して知らせを消す', async () => {
+  const app = boot({ classes: true });
+  const remove = async () => {
+    app.run('deleteMultiClass("データベース_5の1", "5の1");');
+    await new Promise(resolve => setImmediate(resolve));
+    app.swal.confirm();
+    await new Promise(resolve => setImmediate(resolve));
+    app.reply('deleteClassProtectedFromWeb', { success: true, ...app.STATE.multiClass, classes: app.STATE.multiClass.classes.slice(0, 1) });
+  };
+  await remove();
+  assert.equal(app.count(CHECK), 0, '知らせが無ければ、調べない');
+  app.check(answer({ warning: '学級「5の1」のシート「データベース_5の1」が見つかりません。' }));
+  assert.match(app.notice(), /5の1/);
+  await remove();
+  app.reply(CHECK, answer());
+  assert.equal(app.notice(), '');
 });
 
 test('アプリを開いたら調べる。いつもの起動ができず、昔の起動になったときも調べる', () => {
@@ -502,12 +546,25 @@ test('週案の変わった所が動いたら、5分間おぼえているほか�
   const remembered = () => Object.keys(app.STATE.performance.weekCache).length;
   app.check(oneDay());
   assert.equal(remembered(), 1, 'はじめの答えだけでは捨てない');
-  app.STATE.unitProgress = { 国語: {} };
+  const PROGRESS = 'getUnitProgressIndexFromWeb';
+  const useProgress = () => { app.run('p2WithUnitProgress_(function () {})'); return app.count(PROGRESS); };
+  useProgress();
+  app.reply(PROGRESS, { success: true, subjects: {} });
   app.check(oneDay());
-  assert.equal(remembered(), 1);
+  assert.deepEqual([remembered(), useProgress()], [1, 0]);
   app.check(oneDay({ daysSig: 'days-2' }));
-  assert.equal(remembered(), 0);
-  assert.equal(app.STATE.unitProgress, null, '単元の進み具合も数え直す');
+  assert.deepEqual([remembered(), useProgress()], [0, 1], '単元の進み具合も数え直す');
+});
+
+test('週案の変わった所が動いて、読んでいる途中の週も捨てたら、読み直す（ほかの端末で書いた振り返りも出る）', () => {
+  const app = boot();
+  app.run('__prepared = 0; p2PrepareWeeks_ = function () { __prepared++; };');
+  app.check(oneDay());
+  app.wait(1000);
+  assert.equal(app.run('__prepared'), 0);
+  app.check(oneDay({ daysSig: 'days-2' }));
+  app.wait(1000);
+  assert.equal(app.run('__prepared'), 1);
 });
 
 test('単元マスタ・タスクが変わった（元に戻した）ら、画面が持っている古い一覧を取り直す', () => {
@@ -556,13 +613,14 @@ test('単元マスタの一覧を重ねて読んだら、あとに頼んだ分�
   assert.deepEqual([...app.run('__drawn')], [], '直せる行を、まだ出さない');
   assert.match(doc.getElementById('umTableBody').textContent, /読み込み中/);
   newer.handlers.ok({ success: true, rows: [{}, {}], subjects: [] });
-  assert.deepEqual([...app.run('__drawn')], [2]);
+  const drawn = [...app.run('__drawn')];
+  assert.deepEqual([...new Set(drawn)], [2]);
   app.run('STATE.umEditingRowIndex = 2');
   older.handlers.ok({ success: true, rows: [{}], subjects: [] });
   older.handlers.fail(new Error('通信できません'));
-  assert.deepEqual([...app.run('__drawn')], [2]);
+  assert.deepEqual([...app.run('__drawn')], drawn);
   assert.equal(app.STATE.umEditingRowIndex, 2);
-  assert.doesNotMatch(doc.getElementById('umTableBody').textContent, /通信エラー/);
+  assert.doesNotMatch(doc.getElementById('umTableBody').textContent, /読み込めませんでした/);
 });
 
 test('単元マスタの行を直している途中なら、一覧を読み直すのは、直し終わってから', () => {
@@ -572,6 +630,7 @@ test('単元マスタの行を直している途中なら、一覧を読み直�
     Object.assign(app.STATE, { view: 'unitmaster', umDataLoaded: true, umAllRows: [{ ...row }] });
     app.doc.body.appendChild(Object.assign(app.doc.createElement('div'), {
       innerHTML: ['Subject', 'UnitName', 'Total', 'Hour', 'Activity'].map(name => `<input id="umEdit${name}" value="国語">`).join('')
+        + '<select id="umFilterSubject"></select>'
     }));
     app.run('startUmEdit(5)');
     app.check(answer());

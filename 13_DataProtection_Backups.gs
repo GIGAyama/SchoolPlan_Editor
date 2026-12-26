@@ -1,5 +1,5 @@
-function p3GetBackupIndex_(ss) {
-  const raw = p3MetaGet_(ss, 'backupIndex');
+function p3GetBackupIndex_(ss, fresh) {
+  const raw = p3MetaGet_(ss, 'backupIndex', fresh);
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
@@ -20,9 +20,10 @@ function p3SanitizeFileName_(name) {
 /**
  * スプレッドシート全体の控え（完全バックアップ）を作ります。
  * @param {string} reason 何のための控えか（一覧と監査ログに出る）
- * @param {Object} [options] { pinned: boolean } pinned を付けた控えは、世代の整理で
+ * @param {Object} [options] { pinned: boolean, meta: Object } pinned を付けた控えは、世代の整理で
  *   片づけません。年度更新のように「この控えにしか前の年度の記録が残らない」ときに使います。
  *   ふつうの控えは新しいものから4つまでなので、毎日アプリを開くと数日で入れ替わります。
+ *   meta は、控えの記録といっしょに書く設定（メタ）です。
  * @returns {Object} 控えの情報 { id, name, url, createdAt, reason, pinned? }
  */
 function p3CreateFullBackup_(reason, options) {
@@ -33,20 +34,6 @@ function p3CreateFullBackup_(reason, options) {
   const pinned = !!(options && options.pinned);
   const backupName = p3SanitizeFileName_(source.getName()) + (pinned ? '_保管用の控え_' : '_バックアップ_') + stamp;
   const backup = sheetsCreate_(backupName, source.getSpreadsheetTimeZone());
-  const defaultSheet = backup.getSheets()[0];
-  // コピー元に「シート1 / Sheet1」があっても名前衝突しないよう、一時シートを先に退避名へ変更する。
-  defaultSheet.setName('__p3_backup_temp_' + Utilities.getUuid().split('-')[0]);
-
-  source.getSheets().forEach(sourceSheet => {
-    // 「アプリの外で変わった所」をくらべるための控えは、シートの中身から作り直せるので写さない
-    if (ocIsMirrorName_(sourceSheet.getName())) return;
-    const copied = sourceSheet.copyTo(backup);
-    copied.setName(sourceSheet.getName());
-    if (sourceSheet.isSheetHidden()) p3HideInternalSheet_(copied);
-  });
-
-  if (backup.getSheets().length > 1) backup.deleteSheet(defaultSheet);
-
   const item = {
     id: backup.getId(),
     name: backupName,
@@ -55,12 +42,18 @@ function p3CreateFullBackup_(reason, options) {
     reason: String(reason || 'manual').substring(0, 200)
   };
   if (pinned) item.pinned = true;
-  const list = p3GetBackupIndex_(source);
-  list.unshift(item);
-  p3SetBackupIndex_(source, list);
-  p3MetaSet_(source, 'lastBackupAt', item.createdAt);
-  p3MetaSet_(source, 'lastBackupId', item.id);
-  p3CleanupBackups_(source);
+  try {
+    const emptySheet = backup.getSheets()[0];
+    // 「アプリの外で変わった所」をくらべるための控えは、シートの中身から作り直せるので写さない
+    const copies = source.getSheets().filter(sheet => !ocIsMirrorName_(sheet.getName())).map(sourceSheet => (
+      { sheet: sourceSheet.copyTo(backup), name: sourceSheet.getName(), hidden: sourceSheet.isSheetHidden() }));
+    backup.settleCopies_(copies, [emptySheet]);
+    p3RegisterBackup_(source, item, (options && options.meta) || {});
+  } catch (e) {
+    // 作りかけの控えは、一覧に出ないままドライブに残ってしまうので、ごみ箱へ入れる
+    try { driveSetTrashed_(item.id, true); } catch (trashError) {}
+    throw e;
+  }
 
   p3RecordAudit_(
     'FULL_BACKUP_CREATE',
@@ -74,10 +67,26 @@ function p3CreateFullBackup_(reason, options) {
   return item;
 }
 
-function p3CleanupBackups_(ss) {
+/**
+ * 作った控えを一覧に入れ、古い世代を片づけます。
+ *
+ * 一覧は「読んで、足して、書く」ので、ほかの画面で同時に作った控えが一覧から落ちないよう、
+ * 鍵を取ってから読み直します。
+ */
+function p3RegisterBackup_(ss, item, meta) {
+  p3WithUserLock_(20000, () => {
+    const sorted = p3SortBackups_([item].concat(p3GetBackupIndex_(ss, true)));
+    p3MetaSetAll_(ss, Object.assign(
+      { backupIndex: JSON.stringify(sorted.keep), lastBackupAt: item.createdAt, lastBackupId: item.id }, meta));
+    p3TrashBackups_(sorted.remove);
+  });
+}
+
+/** 控えの一覧を、残すものと片づけるものに分けます。 */
+function p3SortBackups_(items) {
   const now = Date.now();
   const threshold = now - P3_BACKUP_RETENTION_DAYS_ * 86400000;
-  const list = p3GetBackupIndex_(ss)
+  const list = items
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
   const keep = [];
@@ -91,12 +100,27 @@ function p3CleanupBackups_(ss) {
     if (counted < P3_BACKUP_MAX_COUNT_ && created >= threshold) { keep.push(item); counted++; }
     else remove.push(item);
   });
+  return { keep, remove };
+}
 
-  remove.forEach(item => {
+/** 片づける控えを、ドライブのごみ箱へ入れます。 */
+function p3TrashBackups_(items) {
+  items.forEach(item => {
     try { driveSetTrashed_(item.id, true); } catch (e) {}
   });
-  p3SetBackupIndex_(ss, keep);
-  return remove.length;
+}
+
+/** 古い世代を片づけます。片づけるものが無ければ、何も書きません。 */
+function p3CleanupBackups_(ss) {
+  if (p3SortBackups_(p3GetBackupIndex_(ss)).remove.length === 0) return 0;
+  // 一覧は「読んで、除いて、書く」ので、鍵を取ってから読み直す（p3RegisterBackup_ と同じ）。
+  // 取れなければ、次に一覧を開いたときでよい
+  return p3TryWithUserLock_(1000, () => {
+    const sorted = p3SortBackups_(p3GetBackupIndex_(ss, true));
+    p3SetBackupIndex_(ss, sorted.keep);
+    p3TrashBackups_(sorted.remove);
+    return sorted.remove.length;
+  }, 0);
 }
 
 /** 未設定は有効扱い。明示的に '0' を保存したときだけ日次バックアップを止める。 */
@@ -104,25 +128,44 @@ function p3IsDailyBackupEnabled_(ss) {
   return p3MetaGet_(ss, 'dailyBackupEnabled') !== '0';
 }
 
+/** 「いま作っている」という印を信じる長さ（ミリ秒）。途中で落ちた実行の印が、いつまでも残らないように。 */
+const P3_DAILY_BACKUP_CLAIM_MS_ = 10 * 60000;
+
+/**
+ * その日の自動バックアップを、まだなら作ります。
+ *
+ * 複数タブ・複数端末から同時にアプリを開くと、「本日分の有無を確認 → 作成 → 日付を記録」の
+ * 間に別の実行が割り込み、同じ日の控えが重複して作られる。かといって、作り終えるまで鍵を
+ * 持っていると、シートを写す何秒ものあいだ、週案の保存が待たされて失敗する。
+ * そこで、鍵の中では「いま作っている」という印だけを付け、写すのは鍵の外で行う。
+ */
 function p3MaybeCreateDailyBackup_() {
   const ss = getSs_();
-  if (!p3IsDailyBackupEnabled_(ss)) return { created: false, backup: null, reason: 'disabled' };
-  const lastDaily = p3MetaGet_(ss, 'lastDailyBackupDate');
   const today = p3TodayKey_();
-  if (lastDaily === today) return { created: false, backup: null, reason: 'already' };
+  const skipped = reason => ({ created: false, backup: null, reason });
+  if (!p3IsDailyBackupEnabled_(ss)) return skipped('disabled');
+  if (p3MetaGet_(ss, 'lastDailyBackupDate') === today) return skipped('already');
 
-  // 複数タブ・複数端末から同時にアプリを開くと「本日分の有無を確認 → 作成 → 日付を記録」
-  // の間に別実行が割り込み、同じ日のバックアップが重複して作られていた。ロックで囲って
-  // 直列化する。取得できなければ別実行が本日分を作成中なので、待たずに諦めてよい。
-  return p3TryWithUserLock_(20000, () => {
-    // ロック待ちの間に別実行が作り終えている場合があるため、取得後に読み直す。
-    if (p3MetaGet_(ss, 'lastDailyBackupDate') === today) {
-      return { created: false, backup: null, reason: 'already' };
-    }
-    const backup = p3CreateFullBackup_('1日1回の自動バックアップ');
-    p3MetaSet_(ss, 'lastDailyBackupDate', today);
+  // 取れなければ別の実行が動いているので、待ち続けずにあきらめてよい（次に開いたときに作る）
+  const reason = p3TryWithUserLock_(5000, () => {
+    // ロック待ちの間に別実行が作り終えている場合があるため、取得後に読み直す
+    if (p3MetaGet_(ss, 'lastDailyBackupDate', true) === today) return 'already';
+    const startedAt = Date.parse(p3MetaGet_(ss, 'dailyBackupStartedAt')) || 0;
+    if (Math.abs(Date.now() - startedAt) < P3_DAILY_BACKUP_CLAIM_MS_) return 'busy';
+    p3MetaSet_(ss, 'dailyBackupStartedAt', p3NowIso_());
+    return '';
+  }, 'busy');
+  if (reason) return skipped(reason);
+
+  try {
+    const backup = p3CreateFullBackup_('1日1回の自動バックアップ',
+      { meta: { lastDailyBackupDate: today, dailyBackupStartedAt: '' } });
     return { created: true, backup, reason: 'created' };
-  }, { created: false, backup: null, reason: 'busy' });
+  } catch (e) {
+    // 次に開いたとき、印が古くなるのを待たずに、やり直せるように
+    try { p3MetaSet_(ss, 'dailyBackupStartedAt', ''); } catch (metaError) {}
+    throw e;
+  }
 }
 
 function setDailyBackupEnabledFromWeb(enabled) {

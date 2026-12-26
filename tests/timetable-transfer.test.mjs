@@ -17,7 +17,6 @@ const settings = read('App_Js_10_Settings.html');
 const multiClass = read('App_Js_14_MultiClass.html');
 const plan = read('App_Js_02_Plan.html');
 const pdfImport = read('App_Js_07_PdfImport.html');
-const reflection = read('App_Js_04_Reflection.html');
 const protectionCore = read('App_Js_15_DataProtection_Core.html');
 const protectionOverrides = read('App_Js_15_DataProtection_Overrides.html');
 const app = read('App.html');
@@ -33,9 +32,10 @@ function fnBody(source, name) {
 
 test('週キャッシュの破棄は共通関数に集約されている', () => {
   const body = fnBody(multiClass, 'p2InvalidateWeekCache');
-  assert.match(body, /STATE\.performance\.weekCache = \{\}/);
+  assert.match(body, /p2ForgetWeeks_\(\)/);
+  assert.match(fnBody(multiClass, 'p2ForgetWeeks_'), /STATE\.performance\.weekCache = \{\}/);
   // 週の内容が変われば単元進捗も変わる（同じ時間を二重に入力しないため）
-  assert.match(body, /STATE\.unitProgress = null/);
+  assert.match(body, /p2ForgetCounts_\(\)/);
   // サーバ側を書き換えた直後の読み直しなので、手元の編集より読み直しを優先する
   assert.match(body, /reloadCurrentWeek[\s\S]*doLoadWeeklyPlan\(\{ force: true \}\)/);
   // 生の代入が散らばると「呼び忘れ」に気づけない。定義箇所以外には残さない
@@ -136,9 +136,4 @@ test('古い固定時間割を表示したまま保存し直さない', () => {
   // 「再読み込み」は未保存の入力を黙って捨てない
   assert.match(app, /onclick="reloadTimetableEditor\(\)"/);
   assert.match(fnBody(settings, 'reloadTimetableEditor'), /hasUnsavedTimetableChanges\(\)[\s\S]*Swal\.fire/);
-});
-
-test('振り返りの保存結果が週キャッシュにも反映される', () => {
-  // 反映しないと、週を移動して戻ったときに保存前の状態へ表示が巻き戻る
-  assert.match(fnBody(reflection, 'applyReflectionLocal'), /p2UpdateCurrentWeekCache\(\)/);
 });

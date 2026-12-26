@@ -15,7 +15,7 @@ function p3ListSnapshotFirstRows_(ss) {
   // シートの表示形式を取りに行き、それだけで往復1回ぶん増える（実測で約31KB）。
   // この列構成はシート作成時にこちらで決めているので、調べるまでもない。
   return sheet.getValuesToEnd(2, 1, P3_SNAPSHOT_META_WIDTH_,
-    { dateColumns: P3_SNAPSHOT_DATE_COLUMNS_ })
+    { dateColumns: P3_SNAPSHOT_DATE_COLUMNS_, reuse: true })
     .map((row, index) => ({ row, sheetRow: index + 2 }))
     .filter(item => Number(item.row[7]) === 1);
 }
@@ -110,12 +110,16 @@ function p3CleanupAutoSnapshotsForScope_(ss, scope) {
       && String(item.row[5]).indexOf('自動: 週案保存前') === 0)
     .sort((a, b) => new Date(b.row[1]).getTime() - new Date(a.row[1]).getTime());
   const removeIds = new Set(firstRows.slice(P3_AUTO_SNAPSHOT_MAX_PER_SCOPE_).map(item => String(item.row[0])));
-  if (!removeIds.size || sheet.getLastRow() < 2) return 0;
-  const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getDisplayValues();
-  for (let i = values.length - 1; i >= 0; i--) {
-    if (removeIds.has(String(values[i][0]))) sheet.deleteRow(i + 2);
-  }
+  if (!removeIds.size) return 0;
+  p3DeleteSnapshotRows_(sheet, removeIds);
   return removeIds.size;
+}
+
+/** 復元ポイントを ID で消します（ロックの中で呼ぶこと。いくつあっても、まとめて1回の通信）。 */
+function p3DeleteSnapshotRows_(sheet, ids) {
+  const values = sheet.getValuesToEnd(2, 1, P3_SNAPSHOT_META_WIDTH_,
+    { dateColumns: P3_SNAPSHOT_DATE_COLUMNS_, reuse: true });
+  p3DeleteRows_(sheet, p3RowNumbersOfSnapshots_(values, ids));
 }
 
 function p3CreateSnapshot_(type, scope, label, payload) {
@@ -173,13 +177,23 @@ function p3SnapshotWeekRows_(sheet, cols, monday, rowByDate, label) {
 
 function p3CleanupSnapshots_(ss) {
   const sheet = p3EnsureInternalSheets_(ss).snapshots;
-  // 日付列を渡す理由は p3ListSnapshotFirstRows_ と同じ（表示形式の調査を省く）
-  const values = sheet.getValuesToEnd(2, 1, P3_SNAPSHOT_META_WIDTH_,
-    { dateColumns: P3_SNAPSHOT_DATE_COLUMNS_ });
-  if (values.length === 0) return 0;
+  return p3CleanupRows_(sheet, reuse => {
+    // 日付列を渡す理由は p3ListSnapshotFirstRows_ と同じ（表示形式の調査を省く）
+    const values = sheet.getValuesToEnd(2, 1, P3_SNAPSHOT_META_WIDTH_,
+      { dateColumns: P3_SNAPSHOT_DATE_COLUMNS_, reuse: reuse });
+    return p3RowNumbersOfSnapshots_(values, p3UnneededSnapshotIds_(values));
+  });
+}
+
+/**
+ * 期限の切れた復元ポイントと、件数の上限をこえた古い自動の復元ポイントを選びます。
+ * @param {Array[]} values 復元ポイントのシートの2行目から（内容の手前まで）
+ * @returns {Set<string>} 復元ポイントのID
+ */
+function p3UnneededSnapshotIds_(values) {
   const now = Date.now();
   const firstRows = values
-    .map((row, index) => ({ row, sheetRow: index + 2 }))
+    .map(row => ({ row }))
     .filter(item => Number(item.row[7]) === 1)
     .sort((a, b) => new Date(b.row[1]).getTime() - new Date(a.row[1]).getTime());
 
@@ -208,12 +222,14 @@ function p3CleanupSnapshots_(ss) {
       expiredIds.add(String(item.row[0]));
     }
   });
-  if (expiredIds.size === 0) return 0;
+  return expiredIds;
+}
 
-  for (let i = values.length - 1; i >= 0; i--) {
-    if (expiredIds.has(String(values[i][0]))) sheet.deleteRow(i + 2);
-  }
-  return expiredIds.size;
+/** 復元ポイントの行番号（1つが何行かに分かれていることもある）。 */
+function p3RowNumbersOfSnapshots_(values, ids) {
+  const rows = [];
+  values.forEach((row, index) => { if (ids.has(String(row[0]))) rows.push(index + 2); });
+  return rows;
 }
 
 function p3ReadSnapshot_(snapshotId) {

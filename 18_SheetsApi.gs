@@ -108,7 +108,8 @@ let SHEETS_FETCH_LOG_ = [];
 
 /**
  * 通信の中身を、人が読める短い名前にします。
- * スプレッドシートIDとアクセストークンは名前に入れません。
+ * スプレッドシートIDとアクセストークンは名前に入れません。学級のシートの名前（データベース_5の1 など）も、
+ * 学級名が分かるので、伏せます。この名前は、画面の開発者コンソールに出ます。
  * @param {string} url
  * @param {Object} options
  * @returns {string}
@@ -123,7 +124,8 @@ function sheetsFetchLabel_(url, options) {
   }
   const matched = /\/values\/([^?]+)/.exec(text);
   if (matched) {
-    const range = decodeURIComponent(matched[1]).replace(/:append$/, '');
+    const range = decodeURIComponent(matched[1]).replace(/:append$/, '')
+      .replace(new RegExp(SHEET_NAME_DATABASE + "_[^'!]*"), SHEET_NAME_DATABASE + '_*');
     if (text.indexOf(':append') >= 0) return '追記 ' + range;
     if (method === 'put') return '書き ' + range;
     return '読み ' + range;
@@ -188,6 +190,15 @@ function sheetsDropCachedMeta_(id) {
   try {
     tCacheRemove_(sheetsMetaCacheKey_(id));
   } catch (e) { /* 消せなくても、TTL で消える */ }
+}
+
+/**
+ * 断られた通信の相手について、持ち越したシート構成を捨てます。効くのは、次の実行から。
+ * この実行の中では変えない。途中で変わると、学級を確かめたあとに、別の学級のシートへ書いてしまう。
+ * @param {string} url Sheets API の URL
+ */
+function sheetsForgetMeta_(url) {
+  sheetsDropCachedMeta_(decodeURIComponent(url.slice(SHEETS_API_BASE.length + 1).split(/[/:?]/)[0]));
 }
 
 // ============================================================
@@ -261,6 +272,9 @@ function sheetsFetch_(url, options, movesRows) {
         const parsed = JSON.parse(message);
         if (parsed && parsed.error && parsed.error.message) message = parsed.error.message;
       } catch (ignore) { /* JSON でなければ本文をそのまま使う */ }
+      // 覚えているシートの一覧が古かった（シートが直接消された・名前が変わった）。次は取り直す。
+      // 何番めの範囲かを、前に書いてくることがある
+      if (/Unable to parse range/.test(message)) sheetsForgetMeta_(url);
       // 「API がオンになっていない」「混み合っている」は、権限の問題と紛らわしいので言い換える
       throw new Error(describeApiDisabledError_('Google Sheets API', code, message));
     }
@@ -276,12 +290,50 @@ function sheetsFetch_(url, options, movesRows) {
  * @returns {Object}
  */
 function sheetsBatchUpdate_(spreadsheetId, requests) {
+  if (SHEETS_LOOKS_ && SHEETS_LOOKS_.id === spreadsheetId && requests.every(sheetsIsLook_)) {
+    SHEETS_LOOKS_.requests.push.apply(SHEETS_LOOKS_.requests, requests);
+    return { replies: requests.map(() => ({})) };
+  }
   const movesRows = requests.some(item => item.insertDimension || item.deleteDimension || item.moveDimension);
   return sheetsFetch_(`${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
     method: 'post',
     contentType: 'application/json',
     payload: JSON.stringify({ requests: requests })
   }, movesRows);
+}
+
+/** ためている見た目の命令。{ id: スプレッドシートの ID, requests: Object[] }。ためていなければ null。 */
+let SHEETS_LOOKS_ = null;
+
+/** 中身も名前も変えない、見た目だけの命令か（マスの書式・列の幅・見出しの固定）。 */
+function sheetsIsLook_(request) {
+  return !!(request.repeatCell || request.updateDimensionProperties
+    || (request.updateSheetProperties
+      && request.updateSheetProperties.fields === 'gridProperties.frozenRowCount'));
+}
+
+/**
+ * fn の中で付けた見た目を、**1回の通信に**まとめて送ります。
+ *
+ * 書式は、付ける所ごとに1回の通信になる。シート4枚の見出しをそろえるだけで22回になり、
+ * その日はじめての保存が、そのぶん待たされていた。
+ * ためるのは見た目だけで、中身を書く命令や、返事が要る命令は、いままでどおりその場で送る。
+ * @param {string} spreadsheetId
+ * @param {function(): *} fn
+ * @returns {*} fn の返り値
+ */
+function sheetsLooksTogether_(spreadsheetId, fn) {
+  if (SHEETS_LOOKS_) return fn();
+  const looks = { id: spreadsheetId, requests: [] };
+  SHEETS_LOOKS_ = looks;
+  let result;
+  try {
+    result = fn();
+  } finally {
+    SHEETS_LOOKS_ = null;
+  }
+  if (looks.requests.length > 0) sheetsBatchUpdate_(spreadsheetId, looks.requests);
+  return result;
 }
 
 // ============================================================
@@ -634,6 +686,44 @@ function sheetsOpenById_(spreadsheetId) {
     },
 
     /**
+     * 何枚かのシートの、決まった場所だけを、**1回の通信で**読んでおきます。
+     *
+     * 続く `getRange(...)` の読み取りと、`reuse` を付けた `getValuesToEnd` は、ここで読んだ
+     * ものから切り出されるので、通信になりません（そのシートに何か書くと、忘れます）。
+     * 1枚でも見つからないと、Sheets API は全体をエラーにします。在るシートだけを渡すこと。
+     * @param {Array<{sheetName: string, row: number, column: number, numRows: (number|undefined),
+     *   numColumns: number}>} specs `numRows` を省くと、データのある所まで
+     * @param {Object} [options] `options.formatted` で、画面に見えている文字
+     */
+    prefetchRanges_: function (specs, options) {
+      if (specs.length === 0) return;
+      const formatted = !!(options && options.formatted);
+      const ranges = specs.map(spec => {
+        const from = sheetsColumnLetter_(spec.column) + spec.row;
+        const to = sheetsColumnLetter_(spec.column + spec.numColumns - 1)
+          + (spec.numRows ? spec.row + spec.numRows - 1 : '');
+        return 'ranges=' + encodeURIComponent(`${sheetsQuoteTitle_(spec.sheetName)}!${from}:${to}`);
+      }).join('&');
+      const query = formatted
+        ? 'valueRenderOption=FORMATTED_VALUE'
+        : 'valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER';
+      const result = sheetsFetch_(
+        `${SHEETS_API_BASE}/${encodeURIComponent(id)}/values:batchGet?${ranges}&${query}`);
+      specs.forEach((spec, index) => {
+        const lines = (((result.valueRanges || [])[index]) || {}).values || [];
+        const grid = state.grids[spec.sheetName] || (state.grids[spec.sheetName] = {});
+        if (!grid.windows) grid.windows = [];
+        grid.windows.push({
+          formatted: formatted,
+          row: spec.row, column: spec.column,
+          numRows: spec.numRows || lines.length, numColumns: spec.numColumns,
+          toEnd: !spec.numRows,
+          data: sheetsPlaceValues_(lines, spec.row, spec.column)
+        });
+      });
+    },
+
+    /**
      * 離れた場所を、**1回の通信で**まとめて書きます。文字は打ったとおりに置きます（`RAW`）。
      * 1か所でも書けない場所（無いシート・シートの外）があると、どこも書かれません。
      * @param {Array<{sheetName: string, row: number, column: number, values: Array[]}>} blocks
@@ -688,6 +778,15 @@ function sheetsOpenById_(spreadsheetId) {
       return grid && grid.values && !grid.dirty ? grid.values : null;
     },
 
+    /**
+     * 返事に入っていたシートの情報から、Sheet 相当のオブジェクトを作ります（通信しません）。
+     * @param {Object} properties Sheets API の SheetProperties
+     */
+    adoptSheet_: function (properties) {
+      invalidateMeta();
+      return sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta);
+    },
+
     /** @returns {Object[]} 並び順どおりの Sheet 相当のオブジェクト */
     getSheets: function () {
       return (meta().sheets || [])
@@ -712,9 +811,31 @@ function sheetsOpenById_(spreadsheetId) {
         properties.gridProperties = { rowCount: options.rowCount, columnCount: options.columnCount };
       }
       const result = sheetsBatchUpdate_(id, [{ addSheet: { properties: properties } }]);
+      return spreadsheet.adoptSheet_(result.replies[0].addSheet.properties);
+    },
+
+    /**
+     * よそから写してきたシート（`copyTo` の返り値）の名前と、隠すかどうかを決めて、
+     * 要らないシートを消します。**何枚でも1回の通信です。** 1つでも断られると、どれも行われません。
+     *
+     * いったん全部を仮の名前にしてから、決めた名前にします。写したシートには自動で
+     * 「〇〇 のコピー」のような名前が付くので、もとからその名前のシートがあると、ぶつかるためです。
+     * @param {Array<{sheet: Object, name: string, hidden: boolean}>} list
+     * @param {Object[]} unneeded 消すシート
+     */
+    settleCopies_: function (list, unneeded) {
+      const rename = (sheet, properties, fields) => ({
+        updateSheetProperties: {
+          properties: Object.assign({ sheetId: sheet.getSheetId() }, properties), fields: fields
+        }
+      });
+      const all = unneeded.concat(list.map(item => item.sheet));
+      sheetsBatchUpdate_(id, all.map((sheet, index) => rename(sheet, { title: '__copy_' + index }, 'title'))
+        .concat(
+          list.map(item => rename(item.sheet, { title: item.name, hidden: !!item.hidden }, 'title,hidden')),
+          unneeded.map(sheet => ({ deleteSheet: { sheetId: sheet.getSheetId() } }))));
+      all.forEach(sheet => { delete state.grids[sheet.getName()]; });
       invalidateMeta();
-      const added = result.replies[0].addSheet.properties;
-      return sheetsMakeSheet_(spreadsheet, state, added, invalidateMeta);
     },
 
     /**
@@ -754,6 +875,17 @@ function sheetsCreate_(title, timeZone) {
 // ============================================================
 // ===== Sheet =====
 // ============================================================
+
+/** 取れた値を、シート全体での座標に置き直します。 */
+function sheetsPlaceValues_(values, row, column) {
+  const placed = [];
+  (values || []).forEach((line, offset) => {
+    const target = [];
+    line.forEach((value, index) => { target[column - 1 + index] = value; });
+    placed[row - 1 + offset] = target;
+  });
+  return placed;
+}
 
 /**
  * Sheet 相当のオブジェクトを作ります。
@@ -839,6 +971,12 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
     return g.windows;
   }
 
+  /** シートをまるごと読んであれば、その中身。書いたあとは読み直しが要るので（dirty）、使わない。 */
+  function whole_(formatted) {
+    const g = grid();
+    return formatted ? g.display : (g.dirty ? null : g.values);
+  }
+
   /** 要求された矩形を丸ごと含んでいる読み取り済みの範囲を探します。 */
   function findWindow_(row, column, numRows, numColumns, formatted) {
     return windows_().filter(w => w.formatted === formatted
@@ -846,19 +984,12 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
       && w.column <= column && w.column + w.numColumns >= column + numColumns)[0] || null;
   }
 
-  /** 取れた値を、シート全体での座標に置き直します。 */
-  function placeValues_(values, row, column) {
-    const placed = [];
-    (values || []).forEach((line, offset) => {
-      const target = [];
-      line.forEach((value, index) => { target[column - 1 + index] = value; });
-      placed[row - 1 + offset] = target;
-    });
-    return placed;
-  }
-
-  /** A1 記法（シート名つき）を組み立てます。`numRows` が null なら末尾を開けます。 */
+  /**
+   * A1 記法（シート名つき）を組み立てます。`numRows` が null なら末尾を開けます。
+   * `numColumns` が Infinity なら、行をまるごと（「1:1」の形。右端までで、幅は言わない）。
+   */
   function rangeA1_(row, column, numRows, numColumns) {
+    if (numColumns === Infinity) return `${sheetsQuoteTitle_(props.title)}!${row}:${row + numRows - 1}`;
     const from = `${sheetsColumnLetter_(column)}${row}`;
     const to = sheetsColumnLetter_(column + numColumns - 1) + (numRows === null ? '' : (row + numRows - 1));
     return `${sheetsQuoteTitle_(props.title)}!${from}:${to}`;
@@ -879,12 +1010,13 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
    * `getRange(...).getValues()` が通信なしで切り出せます。
    *
    * @param {Array<{row: number, column: number, numRows: number, numColumns: number}>} specs
+   *   `numColumns` を Infinity にすると、右端まで（列の数を知らなくてよい）
    * @param {boolean} [formatted] 画面に見えている文字列で欲しいか
    */
   function prefetchRanges_(specs, formatted) {
     const wanted = (specs || []).filter(spec => spec && spec.numRows > 0 && spec.numColumns > 0
       && !findWindow_(spec.row, spec.column, spec.numRows, spec.numColumns, !!formatted));
-    if (wanted.length === 0) return;
+    if (wanted.length === 0 || whole_(!!formatted)) return;
     if (wanted.length === 1) {
       window_(wanted[0].row, wanted[0].column, wanted[0].numRows, wanted[0].numColumns, !!formatted);
       return;
@@ -902,7 +1034,7 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
         formatted: !!formatted,
         row: spec.row, column: spec.column,
         numRows: spec.numRows, numColumns: spec.numColumns,
-        data: placeValues_(valueRange.values, spec.row, spec.column)
+        data: sheetsPlaceValues_(valueRange.values, spec.row, spec.column)
       });
     });
   }
@@ -925,9 +1057,7 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
    * @returns {Array[]} シート全体と同じ座標の疎な二次元配列
    */
   function window_(row, column, numRows, numColumns, formatted) {
-    const g = grid();
-    // 全体を持っているならそれが最も安い（書き込み後は読み直しが要るので dirty は除く）
-    const whole = formatted ? g.display : (g.dirty ? null : g.values);
+    const whole = whole_(formatted); // 全体を持っているなら、それが最も安い
     if (whole) return whole;
 
     const found = findWindow_(row, column, numRows, numColumns, formatted);
@@ -936,7 +1066,7 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
     const result = sheetsFetch_(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/` +
       `${encodeURIComponent(rangeA1_(row, column, numRows, numColumns))}?${readQuery_(formatted)}`);
-    const placed = placeValues_(result.values, row, column);
+    const placed = sheetsPlaceValues_(result.values, row, column);
     windows_().push({ formatted, row, column, numRows, numColumns, data: placed });
     return placed;
   }
@@ -958,18 +1088,24 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
    * @param {number} column 1始まり
    * @param {number} numColumns
    * @param {boolean} formatted 画面に見えている文字列で欲しいか
+   * @param {boolean} reuse この実行の中で、末尾まで読んだものがあれば、それで足りるか
    * @returns {number} 返ってきた行数（0 ならデータなし）
    */
-  function windowToEnd_(startRow, column, numColumns, formatted) {
+  function windowToEnd_(startRow, column, numColumns, formatted, reuse) {
     const g = grid();
     const whole = formatted ? g.display : (g.dirty ? null : g.values);
     if (whole) return Math.max(0, whole.length - startRow + 1);
+    const known = reuse && windows_().filter(w => w.toEnd && w.formatted === formatted && w.row <= startRow
+      && w.column <= column && w.column + w.numColumns >= column + numColumns)[0];
+    if (known) return Math.max(0, known.row + known.numRows - startRow);
 
     const result = sheetsFetch_(
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/` +
       `${encodeURIComponent(rangeA1_(startRow, column, null, numColumns))}?${readQuery_(formatted)}`);
 
     const lines = result.values || [];
+    // 前に末尾まで読んだものは、古い。残しておくと、あとの読み取りがそちらから切り出される
+    grid().windows = windows_().filter(w => !w.toEnd);
     if (lines.length === 0) return 0;
 
     // 続く getRange(...).getValues() がこのキャッシュに当たるようにする
@@ -977,7 +1113,8 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
       formatted: formatted,
       row: startRow, column: column,
       numRows: lines.length, numColumns: numColumns,
-      data: placeValues_(lines, startRow, column)
+      toEnd: true,
+      data: sheetsPlaceValues_(lines, startRow, column)
     });
     return lines.length;
   }
@@ -1125,7 +1262,8 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
      * @param {number} column 1始まり
      * @param {number} numColumns
      * @param {Object} [options] `options.formatted` で表示文字列、
-     *   `options.dateColumns` で日付として読む列（1始まり）
+     *   `options.dateColumns` で日付として読む列（1始まり）、
+     *   `options.reuse` で、この実行の中でもう読んであれば読み直さない（書いたあとは読み直す）
      * @returns {Array[]} 矩形の二次元配列（データが無ければ空配列）
      */
     /**
@@ -1139,9 +1277,23 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
       return sheet;
     },
 
+    /**
+     * 1行を、右端まで読みます。見出しの行を読むのに使います。
+     *
+     * 列の数（`getMaxColumns()`）は、覚えているシート構成（最大5分前）のものです。先生が
+     * スプレッドシートに列を足した直後に、その数で読むと、右端の見出しを読み落とします。
+     * @param {number} row 1始まり
+     * @param {Object} [options] `options.formatted` で表示文字列
+     * @returns {Array} 値のある右端の列まで（何も無ければ空配列）
+     */
+    getWholeRow_: function (row, options) {
+      const data = window_(row, 1, 1, Infinity, !!(options && options.formatted));
+      return (data[row - 1] || []).slice();
+    },
+
     getValuesToEnd: function (startRow, column, numColumns, options) {
       const formatted = !!(options && options.formatted);
-      const rows = windowToEnd_(startRow, column, numColumns, formatted);
+      const rows = windowToEnd_(startRow, column, numColumns, formatted, !!(options && options.reuse));
       if (rows <= 0) return [];
       const range = sheet.getRange(startRow, column, rows, numColumns);
       return formatted ? range.getDisplayValues() : range.getValues(options);
@@ -1289,6 +1441,28 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
       invalidateMeta();
       growGrid_('rowCount', added);
       return sheet;
+    },
+
+    /**
+     * シートが小さくて入りきらなければ、行・列を足します。
+     *
+     * 先生がシートの空いた行や列を消したあとは、いちばん下（右）の次が、シートの外になります。
+     * 覚えている大きさは古いことがあるので、読み直してくらべます。
+     * @param {number} rowCount 要る行の数
+     * @param {number} columnCount 要る列の数
+     * @returns {boolean} 足したか
+     */
+    makeRoom_: function (rowCount, columnCount) {
+      spreadsheet.refresh_();
+      const now = spreadsheet.getSheetByName(props.title);
+      if (!now) return false;
+      const rows = rowCount - now.getMaxRows();
+      const columns = columnCount - now.getMaxColumns();
+      if (rows > 0) now.insertRowsAfter(now.getMaxRows(), rows);
+      if (columns > 0) now.insertColumnsAfter(now.getMaxColumns(), columns);
+      growGrid_('rowCount', now.getMaxRows() - sheet.getMaxRows());
+      growGrid_('columnCount', now.getMaxColumns() - sheet.getMaxColumns());
+      return rows > 0 || columns > 0;
     },
 
     /**
@@ -1474,9 +1648,7 @@ function sheetsMakeSheet_(spreadsheet, state, properties, invalidateMeta) {
           contentType: 'application/json',
           payload: JSON.stringify({ destinationSpreadsheetId: destination.getId() })
         });
-      // コピー先の構成が変わったので、そちら側のシート一覧を取り直させる
-      destination.refresh_();
-      return destination.getSheets().filter(s => s.getSheetId() === copied.sheetId)[0];
+      return destination.adoptSheet_(copied);
     },
 
     /**
@@ -1691,7 +1863,7 @@ function sheetsMakeRange_(sheet, api, row, column, numRows, numColumns) {
         return v === undefined || v === null ? '' : v;
       }));
 
-      const result = sheetsFetch_(
+      const put = () => sheetsFetch_(
         `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(a1(true))}` +
         `?valueInputOption=${literal ? 'RAW' : 'USER_ENTERED'}&includeValuesInResponse=true` +
         '&responseValueRenderOption=UNFORMATTED_VALUE&responseDateTimeRenderOption=SERIAL_NUMBER', {
@@ -1699,6 +1871,14 @@ function sheetsMakeRange_(sheet, api, row, column, numRows, numColumns) {
           contentType: 'application/json',
           payload: JSON.stringify({ values: payload })
         });
+      let result;
+      try {
+        result = put();
+      } catch (e) {
+        // シートの外に書こうとして断られた。広げてから、もう一度だけ書く
+        if (!ocIsMissingRangeError_(e) || !sheet.makeRoom_(row + numRows - 1, column + numColumns - 1)) throw e;
+        result = put();
+      }
 
       applyDateFormats(dateColumnOffsets);
 

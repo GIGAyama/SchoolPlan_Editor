@@ -656,6 +656,7 @@
         }
         // 既定値は「次に指導する時間目」。未指定なら従来どおり1時間目。
         var defaultHour = Math.min(Math.max(parseInt(nextHour, 10) || 1, 1), maxHour);
+        p2PrepareActivities_(subject, unitName); // 時間目をえらんでいるあいだに読んでおく
 
         Swal.fire({
             title: escHtml(unitName),
@@ -673,34 +674,26 @@
             if (!result.isConfirmed) return;
             var hourNum = parseInt(result.value, 10);
 
-            // 単元名セルに入力
-            var unitEl = document.querySelector('[data-field="unit"][data-day="' + dayIdx + '"][data-period="' + pIdx + '"]');
-            if (unitEl) unitEl.value = unitName + ' ' + hourNum + '/' + maxHour;
+            var cell = '[data-day="' + dayIdx + '"][data-period="' + pIdx + '"]';
+            var unitEl = document.querySelector('[data-field="unit"]' + cell);
+            var contentEl = document.querySelector('[data-field="content"]' + cell);
+            if (!unitEl || !contentEl) return;
+            var unitText = unitName + ' ' + hourNum + '/' + maxHour;
+            var contentBefore = contentEl.value;
+            unitEl.value = unitText;
 
-            // 学習活動はサーバから取りにいく。その往復（1〜3秒）のあいだに先生が
-            // 同じ欄へ書き足していることがあるため、出したときの値を控えておく。
-            var contentBefore = null;
-            var contentAtRequest = document.querySelector('[data-field="content"][data-day="' + dayIdx + '"][data-period="' + pIdx + '"]');
-            if (contentAtRequest) contentBefore = contentAtRequest.value;
-
-            // サーバーから学習活動を取得してcontentに入力
-            google.script.run
-                .withSuccessHandler(function (res) {
-                    if (res.success) {
-                        var contentEl = document.querySelector('[data-field="content"][data-day="' + dayIdx + '"][data-period="' + pIdx + '"]');
-                        // 往復のあいだに書き換わっていたら、その手入力を残す
-                        if (contentEl && contentEl.value === contentBefore) {
-                            contentEl.value = res.activity || '';
-                            autoResizeTextarea(contentEl);
-                        }
-                        // 入力できたことはセルを見れば分かる。往復のあとに遅れて出る
-                        // 成功トーストは、次のコマの操作へ割り込むだけなので出さない。
-                    }
-                })
-                .withFailureHandler(function (e) {
-                    showToast('error', '学習活動の取得に失敗: ' + e.message);
-                })
-                .getActivityFromMaster(subject, unitName, hourNum);
+            // 学習活動は、たいていもう届いている。まだなら、届いたところで入れる
+            p2WithActivity_(subject, unitName, hourNum, function (activity) {
+                if (activity === null) {
+                    showToast('error', '学習活動を読み込めませんでした。もう一度、単元をえらんでください。');
+                    return;
+                }
+                if (isFieldGone_(contentEl)) return;
+                // 待つあいだに先生が書き足した・コマを入れかえたなら、そのままにする
+                if (contentEl.value !== contentBefore || unitEl.value !== unitText) return;
+                contentEl.value = activity;
+                autoResizeTextarea(contentEl);
+            });
         });
     }
 
@@ -747,23 +740,12 @@
     }
 
     // ===== タスク選択（教科名が空の時間・空き時間の内容入力） =====
-    /** タスクが未読込の場合はサーバーから取得し、その後にcbを実行します。 */
+    /** タスクがそろってから、cb を呼びます。 */
     function withTasksLoaded(cb) {
-        if (STATE.taskDataLoaded && STATE.allTaskData) { cb(); return; }
-        showToast('info', 'タスクを読み込んでいます...');
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (res.success) {
-                    STATE.allTaskData = res.tasks || [];
-                    STATE.tasks = STATE.allTaskData;
-                    STATE.taskDataLoaded = true;
-                    cb();
-                } else {
-                    showToast('error', 'タスク取得エラー: ' + res.error);
-                }
-            })
-            .withFailureHandler(function (e) { showToast('error', 'タスク取得に失敗: ' + e.message); })
-            .getTasksFromWebApp();
+        p2OpenWhenReady_({ title: 'タスクから選択' }, function (onReady) {
+            if (STATE.taskDataLoaded) onReady(true);
+            else loadTasks(onReady);
+        }, function (isLoaded) { if (isLoaded) cb(); });
     }
 
     /**
@@ -924,26 +906,8 @@
      * @returns {number} 進行中に変えた件数
      */
     function startInsertedTasks_(selectedTasks) {
-        var toStart = selectedTasks.filter(function (t) { return (t.status || '未着手') === '未着手'; });
-        toStart.forEach(function (t) {
-            var prevStatus = t.status || '未着手';
-            t.status = '進行中'; // 楽観的更新
-            google.script.run
-                .withSuccessHandler(function (res) {
-                    if (!res.success) {
-                        showToast('error', 'ステータス更新失敗: ' + (res.error || '不明'));
-                        t.status = prevStatus; // ロールバック
-                        refreshTaskViews();
-                    }
-                })
-                .withFailureHandler(function (e) {
-                    showToast('error', 'ステータス更新失敗: ' + e.message);
-                    t.status = prevStatus; // ロールバック
-                    refreshTaskViews();
-                })
-                .updateTaskStatusFromWebApp(t.id, '進行中');
-        });
-        if (toStart.length > 0) refreshTaskViews();
+        var toStart = selectedTasks.filter(function (t) { return t.status === '未着手'; });
+        toStart.forEach(function (t) { changeTaskStatus_(t.id, '進行中'); });
         return toStart.length;
     }
 
@@ -1111,8 +1075,7 @@
             return;
         }
         setEditMode(true);
-        // 編集モードに入った時点で単元の進捗を先読みしておく（ピッカーを開いた時の待ちを消す）
-        if (typeof prefetchUnitProgress === 'function') prefetchUnitProgress();
+        p2PrepareUnitProgress_(); // まだ読んでいない・だいぶ前に読んだなら、いまのうちに読んでおく
     }
     function cancelEdit() {
         // 送ってある内容は、もうシートに入る。前の内容へ戻して見せると、保存されていないように見える
@@ -1233,7 +1196,20 @@
         if (!days) return false;
         var now = collectCurrentEditData();
         if (!now) return false;
-        return JSON.stringify(now) !== JSON.stringify(days);
+        return typedPartOf_(now) !== typedPartOf_(days);
+    }
+
+    /** 表の入力欄のうち、1日に1つずつあるもの（ほかに、校時ごとの教科・単元・内容がある）。 */
+    var DAY_FIELDS = ['event', 'preclass', 'morning', 'recess1', 'recess2', 'afterschool', 'homework', 'items'];
+
+    /**
+     * 週の中身のうち、表に打って保存する欄だけを、くらべられる文字にします。
+     * 振り返りと週まとめは別に保存する。いっしょにくらべると、それを書いただけで「打った文字がある」ことになる。
+     */
+    function typedPartOf_(days) {
+        return JSON.stringify(days.map(function (day) {
+            return DAY_FIELDS.map(function (field) { return day[field]; }).concat(day.periods);
+        }));
     }
 
     /**
@@ -1255,7 +1231,7 @@
         if (!STATE.weekData) return null;
         return STATE.weekData.days.map(function (day, dayIdx) {
             var newDay = JSON.parse(JSON.stringify(day));
-            ['event', 'preclass', 'morning', 'recess1', 'recess2', 'afterschool', 'homework', 'items'].forEach(function (field) {
+            DAY_FIELDS.forEach(function (field) {
                 var el = document.querySelector('[data-field="' + field + '"][data-day="' + dayIdx + '"]');
                 if (el) newDay[field] = editedValueOf_(el, newDay[field]);
             });
@@ -1282,8 +1258,7 @@
     // days と比べると、それらの操作の結果が“変更なし”に見えて保存されずに消える。
     function hasUnsavedChanges() {
         if (!STATE.editMode || !STATE.weekData) return false;
-        var current = collectCurrentEditData();
-        return JSON.stringify(current) !== JSON.stringify(savedWeekDays());
+        return typedPartOf_(collectCurrentEditData()) !== typedPartOf_(savedWeekDays());
     }
 
     /** 編集を始めた時の週の内容（＝いまシートに入っているはずの内容）を返します。 */
@@ -1495,6 +1470,7 @@
                 var days = collectCurrentEditData();
                 var mutationSeq = weekDaysMutationSeq();
                 if (!beginSaveRequest()) { whenSaveIdle(run); return; }
+                var monday = displayedWeekMondayStr();
                 google.script.run
                     .withSuccessHandler(function (result) {
                         endSaveRequest();
@@ -1520,11 +1496,12 @@
                     })
                     .withFailureHandler(function (e) {
                         endSaveRequest();
+                        p2SaveUnanswered_(monday);
                         markSaveOutcome('error', '保存できませんでした（通信エラー）');
                         showToast('error', '通信エラー: ' + e.message);
                         resolve(false);
                     })
-                    .saveWeeklyPlanDataProtected(displayedWeekMondayStr(), days, STATE.weekData.revision, source, expectedClassSheetName());
+                    .saveWeeklyPlanDataProtected(monday, days, STATE.weekData.revision, source, expectedClassSheetName());
             };
             whenSaveIdle(run);
         });
@@ -1892,13 +1869,22 @@
         STATE.redoStack = [];
     }
 
+    /** 履歴から出した内容の、振り返りだけは、いまのものにします。表とは別に書いて保存するので、表の操作を戻しても変わらない。 */
+    function withReflectionsNow_(days) {
+        STATE.weekData.days.forEach(function (now, i) {
+            days[i].reflection = now.reflection;
+            days[i].reflectionStatus = now.reflectionStatus;
+        });
+        return days;
+    }
+
     function undo() {
         if (!requireEditMode()) return;
         ensureHistoryScope();
         if (STATE.undoStack.length === 0) { showToast('info', '元に戻せる操作がありません'); return; }
         syncEditBufferToState();
         STATE.redoStack.push(JSON.parse(JSON.stringify(STATE.weekData.days)));
-        STATE.weekData.days = STATE.undoStack.pop();
+        STATE.weekData.days = withReflectionsNow_(STATE.undoStack.pop());
         markWeekDaysMutated();
         rerenderGridPreservingFocus();
     }
@@ -1909,7 +1895,7 @@
         if (STATE.redoStack.length === 0) { showToast('info', 'やり直す操作がありません'); return; }
         syncEditBufferToState();
         STATE.undoStack.push(JSON.parse(JSON.stringify(STATE.weekData.days)));
-        STATE.weekData.days = STATE.redoStack.pop();
+        STATE.weekData.days = withReflectionsNow_(STATE.redoStack.pop());
         markWeekDaysMutated();
         rerenderGridPreservingFocus();
     }
@@ -2550,7 +2536,7 @@
                     // 入れると表を描き直す。単元やタスクを選んでいる途中なら、入れる先の欄が無くなってしまう
                     whenNoDialog_(function () {
                         if (!STATE.editMode || STATE.weekLoading
-                            || displayedWeekMondayStr() !== mondayStr || expectedClassSheetName() !== sheetName) {
+                            || displayedWeekMondayStr() !== mondayStr || !isShownClass_(sheetName)) {
                             showToast('info', '編集を終えたか、別の週へ移ったため、単元自動入力の結果は入れませんでした。');
                             return;
                         }
@@ -2613,6 +2599,7 @@
     // ===== 翌週以降を一括自動入力 =====
     async function runBatchAutoFill() {
         if (!STATE.mondayStr) return;
+        var sheetName = expectedClassSheetName(); // 確かめているあいだに、学級が変わるかもしれない
 
         // 編集モード中なら先に保存を促す
         if (STATE.editMode) {
@@ -2675,7 +2662,7 @@
                 showToast('error', '通信エラー: ' + e.message);
                 refresh(); // 答えだけが届かなかったのかもしれない
             })
-            .batchAutoFillFromWeek(mondayStr, expectedClassSheetName());
+            .batchAutoFillFromWeek(mondayStr, sheetName);
     }
 
     // ===== 教科単位で単元・学習内容を前後にずらす =====
@@ -2725,6 +2712,7 @@
         var isThisWeek = STATE.mondayStr <= today && today <= formatDateLocal(friday);
         var startDefault = toDateInputValue(isThisWeek ? today : STATE.mondayStr);
         var endDefault = toDateInputValue(formatDateLocal(friday));
+        var sheetName = expectedClassSheetName();
 
         Swal.fire({
             title: '単元をずらす',
@@ -2777,12 +2765,13 @@
             }
         }).then(function (res) {
             if (res.isConfirmed && res.value) {
-                runShiftLessons(res.value);
+                runShiftLessons(res.value, sheetName);
             }
         });
     }
 
-    async function runShiftLessons(params) {
+    /** @param {string} sheetName どの学級の授業をずらすか（えらびはじめたときの expectedClassSheetName()） */
+    async function runShiftLessons(params, sheetName) {
         // 編集モード中はDBを直接書き換えるため、先に保存を促す（runBatchAutoFill と同じ流儀）
         if (STATE.editMode) {
             var saveFirst = await Swal.fire({
@@ -2825,7 +2814,7 @@
                 refresh(); // 答えだけが届かなかったのかもしれない
             })
             .shiftSubjectLessons(params.subject, params.start, params.end, params.direction, params.count,
-                { renumber: params.renumber, shownSheetName: expectedClassSheetName() });
+                { renumber: params.renumber, shownSheetName: sheetName });
     }
 
 </script>

@@ -15,6 +15,9 @@ export function scriptBody(file) {
   return blocks.join('\n');
 }
 
+/** App.html が読み込む、画面のコードのファイル（読み込む順）。 */
+const pageScripts = () => [...read('App.html').matchAll(/include\('(App_Js_\w+)'\)/g)].map(m => m[1] + '.html');
+
 /** setTimeout を手で進められる時計に差し替える(GASの往復待ちを再現するため)。 */
 export function makeClock() {
   let now = 0;
@@ -27,9 +30,9 @@ export function makeClock() {
       return id;
     },
     clearTimeout(id) { timers.delete(id); },
-    /** 期限の来たタイマーを実行する。ms 省略時は残り全部を順に消化する。 */
-    advance(ms) {
-      const until = ms === undefined ? Infinity : now + ms;
+    /** 時間を進めて、期限の来たタイマーを実行する。省略時は、答えを待つ時間切れ（1分）が来ない長さだけ進める。 */
+    advance(ms = 30 * 1000) {
+      const until = now + ms;
       for (;;) {
         let next = null;
         for (const [id, t] of timers) {
@@ -41,7 +44,7 @@ export function makeClock() {
         now = Math.max(now, next.t.at);
         next.t.fn();
       }
-      if (ms !== undefined) now = until;
+      now = until;
     },
     get pending() { return timers.size; },
     /** いまの時刻（ms）。Date.now() を差し替えて、経過時間を見るコードを動かすのに使う。 */
@@ -79,6 +82,8 @@ export function makeDays(opts = {}) {
  *   options.serverMethods に google.script.run のメソッド名を足すと、その呼び出しも
  *   inflight に積む（既定の一覧に無いものは呼ぶと TypeError になる）。
  *   options.document に tiny-dom.mjs の document を渡すと、画面の部品も本当に組み立てる。
+ *   options.wholePage=true で、App.html が読み込む順に全部のファイルを読む。1つ読むたびに、
+ *   期限の来たタイマーを動かす（ブラウザは、読み込みの途中でもタイマーを動かす）。
  */
 export function bootClient(options = {}) {
   const clock = makeClock();
@@ -86,6 +91,8 @@ export function bootClient(options = {}) {
   const renders = [];
   const inflight = [];
   const windowListeners = new Map(); // window.addEventListener で頼まれたもの
+  const documentListeners = new Map(); // document.addEventListener で頼まれたもの（options.document が無いとき）
+  const listenTo = listeners => (type, fn) => { listeners.set(type, [...(listeners.get(type) || []), fn]); };
 
   const noop = () => {};
   const elementStub = {
@@ -116,7 +123,7 @@ export function bootClient(options = {}) {
     JSON, Math, Date, Promise, Array, Object, String, Number, Boolean, RegExp, Error, Set, Map,
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
     requestAnimationFrame: noop, removeEventListener: noop,
-    addEventListener: (type, fn) => { windowListeners.set(type, [...(windowListeners.get(type) || []), fn]); },
+    addEventListener: listenTo(windowListeners),
     navigator: {},
     localStorage: { getItem: () => null, setItem: noop },
     Swal: {
@@ -125,7 +132,7 @@ export function bootClient(options = {}) {
       mixin: () => ({ fire: () => Promise.resolve({}) })
     },
     document: options.document || {
-      addEventListener: noop, body: elementStub, activeElement: null,
+      addEventListener: listenTo(documentListeners), body: elementStub, documentElement: elementStub, activeElement: null,
       getElementById: () => Object.create(elementStub),
       querySelector: (selector) => queryOne(selector),
       querySelectorAll: () => [],
@@ -139,7 +146,9 @@ export function bootClient(options = {}) {
             withFailureHandler(fn) { return makeRunner({ ...handlers, fail: fn }); }
           };
           const methods = ['saveWeeklyPlanDataV2', 'saveWeeklyPlanDataProtected',
-            'getWeeklyPlanDataV2', 'switchActiveClassFromWeb', 'getMultiClassSettings',
+            'getWeeklyPlanDataV2', 'getWeeklyPlansV2', 'switchActiveClassFromWeb',
+            'getMultiClassSettings', 'getHoursSummaries', 'getHoursViewFromWeb',
+            'getUnitMasterForSuggest', 'getUnitProgressIndexFromWeb', 'getUnitActivitiesFromMaster', 'getUnitMasterData',
             'createMyDatabase', 'getTenantStatus',
             'updateTaskStatusFromWebApp', ...(options.serverMethods || [])];
           methods.forEach(name => {
@@ -156,14 +165,17 @@ export function bootClient(options = {}) {
   const context = vm.createContext(sandbox);
   // 09_Utils は formatDateLocal など、01_Core が呼ぶ土台の関数を持つ。
   // 週移動（navigateWeek）が formatDateLocal を使うので、先に読み込む。
-  const files = ['App_Js_09_Utils.html', 'App_Js_01_Core.html', 'App_Js_02_Plan.html',
-    'App_Js_14_MultiClass.html'];
+  const files = options.wholePage ? pageScripts() : ['App_Js_09_Utils.html', 'App_Js_01_Core.html', 'App_Js_02_Plan.html',
+    'App_Js_11_Task.html', 'App_Js_14_MultiClass.html', 'App_Js_20_Background.html'];
   // 本番では App_Js_15 の保護版が最終実装になる。
   if (options.protectedOverrides) files.push('App_Js_15_DataProtection_Overrides.html');
   for (const extra of (options.extraFiles || [])) files.push(extra);
-  for (const file of files) vm.runInContext(scriptBody(file), context, { filename: file });
+  for (const file of files) {
+    vm.runInContext(scriptBody(file), context, { filename: file });
+    if (options.wholePage) clock.advance(0);
+  }
   if (options.protectedOverrides) {
-    vm.runInContext('p3InjectProtectionCard = function () {}; p3LoadProtectionStatus = function () {};', context);
+    vm.runInContext('p3InjectProtectionCard = p3LoadProtectionStatus = p3RunDailyMaintenance_ = function () {};', context);
     vm.runInContext('p3InstallProtectedOverrides();', context);
   }
 
@@ -183,6 +195,8 @@ export function bootClient(options = {}) {
     collectCurrentEditData = function () {
         return STATE.weekData ? JSON.parse(JSON.stringify(STATE.weekData.days)) : null;
     };
+    // 見出しそのものを確かめるテストのために、本物も名前を変えて残す
+    realUpdateWeekHeader = updateWeekHeader;
     updateWeekHeader = function () {};
     renderWeeklyTaskPanel = function () {};
     updateEditUI = function () { syncEditBaseline(); };
@@ -201,7 +215,7 @@ export function bootClient(options = {}) {
   /** options.gridInputs=true のとき、そのセレクタが指す入力欄の実体。 */
   const gridInput = (selector) => queryOne(selector);
 
-  return { STATE, clock, inflight, toasts, renders, run, context, gridInput, windowListeners };
+  return { STATE, clock, inflight, toasts, renders, run, context, gridInput, windowListeners, documentListeners };
 }
 
 /** 表示中の週を1つ設定します（サーバから読み込んだ直後の状態）。 */

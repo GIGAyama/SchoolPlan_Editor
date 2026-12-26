@@ -51,7 +51,7 @@ function guideSettingRows_() {
   const rows = [];
   const classes = isMultiClassEnabled_() ? getClassList_() : [];
   if (classes.length > 0) {
-    const active = getActiveClassSheetName_();
+    const active = usedClassSheetName_();
     rows.push(['（アプリが自動で書く欄）学級とシート', '学級ごとに、週案のシートが分かれています。「データベース」のきまりは、どのシートにも当てはまります。\n'
       + classes.map(item => `${item.name}（${item.grade}年）：シート「${item.sheetName}」${item.sheetName === active ? '　← いまアプリで開いている学級' : ''}`).join('\n'), '']);
   } else {

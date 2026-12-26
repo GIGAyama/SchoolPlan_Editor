@@ -76,6 +76,8 @@
             google.script.run
                 .withSuccessHandler(function (answer) {
                     if (round !== outside.round) { finish(); return; } // 新しい確かめを、もう頼んである
+                    // ほかの画面で学級が切り替えられた・学級のシートが見つからない。画面をそろえると、調べ直す（ocOnClassChanged）
+                    if (answer && answer.otherClass) { finish(); p2FollowClass_(retryLater); return; }
                     if (!answer || !answer.success) { finish(); retryLater(); return; }
                     notes = notes.concat(answer.notes || []);
                     if (answer.more && left > 1) { call(left - 1); return; }
@@ -109,8 +111,8 @@
     document.addEventListener('visibilitychange', ocCheckOnReturn_);
     window.addEventListener('focus', ocCheckOnReturn_);
 
-    /** 週案を保存したとき。知らせている所を、いま直したのかもしれない。 */
-    function ocOnWeekSaved() {
+    /** 週案を保存した・学級を消したとき。知らせていることを、いま直したのかもしれない。 */
+    function ocRecheckNotice_() {
         if (ocNoticeText_(STATE.outside.answer)) ocCheckOutside();
     }
 
@@ -143,10 +145,10 @@
         ocRefreshLists_(answer);
 
         var changed = !!previous && previous.daysSig !== answer.daysSig;
-        if (changed) { // 5分間おぼえている、ほかの週の内容も古いかもしれない
-            STATE.performance.weekCache = {};
-            STATE.unitProgress = null;
-            STATE.unitProgressLoading = false;
+        if (changed) { // 控えてある、ほかの週の内容や時数も古いかもしれない
+            p2ForgetWeeks_();
+            p2ForgetCounts_();
+            p2PrepareWeeksSoon_(); // 読んでいる途中だった分も捨てたので、読み直す
         }
         ocMarkOldWeek_(answer, mondayStr, changed);
     }
@@ -181,6 +183,7 @@
         // 待っているあいだに週を移った。移った先は、戻す前の内容を読んだのかもしれない
         if (changed && (!isShown || STATE.weekLoading)) isOld = true;
         if (isOld) {
+            p2ForgetWeeks_(); // 控えも古い。編集が終わって読み直すとき、前の内容を出してしまう
             STATE.outside.oldWeek = {
                 monday: mondayStr, revision: answer.weekRevision, request: STATE.performance.weekRequestSeq
             };
@@ -246,7 +249,7 @@
 
     /** 自動投稿の記録にあるシートが、いま画面に出ていない学級のものなら、その学級の名前。同じ学級なら空文字。 */
     function ocOtherClassName_(sheetName) {
-        var active = expectedClassSheetName(); // 学級が1つだけのときは空文字
+        var active = expectedClassSheetName();
         if (!active || !sheetName || sheetName === active) return '';
         var found = (STATE.multiClass.classes || []).filter(function (item) { return item.sheetName === sheetName; })[0];
         return found ? found.name : 'ほかの学級';

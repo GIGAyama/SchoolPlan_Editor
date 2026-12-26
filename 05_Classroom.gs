@@ -141,17 +141,19 @@ function acknowledgeAutoPostFailureFromWeb() {
  * 省略された場合は予定だけを投稿します（引数なしで呼ばれても従来どおり動きます）。
  * AIが作った下書きをそのまま渡してはいけません。必ず人が読んだ後の文章を渡してください。
  * @param {string} [situationText] 教員が確認済みの「今日の様子」本文
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  * @returns {{success: boolean, posted: boolean, message: string}}
  */
-function postScheduleToClassroomFromWeb(situationText) {
+function postScheduleToClassroomFromWeb(situationText, shownSheetName) {
   try {
     validateParams_({ situationText }, {
       situationText: { type: 'string', maxLength: 2000 }
     });
+    requireShownClass_(shownSheetName); // 投稿は取り消せない。画面とちがう学級の予定を届けないように、先に確かめる
     const result = postScheduleToClassroom_core_({ manual: true, situationText: situationText });
     // 先生が確かめるのを待っていた予定は、いま届いた（別の学級の分は、まだ待っている）
     const waiting = getAutoPostStatus_().failure || {};
-    if (result.posted && waiting.held && waiting.sheet === getActiveClassSheetName_()) clearAutoPostFailure_();
+    if (result.posted && waiting.held && waiting.sheet === usedClassSheetName_()) clearAutoPostFailure_();
     return result;
   } catch (error) {
     logError("postScheduleToClassroomFromWeb", error);
@@ -218,10 +220,14 @@ function postHeldScheduleFromWeb() {
  * 2段構えにするための関数です（16_UnitRecompose.gs の propose→apply と同じ考え方）。
  * 下書きを作れない場合（本日が登校日でない／APIキー未設定／生成失敗）も success:true で返し、
  * 予定だけの投稿を妨げません。呼び出し側は available を見て判断してください。
+ * success:false は、画面に出ている学級がいまの学級とちがうときだけです（投稿も断られる）。
+ * @param {string} [shownSheetName] 画面に出ている学級のシート名（ocOtherClassMessage_）
  * @returns {{success: boolean, available: boolean, draft: string, dateLabel: string,
  *            reason: string, message: string}}
  */
-function proposeTodaySituationFromWeb() {
+function proposeTodaySituationFromWeb(shownSheetName) {
+  const otherClass = ocOtherClassMessage_(shownSheetName);
+  if (otherClass) return { success: false, available: false, message: otherClass };
   const unavailable = (reason, message) => ({
     success: true, available: false, draft: '', dateLabel: '', reason: reason, message: message
   });
@@ -440,7 +446,7 @@ function postScheduleToClassroom_core_(options) {
 
 /** 担当学年が1年か（投稿をひらがなで出す）。 */
 function isFirstGrade_() {
-  return parseInt(tGetProp_(SCRIPT_PROP_GRADE), 10) === 1;
+  return parseInt(usedClassGrade_(), 10) === 1;
 }
 
 /**

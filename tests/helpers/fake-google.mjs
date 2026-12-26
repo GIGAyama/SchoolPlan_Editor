@@ -202,6 +202,16 @@ export class FakeGoogle {
     return `Range (${rangeText}) exceeds grid limits. Max rows: ${props.rowCount}, max columns: ${props.columnCount}`;
   }
 
+  /**
+   * 読む・書く範囲が、シートの外から始まっていないか。始まっていれば文言を返す（本物は 400 で断る）。
+   * 終わりだけがはみ出すのは、かまわない（読むときは返らないだけ、書くときはシートが広がる）。
+   */
+  startLimitError(ss, sheet, rangeText, rect) {
+    const { rowCount, columnCount } = this.sheetProps(ss, sheet).gridProperties;
+    if (rect.r1 <= rowCount && rect.c1 <= columnCount) return '';
+    return `Range (${rangeText}) exceeds grid limits. Max rows: ${rowCount}, max columns: ${columnCount}`;
+  }
+
   /** 読み出しの形。FORMATTED_VALUE は見えている文字、FORMULA は数式 */
   renderOf(query, key = 'valueRenderOption') {
     const option = query.get(key);
@@ -253,7 +263,7 @@ export class FakeGoogle {
     let res;
     try {
       const forced = this.failNext && this.failNext(u, opt);
-      if (forced) res = { code: forced.code, body: forced.body };
+      if (forced) res = forced;
       else if (u.startsWith('https://sheets.googleapis.com/')) res = this.sheetsApi(u, method, opt);
       else if (u.startsWith('https://www.googleapis.com/upload/drive/') || u.startsWith('https://www.googleapis.com/drive/')) res = this.driveApi(u, method, opt);
       else if (u.startsWith('https://generativelanguage.googleapis.com/')) res = this.geminiApi(u, method, opt);
@@ -321,10 +331,10 @@ export class FakeGoogle {
     if (tail === '/values:batchUpdate') {
       // 1つでも書けない範囲があれば、全体を書かない（本物と同じ）
       const blocks = [];
-      for (const d of payload.data || []) {
+      for (const [i, d] of (payload.data || []).entries()) {
         const rect = parseRange(d.range);
         const sheet = this.sheetByTitle(ss, rect.title);
-        if (!sheet) return { code: 400, body: { error: { message: 'Unable to parse range: ' + d.range } } };
+        if (!sheet) return { code: 400, body: { error: { message: `Invalid data[${i}]: Unable to parse range: ${d.range}` } } };
         const over = this.gridLimitError(ss, sheet, d.range, rect.r1, rect.c1, d.values || []);
         if (over) return { code: 400, body: { error: { message: over } } };
         blocks.push({ sheet, rect, range: d.range, values: d.values || [] });
@@ -347,6 +357,8 @@ export class FakeGoogle {
         const rect = parseRange(r);
         const sheet = this.sheetByTitle(ss, rect.title);
         if (!sheet) return { code: 400, body: { error: { message: 'Unable to parse range: ' + r } } };
+        const outside = this.startLimitError(ss, sheet, r, rect);
+        if (outside) return { code: 400, body: { error: { message: outside } } };
         valueRanges.push({ range: r, values: this.readValues(sheet, rect, formatted) });
       }
       return { code: 200, body: { valueRanges } };
@@ -391,7 +403,9 @@ export class FakeGoogle {
         }
         return { code: 200, body: { clearedRange: rangeText } };
       }
+      const outside = this.startLimitError(ss, sheet, rangeText, rect);
       if (method === 'put' || method === 'post') {
+        if (outside) return { code: 400, body: { error: { message: outside } } };
         this.writeValues(sheet, rect.r1, rect.c1, payload.values || [], query.get('valueInputOption') || 'RAW');
         const body = { spreadsheetId: ss.id, updatedRange: rangeText, updatedCells: (payload.values || []).reduce((a, r) => a + r.length, 0) };
         if (query.get('includeValuesInResponse') === 'true') {
@@ -401,6 +415,7 @@ export class FakeGoogle {
         }
         return { code: 200, body };
       }
+      if (outside) return { code: 400, body: { error: { message: outside } } };
       return { code: 200, body: { range: rangeText, majorDimension: 'ROWS', values: this.readValues(sheet, rect, this.renderOf(query)) } };
     }
     return notFound('sheets path ' + tail);
@@ -460,12 +475,21 @@ export class FakeGoogle {
         const sheet = this.addSheet(ss, title, body.properties || {});
         reply = { addSheet: { properties: this.sheetProps(ss, sheet) } };
       } else if (kind === 'deleteSheet') {
+        if (!ss.sheets.some((s) => s.sheetId !== body.sheetId && !s.hidden)) return { code: 400, body: { error: { message: `Invalid requests[${replies.length}].deleteSheet: You can't remove all the visible sheets in a document.` } } };
         ss.sheets = ss.sheets.filter((s) => s.sheetId !== body.sheetId);
       } else if (kind === 'updateSheetProperties') {
         const sheet = bySheetId(body.properties.sheetId);
         if (sheet) {
-          if (body.fields.includes('title')) sheet.title = body.properties.title;
-          if (body.fields.includes('hidden')) sheet.hidden = !!body.properties.hidden;
+          const refuse = (message) => ({ code: 400, body: { error: { message: `Invalid requests[${replies.length}].updateSheetProperties: ${message}` } } });
+          if (body.fields.includes('title')) {
+            const taken = this.sheetByTitle(ss, body.properties.title);
+            if (taken && taken !== sheet) return refuse(`A sheet with the name "${body.properties.title}" already exists. Please enter another name.`);
+            sheet.title = body.properties.title;
+          }
+          if (body.fields.includes('hidden')) {
+            if (body.properties.hidden && !ss.sheets.some((s) => s !== sheet && !s.hidden)) return refuse("You can't hide all the sheets in a document.");
+            sheet.hidden = !!body.properties.hidden;
+          }
           if (body.properties.gridProperties) Object.assign(sheet, { rowCount: body.properties.gridProperties.rowCount || sheet.rowCount, columnCount: body.properties.gridProperties.columnCount || sheet.columnCount });
         }
       } else if (kind === 'repeatCell') {

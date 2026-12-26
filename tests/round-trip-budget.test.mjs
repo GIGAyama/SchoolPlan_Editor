@@ -17,6 +17,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { outsideWorld, MONDAY as SHOWN } from './helpers/outside-changes.mjs';
 
 const GS_FILES = fs.readdirSync('.').filter(f => f.endsWith('.gs')).sort();
 const SOURCES = GS_FILES.map(f => ({ name: f, code: fs.readFileSync(f, 'utf8') }));
@@ -63,9 +64,12 @@ function createTransport(sheets, log) {
 
   /** 要求された範囲だけを切り出す（本物と同じく、末尾の空セルは詰める）。 */
   function pickRange(grid, body) {
-    // A2:C10（行を指定）と A2:C（末尾を開ける）の両方に対応する
+    // A2:C10（行を指定）・A2:C（末尾を開ける）・2:10（行をまるごと）に対応する
     const cells = /!([A-Z]+)(\d+):([A-Z]+)(\d*)/.exec(body);
-    const picked = cells
+    const wholeRows = /!(\d+):(\d+)/.exec(body);
+    const picked = wholeRows
+      ? grid.slice(parseInt(wholeRows[1], 10) - 1, parseInt(wholeRows[2], 10)).map(row => (row || []).slice())
+      : cells
       ? grid
         .slice(parseInt(cells[2], 10) - 1, cells[4] ? parseInt(cells[4], 10) : undefined)
         .map(row => (row || []).slice(columnNumber(cells[1]) - 1, columnNumber(cells[3])))
@@ -675,4 +679,29 @@ test('通信の内訳を、1回ぶんずつ名前で返す', () => {
   assert.deepEqual(log.map(line => line.replace(/ \d+ms$/, '')), [
     'まとめ読み(2範囲)', 'まとめ書き', "追記 '_週案_監査ログ'"
   ], '保存が通る道が変わっている');
+
+  // 学級のシートの名前には学級名が入る。画面写真や記録を人に渡しても、分からないようにする
+  const { sheetsFetchLabel_ } = createRuntime(world);
+  const label = title => sheetsFetchLabel_(`https://sheets/v4/spreadsheets/x/values/${encodeURIComponent(`'${title}'!B2:C`)}?a=1`);
+  assert.deepEqual(['データベース', 'データベース_5の1', '_週案_控え_データベース_5の1', '単元マスタ'].map(label), [
+    "読み 'データベース'!B2:C", "読み 'データベース_*'!B2:C", "読み '_週案_控え_データベース_*'!B2:C", "読み '単元マスタ'!B2:C"]);
+});
+
+test('画面を開いたとき・先に読んでおくときの問い合わせは、どれも1回の通信で答える（起動の2回目と進み具合は2回）', () => {
+  // 1回ふえると、先生の待つ時間が0.4秒ほどのびる。Google には1分あたりの回数の上限もあり、
+  // 先に読んでおく分が使い切ると、保存が待たされる。
+  const w = outsideWorld();
+  const asked = [
+    ['getAppBootstrapV2', { quick: true }], ['getDeferredBootstrapV2'], ['getWeeklyPlanDataV2', SHOWN], ['getWeeklyPlansV2', [SHOWN]],
+    ['getWeekByNumberV2', 20], ['getOutsideChangesFromWeb', SHOWN, ''], ['getTasksFromWebApp'],
+    ['getUnitMasterForSuggest'], ['getUnitMasterData'], ['getUnitActivitiesFromMaster', '国語', 'ごんぎつね'], ['getUnitProgressIndexFromWeb', false],
+    ['getHoursSummaries', [SHOWN]], ['getHoursViewFromWeb', 2026], ['getTodayReflectionStatus'], ['getReflectionContext', SHOWN],
+    ['searchWeeklyPlans', '算数'], ['getNewsletterData', SHOWN],
+    ['getMultiClassSettings'], ['getAppSettings'], ['getStandardHours'], ['getTimetableForEditor']
+  ];
+  const twice = ['getDeferredBootstrapV2', 'getUnitProgressIndexFromWeb'];
+  for (const [name, ...args] of asked) {
+    w.ok(name, ...args);
+    assert.ok(w.lastFetches <= (twice.includes(name) ? 2 : 1), `${name} が ${w.lastFetches} 回も通信している`);
+  }
 });

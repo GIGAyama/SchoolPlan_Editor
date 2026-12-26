@@ -845,7 +845,7 @@ function ocMissingClassNote_(ss) {
   if (active === SHEET_NAME_DATABASE || ss.peekSheet_(active)) return '';
   const entry = getClassList_().find(item => item.sheetName === active);
   return `学級「${entry ? entry.name : active}」のシート「${active}」が見つかりません。いま画面に出ているのは、シート「${SHEET_NAME_DATABASE}」の学級です。`
-    + 'スプレッドシートを開き、シートの名前が変わっていたら元に戻してください。';
+    + 'スプレッドシートを開き、シートの名前が変わっていたら元に戻してください。もう使わない学級なら、「設定」の「複数学級モード」で削除してください。';
 }
 
 /** 見張っていた単元マスタ・タスクのシートが見つからないときの知らせ。無ければ空。 */
@@ -918,13 +918,12 @@ function ocWeekRevision_(part, mondayDateStr) {
  *   target は投稿する日、sheet は学級のシート名
  */
 function ocHoldPost_(ss, title, plan, mirrorValues, compose, post) {
-  if (!ocHoldIsOn_()) return null;
-
-  // いまの学級のシートが見つからず、別の学級のシートを読んでいる
+  // いまの学級のシートが見つからず、別の学級のシートを読んでいる。待たない設定でも、別の学級の予定は送らない
   const missingClass = ocMissingClassNote_(ss);
   if (missingClass) {
     return { target: ocPostTarget_(post), sheet: getActiveClassSheetName_(), message: '投稿しませんでした。' + missingClass };
   }
+  if (!ocHoldIsOn_()) return null;
 
   const flag = tGetProp_(ocFlagKey_(ss, title));
   if (flag === 'stale') return null; // アプリの都合で控えを作りなおす途中。待つ理由が無い
@@ -1061,6 +1060,7 @@ function ocPlanRows_(plan) {
  * @param {string} [shownSheetName] 画面に出ている学級のシート名（複数学級モードのとき）
  * @returns {Object} { success, days, headings, tables, gaps, notes, count, weekRevision, … } ／
  *   ほかの処理が動いていて調べられないときは { success, busy: true } ／
+ *   画面に出ている学級が、いまの学級とちがうときは { success: false, otherClass: true, error } ／
  *   控えを作っている途中なら { success, more: true }（続けてもう一度呼ぶ）
  */
 function getOutsideChangesFromWeb(mondayDateStr, shownSheetName) {
@@ -1069,7 +1069,7 @@ function getOutsideChangesFromWeb(mondayDateStr, shownSheetName) {
       mondayDateStr: { type: 'string', required: true, pattern: /^\d{4}\/\d{1,2}\/\d{1,2}$/ }
     });
     const otherClass = ocOtherClassMessage_(shownSheetName);
-    if (otherClass) return { success: false, error: otherClass };
+    if (otherClass) return { success: false, otherClass: true, error: otherClass };
     const ss = getSs_();
     const state = ocCompare_(ocLook_(ss));
     if (!state.hasChanges && !state.needsCare && !ocNextOtherClass_(ss)) return ocAnswer_(state, mondayDateStr, []);
@@ -1095,8 +1095,9 @@ function getOutsideChangesFromWeb(mondayDateStr, shownSheetName) {
  * @param {string} [shownSheetName] 画面に出ている学級のシート名。学級が1つだけのときは空
  */
 function ocOtherClassMessage_(shownSheetName) {
-  const active = isMultiClassEnabled_() ? getActiveClassSheetName_() : SHEET_NAME_DATABASE;
-  if (!shownSheetName || shownSheetName === active) return '';
+  if (!shownSheetName) return '';
+  const active = usedClassSheetName_();
+  if (shownSheetName === active) return '';
   const entry = getClassList_().find(item => item.sheetName === active);
   return `ほかの画面で、学級が「${entry ? entry.name : active}」に切り替わっています。`
     + 'アプリを開き直してから、もう一度お試しください。';

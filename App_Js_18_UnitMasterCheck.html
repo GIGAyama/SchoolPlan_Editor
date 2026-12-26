@@ -152,9 +152,8 @@
                         confirmButtonColor: '#1a73e8'
                     });
                 });
-                STATE.umDataLoaded = false;
-                if (typeof loadUnitMasterData === 'function') loadUnitMasterData();
-                if (typeof invalidateMasterData === 'function') invalidateMasterData();
+                invalidateMasterData();
+                umReloadWhenFree();
             })
             .withFailureHandler(function (e) { showToast('error', '通信エラー: ' + e.message); })
             .repairUnitMasterConsistency(targets);

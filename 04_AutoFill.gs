@@ -28,26 +28,28 @@ function parseUnitProgress_(unitText) {
 }
 
 /**
- * 「単元マスタ」の中から、指定された教科・単元名・時間に対応する学習活動を探し出します。
+ * 「単元マスタ」から、1つの単元の学習活動を、時間目ごとに集めます。
  * 教科は "国語2/3 行事1/3" のような分け合いのセルでも、マスタに載っている側の教科で引きます。
+ * @returns {{byHour: Object<number, *>, otherwise: string}} otherwise は、行が無い時間目に入れる文
  */
-function findActivityFromMaster_(masterData, subject, unitName, hourNum) {
-  const masterSubject = resolveMasterSubjectName_(subject, function (key) {
-    for (let i = 1; i < masterData.length; i++) {
-      if (normalizeSubjectName_(masterData[i][MASTER_COL_SUBJECT - 1]) === key) return true;
-    }
-    return false;
+function findUnitActivities_(masterData, subject, unitName) {
+  const rows = masterData.slice(1);
+  const masterSubject = resolveMasterSubjectName_(subject, key =>
+    rows.some(row => normalizeSubjectName_(row[MASTER_COL_SUBJECT - 1]) === key));
+  const byHour = {};
+  rows.forEach(row => {
+    const hour = Number(row[MASTER_COL_HOUR_NUM - 1]);
+    if (hour in byHour) return; // 同じ時間目が2行あれば、上の行
+    if (!isSameSubject_(row[MASTER_COL_SUBJECT - 1], masterSubject)) return;
+    if (!isSameUnitName_(row[MASTER_COL_UNIT_NAME - 1], unitName)) return;
+    byHour[hour] = row[MASTER_COL_ACTIVITY - 1];
   });
-  for (let i = 1; i < masterData.length; i++) {
-    const row = masterData[i];
-    if (isSameSubject_(row[MASTER_COL_SUBJECT - 1], masterSubject)
-      && isSameUnitName_(row[MASTER_COL_UNIT_NAME - 1], unitName)
-      && row[MASTER_COL_HOUR_NUM - 1] == hourNum) {
-      return row[MASTER_COL_ACTIVITY - 1];
-    }
-  }
-  if (String(unitName).includes("のまとめ")) return "めあて：単元の学習を振り返ろう\n・学習内容の要点を確認する\n・まとめテストやふり返りカードに取り組む";
-  return "（単元マスタに該当する活動が見つかりませんでした）";
+  return {
+    byHour: byHour,
+    otherwise: String(unitName).includes("のまとめ")
+      ? "めあて：単元の学習を振り返ろう\n・学習内容の要点を確認する\n・まとめテストやふり返りカードに取り組む"
+      : "（単元マスタに該当する活動が見つかりませんでした）"
+  };
 }
 
 /**

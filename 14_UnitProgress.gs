@@ -7,7 +7,7 @@
  *
  * 設計上の注意:
  *  - このAPIは起動時（getAppBootstrapV2 / getDeferredBootstrapV2）から呼ばない。
- *    単元ピッカーを開いたとき／編集モードに入ったときの遅延取得専用。
+ *    週案1年ぶんを読むので、起動が遅くなる。画面は、手があいてから先に読んでおく。
  *  - キャッシュは UserCache（利用者ごと）。スクリプト共有キャッシュはマルチテナントで
  *    他人のデータを参照する事故につながるため使わない（00_config.gs の列マップの教訓）。
  *  - トップレベルでGAS APIを呼ばない（テストで vm.runInContext に読み込めるようにするため）。
@@ -194,10 +194,10 @@ function buildUnitProgressPayload_(masterData, dbData, dbCols, tomorrowMidnight,
  * [Webアプリ API] 全教科の単元進捗インデックスを返します。
  *
  * 起動経路（getAppBootstrapV2 / getDeferredBootstrapV2）からは呼ばないこと。
- * 単元ピッカーを開いたとき・編集モードに入ったときの遅延取得専用です。
+ * 画面は、手があいたとき・編集モードに入ったときに、先に読んでおきます。
  *
  * @param {boolean} [forceRefresh] true ならキャッシュを無視して再計算します
- * @returns {Object} { success, asOf, cached, subjects, warnings }
+ * @returns {Object} { success, asOf, cached, sheetName, subjects, warnings }
  */
 function getUnitProgressIndexFromWeb(forceRefresh) {
   try {
@@ -223,8 +223,7 @@ function getUnitProgressIndexFromWeb(forceRefresh) {
     if (masterSheet && masterSheet.getLastRow() >= 2) {
       masterData = umReadRows_(masterSheet.getRange(1, 1, masterSheet.getLastRow(), MASTER_COL_HOUR_NUM));
     }
-    const dbCols = getDbColumns();
-    const dbData = dbSheet.getDataRange().getValues();
+    const { cols: dbCols, data: dbData } = readWholePlan_();
 
     const built = buildUnitProgressPayload_(
       masterData, dbData, dbCols, upTomorrowMidnight_(), upFarFuture_()
@@ -234,6 +233,7 @@ function getUnitProgressIndexFromWeb(forceRefresh) {
       success: true,
       asOf: formatDate(new Date()),
       cached: false,
+      sheetName: dbSheet.getName(),
       subjects: built.subjects,
       warnings: built.warnings
     };

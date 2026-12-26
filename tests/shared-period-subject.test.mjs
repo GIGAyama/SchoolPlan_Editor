@@ -81,10 +81,10 @@ test('教科セルにその教科が入っているかを、分け合いも含�
 
 test('分け合いのコマでも、教科名から学習内容を取れる', () => {
   const context = loadContext();
-  assert.equal(context.findActivityFromMaster_(MASTER, '国語2/3 行事1/3', 'ごんぎつね', 2), 'ごん2');
-  assert.equal(context.findActivityFromMaster_(MASTER, '行事1/3 図工2/3', '版画', 1), '版画1');
+  assert.equal(context.findUnitActivities_(MASTER, '国語2/3 行事1/3', 'ごんぎつね').byHour[2], 'ごん2');
+  assert.equal(context.findUnitActivities_(MASTER, '行事1/3 図工2/3', '版画').byHour[1], '版画1');
   // 単一教科のときの挙動は変わらない
-  assert.equal(context.findActivityFromMaster_(MASTER, '国語', 'ごんぎつね', 1), 'ごん1');
+  assert.equal(context.findUnitActivities_(MASTER, '国語', 'ごんぎつね').byHour[1], 'ごん1');
 });
 
 test('分け合いのコマでも、単元マスタの単元情報を引ける', () => {

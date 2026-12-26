@@ -52,15 +52,15 @@ test('unit master mutations invalidate the week-plan suggestion cache', () => {
   // 変更後は invalidateMasterData で確実に再取得する
   assert.match(multiClass, /function invalidateMasterData/);
   const unitMaster = read('App_Js_12_UnitMaster.html');
-  // 行の操作（保存・追加・挿入）の後始末は umAfterRowOperation に集めてあり、
-  // 成功したらそこで invalidateMasterData を呼ぶ。どの操作もそこを通ること。
+  // 行の操作の後始末は umAfterRowOperation に集めてあり、成功したらそこで invalidateMasterData を呼ぶ。
+  // どの操作もそこを通ること（追加と挿入は、どちらも umSendInsert_ から）。
   const after = unitMaster.slice(unitMaster.indexOf('function umAfterRowOperation('),
     unitMaster.indexOf('function umOnRowOperationError('));
   assert.match(after, /invalidateMasterData\(\)/, 'umAfterRowOperation must invalidate the suggestion cache');
-  for (const name of ['saveUmEdit', 'showAddUnitMasterRow', 'insertUmRowAfter']) {
+  for (const [name, next] of [['saveUmEdit', 'umAfterRowOperation('], ['umSendInsert_', 'umAfterRowOperation('],
+    ['showAddUnitMasterRow', 'umSendInsert_('], ['insertUmRowAfter', 'umSendInsert_(']]) {
     const body = unitMaster.slice(unitMaster.indexOf('function ' + name + '('));
-    assert.match(body.slice(0, body.indexOf('\n    }\n')), /umAfterRowOperation\(/,
-      `expected ${name} to go through umAfterRowOperation`);
+    assert.ok(body.slice(0, body.indexOf('\n    }\n')).includes(next), `expected ${name} to go through ${next}`);
   }
   assert.match(read('App_Js_07_PdfImport.html'), /invalidateMasterData/);
   // 行の削除（ごみ箱への移動）も同じ後始末を通る
@@ -68,13 +68,14 @@ test('unit master mutations invalidate the week-plan suggestion cache', () => {
 });
 
 test('V2 bootstrap syncs settings state (grade / tenant info)', () => {
-  const bootstrap = multiClass.slice(multiClass.indexOf('.getAppBootstrapV2') - 3000, multiClass.indexOf('.getAppBootstrapV2'));
-  assert.match(bootstrap, /loadSettingsView/);
+  const start = multiClass.slice(multiClass.indexOf('function p2Start_('), multiClass.indexOf('function invalidateMasterData('));
+  assert.match(start, /applyAppSettings_\(res\.settings\)/);
+  assert.match(start, /applyTenantInfo_\(res\.tenant\)/);
 });
 
 test('deferred bootstrap failure retries instead of leaving the task panel empty', () => {
   assert.match(multiClass, /deferredRetries/);
-  assert.match(multiClass, /p2ShowDeferredRetryUI/);
+  assert.match(multiClass, /showTasksUnread_\(/);
 });
 
 test('warning toasts render with the warning icon', () => {

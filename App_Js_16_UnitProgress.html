@@ -7,43 +7,8 @@
     //
     // 進捗の判定はサーバー側（14_UnitProgress.gs）が 04_AutoFill.gs の
     // 既存ロジックで行う。ここは表示と絞り込みだけを担当する。
+    // 進捗を読んでおくのは App_Js_20_Background の「単元えらび」。
     // ===================================================
-
-    /** 進捗インデックスを取得して STATE にキャッシュする。取得済みなら何もしない。 */
-    function loadUnitProgress(onDone, forceRefresh) {
-        if (!forceRefresh && STATE.unitProgress) { onDone(STATE.unitProgress); return; }
-        if (STATE.unitProgressLoading) {
-            // 取得中なら完了までポーリングして待つ（二重リクエストを避ける）
-            var waited = 0;
-            var timer = setInterval(function () {
-                waited += 100;
-                if (STATE.unitProgress || !STATE.unitProgressLoading || waited > 15000) {
-                    clearInterval(timer);
-                    onDone(STATE.unitProgress);
-                }
-            }, 100);
-            return;
-        }
-        STATE.unitProgressLoading = true;
-        google.script.run
-            .withSuccessHandler(function (res) {
-                STATE.unitProgressLoading = false;
-                STATE.unitProgress = (res && res.success) ? res : null;
-                onDone(STATE.unitProgress);
-            })
-            .withFailureHandler(function () {
-                STATE.unitProgressLoading = false;
-                STATE.unitProgress = null;
-                onDone(null);
-            })
-            .getUnitProgressIndexFromWeb(!!forceRefresh);
-    }
-
-    /** 編集モードに入ったときの先読み。失敗しても何も表示しない。 */
-    function prefetchUnitProgress() {
-        if (STATE.unitProgress || STATE.unitProgressLoading) return;
-        loadUnitProgress(function () { });
-    }
 
     /** 進捗インデックスから、表記ゆれを吸収して該当教科のエントリを取得する。 */
     function findProgressSubject(progress, subject) {
@@ -58,7 +23,7 @@
 
     // ===================================================
     // ===== 保存前の入力を進捗へ重ねる（サーバ通信なし） =====
-    // サーバの進捗インデックスは編集モードに入った最初の1回しか取りに行かないため、
+    // サーバの進捗インデックスは保存されるまで変わらないため、
     // 保存を挟まずに続けて入力すると2コマ目以降も同じ時間目が案内されてしまう。
     // ピッカーを開く直前にグリッドの現在値を重ねて、その場で次の時間目へ進める。
     // ===================================================
@@ -143,10 +108,6 @@
      * グリッドから拾った入力を進捗インデックスへ重ねます（破壊的更新）。
      * 合成は max だけなので、同じ週の保存済みの行と二重に数えず、
      * 何度通しても結果が変わりません。
-     *
-     * 未保存のまま入力を消した場合に進捗が下がらないのは承知のうえです。
-     * 保存すれば STATE.unitProgress が捨てられてサーバの計算で正しい値に戻るため、
-     * ずれるのは未保存の間だけで、そのために通信を増やすことはしません。
      */
     function applyWeekUnitEntries(progress, entries) {
         if (!progress || !progress.subjects || !entries || !entries.length) return progress;
@@ -200,11 +161,12 @@
 
     /**
      * ピッカーを開く直前に、グリッドの現在値を進捗へ重ねます。サーバへは行きません。
+     * 重ねるのは写しのほう。控えに重ねると、あとで消した（やめた）入力まで残ってしまう。
      * 重ね合わせに失敗しても、サーバ由来の進捗だけで従来どおり動かします。
      */
     function syncUnitProgressWithGrid(progress) {
         try {
-            return applyWeekUnitEntries(progress, collectWeekUnitEntries());
+            return applyWeekUnitEntries(JSON.parse(JSON.stringify(progress)), collectWeekUnitEntries());
         } catch (e) {
             return progress;
         }
@@ -227,13 +189,21 @@
         // 単元マスタを取り直している最中（「終了にする」・単元マスタの編集の直後）は、
         // 届いてから開く。ここで引くとマスタが空に見え、単元があるのに「見つかりません」になる。
         if (!STATE.masterData) {
-            waitMasterDataThenOpenUnitPicker(dayIdx, pIdx);
+            unitProgressStore_.prepare(''); // このあと使う。いっしょに頼んでおく
+            p2OpenWhenReady_({ title: '単元を選択', width: 560 }, whenMasterDataReady, function (isRead) {
+                if (!isRead) {
+                    showToast('error', '単元マスタを読み込めませんでした。少し待ってから、もう一度えらんでください。');
+                    return;
+                }
+                // 待っているあいだに編集が終わっていたら、もう開かない（セルの入力欄が無い）
+                if (STATE.editMode) openUnitPicker(dayIdx, pIdx);
+            });
             return;
         }
 
         // 教科セルは "国語2/3 行事1/3" のように1コマを分け合って書けるので、
         // マスタに載っている側の教科（分数の大きいほうを優先）へ寄せてから引く
-        var masterMap = STATE.masterData ? STATE.masterData.masterMap : null;
+        var masterMap = STATE.masterData.masterMap;
         var masterSubject = resolveMasterSubject(masterMap, subject);
         var units = lookupMasterMapUnits(masterMap, masterSubject);
         if (!units || units.length === 0) {
@@ -242,7 +212,7 @@
         }
         subject = masterSubject;
 
-        loadUnitProgress(function (progress) {
+        p2OpenWhenReady_({ title: '「' + escHtml(subject) + '」の単元を選択', width: 560 }, p2WithUnitProgress_, function (progress) {
             // 保存前の入力もその場で進捗へ反映する（サーバ通信は増えない）
             var sp = findProgressSubject(syncUnitProgressWithGrid(progress), subject);
             if (!sp || !sp.units || sp.units.length === 0) {
@@ -250,31 +220,8 @@
                 openUnitPickerBasic(dayIdx, pIdx);
                 return;
             }
+            if (sp.nextUnitName) p2PrepareActivities_(subject, sp.nextUnitName); // いちばん、えらばれやすい
             showUnitPickerModal(dayIdx, pIdx, subject, sp);
-        });
-    }
-
-    // 単元マスタが届くのを待っている間に開くはずのセル。待つのは1つだけにして、
-    // 待っている間に押し直されたら、最後に押したセルで1回だけ開く。
-    var pendingUnitPicker_ = null;
-
-    /** 単元マスタが届いてから openUnitPicker を開き直す。 */
-    function waitMasterDataThenOpenUnitPicker(dayIdx, pIdx) {
-        var alreadyWaiting = !!pendingUnitPicker_;
-        pendingUnitPicker_ = { dayIdx: dayIdx, pIdx: pIdx };
-        if (alreadyWaiting) return;
-        showToast('info', '単元マスタを読み込んでいます...');
-        whenMasterDataReady(function (ok) {
-            var target = pendingUnitPicker_;
-            pendingUnitPicker_ = null;
-            if (!target) return;
-            if (!ok) {
-                showToast('error', '単元マスタを読み込めませんでした。少し待ってから、もう一度えらんでください。');
-                return;
-            }
-            // 待っている間に編集を終えていたら、もう開かない（セルの入力欄が無い）
-            if (!STATE.editMode) return;
-            openUnitPicker(target.dayIdx, target.pIdx);
         });
     }
 
@@ -335,7 +282,7 @@
             + (isClosableUnit(u) ? ' data-closable="1"' : '') + '>'
             + check
             + '<div class="up-item-body">'
-            + '<div class="up-item-main">'
+            + '<div class="up-item-main" role="button" tabindex="0">'
             + (u.isNext ? '<span class="up-next-tag">次はここから</span>' : '')
             + '<strong>' + escHtml(u.unitName) + '</strong>'
             + '<span class="up-hours">（' + (u.skipped ? '全0時間' : '全' + u.effectiveTotal + '時間') + '）</span>'
@@ -517,6 +464,7 @@
                     });
                 });
 
+                pressByKey(container);
                 container.querySelectorAll('.up-item').forEach(function (item) {
                     item.addEventListener('click', function () {
                         var u = ordered[parseInt(item.dataset.idx, 10)];
@@ -659,9 +607,7 @@
                     showToast('error', failLabel + ((res && res.error) || '不明なエラー'));
                     return;
                 }
-                // 単元マスタが変わったので、マスタと進捗のキャッシュを捨てて取り直す
-                if (typeof invalidateMasterData === 'function') invalidateMasterData();
-                else { STATE.unitProgress = null; STATE.unitProgressLoading = false; }
+                invalidateMasterData(); // 単元マスタが変わったので、取り直す
                 // 総時数の変更は画面のどこにも出ないので、これは知らせる必要がある。
                 // 1件も変わらなかったとき（すでに終了・単元が見つからない）は
                 // 成功の緑にしない。何が起きたかは res.message が持っている。

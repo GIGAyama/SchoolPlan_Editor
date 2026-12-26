@@ -32,6 +32,18 @@
         if (STATE.multiClass.enabled && active && typeof NW !== 'undefined' && NW.onGradeKnown_) NW.onGradeKnown_(active.grade);
     }
 
+    /**
+     * 学級を足した・名前を変えた・出していない学級を消したときの答えを写します。
+     *
+     * 答えの activeSheet は、ほかの画面で切り替えられた学級のことがある。学級の欄だけをそれにすると、
+     * 出ている週は前の学級のままなので、次の保存が、別の学級に入ってしまう。
+     */
+    function takeClassList_(res) {
+        var shown = STATE.multiClass.activeSheet;
+        applyMultiClassState(Object.assign({}, res, { activeSheet: shown }));
+        if (res.activeSheet !== shown) p2FollowClass_(function () { });
+    }
+
     function renderClassSwitcher() {
         var select = document.getElementById('classSwitcher');
         if (!select) return;
@@ -84,17 +96,20 @@
         listEl.innerHTML = html;
     }
 
-    function afterClassContextChanged() {
+    /** @param {Object} [plans] 新しい学級の週案（getWeeklyPlansV2 の答え）。学級の切り替えと、いっしょに届いたもの */
+    function afterClassContextChanged(plans) {
         STATE.weekData = null;
         // 学級が変われば、前の学級のセル操作履歴は使えない（同じ週なら日付が一致するため、
         // 「元に戻す」でそのまま別学級の内容を書き込んでしまう）
         STATE.undoStack = [];
         STATE.redoStack = [];
         STATE.historyScope = null;
-        STATE.hoursSummaryData = null;
+        STATE.pendingReflections = null;
         STATE.stdHoursLoaded = false;
         STATE.isSystemSettingsLoaded = false;
         p2InvalidateWeekCache();
+        p2ForgetHours_();
+        if (plans && plans.success) p2KeepWeeks_(plans);
 
         if (STATE.mondayStr) loadWeeklyPlan();
         else goToToday();
@@ -121,7 +136,11 @@
 
     function switchMultiClass(sheetName) {
         showToast('info', '学級を切り替えています...');
-        requestClassChange_(function (runner) { runner.switchActiveClassFromWeb(sheetName); }, function (res) {
+        requestClassChange_(function (runner) {
+            // 週もいっしょに受けとり、切り替わったらすぐに出す（起動に失敗して、まだどの週も出ていなければ頼まない）
+            var monday = STATE.mondayStr;
+            runner.switchActiveClassFromWeb(sheetName, monday ? [monday].concat(p2NearMondays_(monday)) : []);
+        }, function (res) {
             var cls = res.classes.filter(function (c) { return c.sheetName === res.activeSheet; })[0];
             showToast('success', (cls ? '「' + cls.name + '」' : '学級') + 'に切り替えました');
         }, function (reason) {
@@ -145,7 +164,7 @@
             if (!release(isChanged)) return;
             if (!isChanged) { failed(reason); return; }
             applyMultiClassState(res);
-            afterClassContextChanged();
+            afterClassContextChanged(res.plans);
             done(res);
         };
         send(google.script.run
@@ -203,7 +222,7 @@
             .withSuccessHandler(function (res) {
                 if (!res.success) { showToast('error', '追加失敗: ' + res.error); return; }
                 nameInput.value = '';
-                applyMultiClassState(res);
+                takeClassList_(res);
                 showToast('success', '学級「' + name + '」を追加しました。切替メニューから表示できます');
             })
             .withFailureHandler(function (e) { showToast('error', '通信エラー: ' + e.message); })
@@ -230,7 +249,7 @@
         google.script.run
             .withSuccessHandler(function (r) {
                 if (!r.success) { showToast('error', '変更失敗: ' + r.error); return; }
-                applyMultiClassState(r);
+                takeClassList_(r);
                 showToast('success', '学級名を変更しました');
             })
             .withFailureHandler(function (e) { showToast('error', '通信エラー: ' + e.message); })
@@ -249,11 +268,16 @@
         bootstrapStartedAt: 0,
         weekRequestSeq: 0,
         classChanges: 0, // 答えを待っている、学級が変わる処理の数（holdClass_）
+        // 読んだ週の控え（p2CacheWeek）。ページを開いているあいだだけ持ち、端末には残さない
         weekCache: {},
-        masterLoading: false,
-        // 単元マスタの取り直しを頼んだ回数。古い応答を見分けるのに使う。
-        masterRequestSeq: 0,
-        deferredLoaded: false
+        // 年間カレンダーに無かった週。前後の週を用意するとき、何度も読みに行かない
+        weeksWithoutRows: {},
+        // 週案を読みに行った回数。あとから頼んだ読み込みほど新しい、と見分けるのに使う
+        readSeq: 0,
+        // この回数までに頼んだ読み込みは、もう使わない（そのあとで週案が書き換わった）
+        staleReads: 0,
+        deferredLoaded: false,
+        isClockRight: false // 端末の時計で「今週」を決めてよいか（起動のときに、サーバの時計とくらべる）
     };
 
     /**
@@ -299,43 +323,104 @@
         setTimeout(invoke, delay || 0);
     }
 
-    function p2WeekCacheKey(mondayStr) {
+    function p2WeekCacheKey(mondayStr, sheetName) {
         var activeSheet = STATE.multiClass && STATE.multiClass.activeSheet ? STATE.multiClass.activeSheet : 'default';
-        return activeSheet + '::' + mondayStr;
+        return (sheetName || activeSheet) + '::' + mondayStr;
     }
 
     /**
-     * いま表示している学級のシート名（複数学級モードが無効なら空文字）。
-     * 保存要求に添えてサーバ側で照合し、学級を切り替えた直後に届いた保存が
-     * 別の学級のシートへ書き込まれるのを防ぎます。
+     * いま表示している学級のシート名（起動の答えが届くまでは空文字）。
+     * 書き込みの頼みに添えてサーバ側で照合し、別の学級のシートへ書き込まれるのを防ぎます。
+     * 複数学級モードが無効でも添える。ほかの画面で有効にして、別の学級へ切り替えているかもしれない。
      */
     function expectedClassSheetName() {
-        if (!STATE.multiClass || !STATE.multiClass.enabled) return '';
-        return STATE.multiClass.activeSheet || '';
+        return STATE.multiClass ? STATE.multiClass.activeSheet : '';
     }
 
-    function p2CacheWeek(data) {
-        if (!data || !data.success || !data.mondayDateStr) return;
-        STATE.performance.weekCache[p2WeekCacheKey(data.mondayDateStr)] = {
-            data: JSON.parse(JSON.stringify(data)),
-            savedAt: Date.now()
-        };
+    /**
+     * 頼んだとき・開いたときの学級（expectedClassSheetName()）が、いまも出ている学級か。
+     * 学級をまだ知らなかったとき（空文字）は、そのあとで分かった、いまの学級のこと。
+     */
+    function isShownClass_(sheetName) { return !sheetName || sheetName === expectedClassSheetName(); }
+
+    // ===== 週の控え =====
+    // 一度読んだ週は控えておき、次に開いたときは、待たせずに出す。出したあとで、いまの中身を
+    // 確かめに行き、ちがっていれば描き直す（p2PrepareWeeks_）。
+
+    /**
+     * 週の中身を控えます。
+     * @param {number} [read] 何回めの読み込みで届いたか（STATE.performance.readSeq）。
+     *   保存の答えのように、いま決まった中身なら省く
+     * @returns {boolean} 控えたか。待つあいだに、もっと新しい中身になっていれば false
+     *   （その答えは、画面にも出さないこと。保存する前の内容へ、戻して見せてしまう）
+     */
+    function p2CacheWeek(data, read) {
+        if (!data || !data.success || !data.mondayDateStr) return false;
+        var perf = STATE.performance;
+        var key = p2WeekCacheKey(data.mondayDateStr, data.sheetName);
+        var kept = perf.weekCache[key];
+        if (read === undefined) read = ++perf.readSeq;
+        else if (read <= perf.staleReads || (kept && read < kept.read)) return false;
+        if (kept && !p2IsSameWeek_(kept.data, data)) p2ForgetCounts_(); // ほかの端末で変わっていた。時数も数え直す
+        perf.weekCache[key] = { data: JSON.parse(JSON.stringify(data)), read: read, at: Date.now() };
+        return true;
     }
 
     function p2GetCachedWeek(mondayStr) {
         var entry = STATE.performance.weekCache[p2WeekCacheKey(mondayStr)];
-        if (!entry) return null;
-        if (Date.now() - entry.savedAt > 5 * 60 * 1000) {
-            delete STATE.performance.weekCache[p2WeekCacheKey(mondayStr)];
-            return null;
-        }
-        return JSON.parse(JSON.stringify(entry.data));
+        return entry ? JSON.parse(JSON.stringify(entry.data)) : null;
+    }
+
+    /** 控えてある、いまの学級の週。 */
+    function p2KeptWeeks_() {
+        var cache = STATE.performance.weekCache;
+        return Object.keys(cache).map(function (key) { return cache[key].data; })
+            .filter(function (week) { return !p2IsOtherClass_(week.sheetName); });
+    }
+
+    /** 控えてある週のうち、第N週の月曜日。無ければ空文字。 */
+    function p2KeptMondayOfWeek_(weekNum) {
+        var weeks = p2KeptWeeks_().filter(function (week) { return String(week.weekNum) === String(weekNum); });
+        return weeks.length ? weeks[0].mondayDateStr : '';
+    }
+
+    /** 控えてある週のうちの、1日。無ければ null。 */
+    function p2KeptDay_(dateStr) {
+        var days = p2KeptWeeks_().reduce(function (all, week) { return all.concat(week.days); }, []);
+        return days.filter(function (day) { return day.date === dateStr && day.found; })[0] || null;
+    }
+
+    /** 控えをすべて捨てます。いま読んでいる途中の分も、届いたときに使わないようにします。 */
+    function p2ForgetWeeks_() {
+        STATE.performance.weekCache = {};
+        STATE.performance.weeksWithoutRows = {};
+        STATE.performance.staleReads = STATE.performance.readSeq;
+    }
+
+    /**
+     * 保存の返事が来なかったとき。書けていて、返事だけが来なかったのかもしれない。
+     * 「キャンセル」で前の内容へ戻すときに（もう戻していれば、いま）、シートの内容を読み直す。
+     */
+    function p2SaveUnanswered_(mondayStr) {
+        delete STATE.performance.weekCache[p2WeekCacheKey(mondayStr)];
+        STATE.performance.staleReads = STATE.performance.readSeq; // 先に頼んだ読み込みは、書く前の内容で届く
+        p2ForgetCounts_();
+        if (displayedWeekMondayStr() !== mondayStr) return;
+        STATE.weekDataStale = true;
+        if (!STATE.editMode && !STATE.weekLoading) reloadWeeklyPlan({ quiet: true });
+    }
+
+    /** 画面に出している週と、届いた週が、見た目にも中身にも同じか。 */
+    function p2IsSameWeek_(shown, data) {
+        var look = function (week) { return JSON.stringify([week.days, week.weekNum, week.weekSummary || '']); };
+        return shown.mondayDateStr === data.mondayDateStr && look(shown) === look(data);
     }
 
     /**
      * 読み込んだ週データを画面へ反映します。
      * @param {Object} [opts] opts.force=true で、編集中の未保存入力があっても置き換える
-     *   （固定時間割の転記・復元・DBクリアのように、サーバ側を書き換えた直後の読み直し用）
+     *   （固定時間割の転記・復元・DBクリアのように、サーバ側を書き換えた直後の読み直し用）。
+     *   opts.kept=true なら、もう控えてある中身（控え直さない）。opts.read は p2CacheWeek と同じ
      */
     function p2ApplyWeekData(data, opts) {
         if (!data || !data.success) return false;
@@ -346,13 +431,29 @@
 
         // キャッシュは常に最新にしておく。画面へ反映しない場合でも、次にこの週を
         // 開いたときに古い内容が出ないようにするため。
-        p2CacheWeek(data);
+        if (!(opts && opts.kept)) p2CacheWeek(data, opts && opts.read);
 
         // 編集中の未保存入力を、あとから届いた読み込み結果で消さない。
         // キャッシュ表示 → 数秒後にサーバ応答、という二段階で描くため、
         // その間に編集を始めていると入力が丸ごと消えてしまう。
-        if (!force && STATE.editMode && hasUnsavedChanges()) return true;
+        var isShown = !!STATE.weekData && !STATE.weekLoading && !STATE.weekLoadFailed
+            && STATE.weekData.mondayDateStr === data.mondayDateStr;
+        if (!force && STATE.editMode && hasUnsavedChanges()) {
+            // 「キャンセル」したときに、いま届いた内容を出す
+            if (isShown && STATE.weekData.revision !== data.revision) STATE.weekDataStale = true;
+            return true;
+        }
 
+        // いま出ている中身と同じなら、描き直さない。描き直すと、「編集」を押して打ちはじめた欄から
+        // カーソルが外れ、続けて打った文字がどこにも入らない。
+        var today = formatDateLocal(new Date()); // 「きょう」の色と「未記入」の札は、描いた日で決まる
+        if (isShown && !force && (STATE.editMode || STATE.weekDrawnOn === today) && p2IsSameWeek_(STATE.weekData, data)) {
+            STATE.weekData.revision = data.revision;
+            STATE.weekDataStale = false;
+            return true;
+        }
+
+        STATE.weekDrawnOn = today;
         STATE.weekData = data;
         STATE.weekLoading = false;
         STATE.weekLoadFailed = false;
@@ -362,14 +463,15 @@
         // その状態の保存は競合と判定されず、ほかで直された内容を黙って戻してしまう。
         STATE.editBaseline = null;
         syncEditBaseline();
-        // 別の週・学級を表示したら、セル操作の履歴は引き継がない
-        if (typeof ensureHistoryScope === 'function') ensureHistoryScope();
-        renderWeekGrid(data.days);
+        // 中身が変われば、セル操作の履歴は使えない。履歴は週まるごとの控えなので、「やり直す」を押すと、
+        // ほかの端末で直した所まで前の内容に戻り、そのまま保存できてしまう
+        STATE.undoStack = [];
+        STATE.redoStack = [];
+        if (isShown) rerenderGridPreservingFocus();
+        else renderWeekGrid(data.days);
         updateWeekHeader(data.days, data.weekNum);
         renderWeeklyTaskPanel();
-        p2RunIdle(function () {
-            if (STATE.mondayStr === data.mondayDateStr && typeof loadHoursSummary === 'function') loadHoursSummary();
-        }, 120);
+        p2RunCalmJobs_();
         return true;
     }
 
@@ -442,6 +544,7 @@
      */
     function p2ReturnToDisplayedWeek(outdated) {
         STATE.weekLoading = false;
+        p2RunCalmJobs_();
         if (outdated || STATE.weekDataStale || !STATE.weekData || !STATE.weekData.days) {
             STATE.weekData = null;
             STATE.weekLoadFailed = true;
@@ -467,80 +570,99 @@
         goToToday();
     }
 
-    function p2ShowDeferredRetryUI() {
-        var list = document.getElementById('sidebarTaskList');
-        if (!list) return;
-        list.innerHTML = '<div class="st-empty">タスクを読み込めませんでした<br>'
-            + '<button class="btn btn-outline btn-sm" style="margin-top:8px;" '
-            + 'onclick="STATE.performance.deferredRetries = 0; p2LoadDeferredBootstrap();">再試行</button></div>';
-    }
-
     function p2LoadDeferredBootstrap() {
         if (STATE.performance.deferredLoaded) return;
         STATE.performance.deferredLoaded = true;
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (!res || !res.success) return;
-                STATE.performance.deferredRetries = 0;
+        var sheetName = expectedClassSheetName();
+        var taskWrites = taskWrites_.sent;
+        var failed = function (e) {
+            // 一時的な通信断でタスクパネルが空のままにならないよう自動リトライし、
+            // 尽きたら（返事が来ないままなら、すぐに）「もう一度読み込む」ボタンを出す
+            STATE.performance.deferredLoaded = false;
+            STATE.performance.deferredRetries = (STATE.performance.deferredRetries || 0) + 1;
+            if (STATE.performance.deferredRetries <= 3 && !e.isLost) {
+                setTimeout(p2LoadDeferredBootstrap, 4000);
+            } else {
+                showTasksUnread_({ error: e.message });
+            }
+        };
+        p2RunWithin_(function (res) {
+            if (!res || !res.success) { failed(new Error(res ? res.error : '答えがありません')); return; }
+            STATE.performance.deferredRetries = 0;
 
-                if (res.tasks && res.tasks.success) {
-                    STATE.allTaskData = res.tasks.tasks || [];
-                    STATE.tasks = STATE.allTaskData;
-                    STATE.taskDataLoaded = true;
-                    STATE.taskLoading = false;
-                    if (typeof refreshTaskViews === 'function') refreshTaskViews();
-                    else {
-                        if (typeof renderTaskList === 'function') renderTaskList();
-                        if (typeof renderWeeklyTaskPanel === 'function') renderWeeklyTaskPanel();
-                    }
-                }
+            if (res.tasks && res.tasks.success) takeTasks_(res.tasks.tasks, taskWrites);
+            else showTasksUnread_(res.tasks);
 
-                if (res.reflection && res.reflection.success) {
-                    updateReflectionBadge(res.reflection.pendingCount || 0);
-                    var afterSchool = new Date().getHours() >= REFLECTION_AFTERSCHOOL_HOUR;
-                    if (afterSchool && res.reflection.hasLessons && res.reflection.status === '') {
-                        setTimeout(function () {
-                            if (typeof Swal !== 'undefined' && Swal.isVisible()) return;
-                            openReflectionWizard(res.reflection.today, { auto: true });
-                        }, 250);
-                    }
-                }
-
-                // Classroom への自動投稿ができなかったときは、ここで知らせる
-                // （自動投稿は先生の見ていないところで走るので、ほかに気づく場所が無い）
-                if (res.autoPost && typeof notifyAutoPostFailure === 'function') {
-                    notifyAutoPostFailure(res.autoPost);
-                }
-
-                // 週案が、アプリの外で変わっていないか（App_Js_19_OutsideChanges）
-                if (typeof ocCheckOutside === 'function') {
-                    p2RunIdle(ocCheckOutside, res.firstOutsideCheck === true ? OC_FIRST_CHECK_MS : 600);
-                }
-
-                if (res.setup && res.setup.success && !res.setup.wizardDone
-                    && !(res.setup.hasApiKey && res.setup.hasCalendar)) {
+            // 待つあいだに学級を切り替えたなら、前の学級の分は使わない（切り替えが、読み直しを頼んでいる）
+            if (res.reflection && res.reflection.success && isShownClass_(sheetName)) {
+                takeReflectionStatus_(res.reflection);
+                var afterSchool = new Date().getHours() >= REFLECTION_AFTERSCHOOL_HOUR;
+                if (afterSchool && res.reflection.hasLessons && res.reflection.status === '') {
                     setTimeout(function () {
-                        if (typeof Swal !== 'undefined' && Swal.isVisible()) return;
-                        openSetupWizard({ auto: true, status: res.setup });
-                    }, 1700);
+                        // もう編集を始めているところへ、質問の画面をかぶせない
+                        if (STATE.editMode || (typeof Swal !== 'undefined' && Swal.isVisible())) return;
+                        openReflectionWizard(res.reflection.today, { auto: true });
+                    }, 250);
                 }
-            })
-            .withFailureHandler(function () {
-                // 一時的な通信断でタスクパネルが空のままにならないよう自動リトライし、
-                // 尽きたら手動の再試行ボタンを出す
-                STATE.performance.deferredLoaded = false;
-                STATE.performance.deferredRetries = (STATE.performance.deferredRetries || 0) + 1;
-                if (STATE.performance.deferredRetries <= 3) {
-                    setTimeout(p2LoadDeferredBootstrap, 4000);
-                } else {
-                    p2ShowDeferredRetryUI();
-                }
-            })
-            .getDeferredBootstrapV2();
+            }
+
+            // 起動の読み込みがひととおり済んだ。前後の週と、単元えらびで使うものを、いまのうちに用意しておく
+            p2PrepareWeeksSoon_();
+            p2WhenCalm_(p2PrepareUnitProgress_);
+            p2WhenCalm_(p2PrepareHoursView_, P2_PROGRESS_DELAY_MS); // ほかの画面の分は、いちばんあと
+            p2WhenCalm_(p2PrepareUnitRows_, P2_PROGRESS_DELAY_MS);
+
+            // Classroom への自動投稿ができなかったときは、ここで知らせる
+            // （自動投稿は先生の見ていないところで走るので、ほかに気づく場所が無い）
+            if (res.autoPost && typeof notifyAutoPostFailure === 'function') {
+                notifyAutoPostFailure(res.autoPost);
+            }
+
+            // 週案が、アプリの外で変わっていないか（App_Js_19_OutsideChanges）
+            if (typeof ocCheckOutside === 'function') {
+                p2WhenCalm_(ocCheckOutside, res.firstOutsideCheck === true ? OC_FIRST_CHECK_MS : 600);
+            }
+
+            if (res.setup && res.setup.success && !res.setup.wizardDone
+                && !(res.setup.hasApiKey && res.setup.hasCalendar)) {
+                setTimeout(function () {
+                    if (typeof Swal !== 'undefined' && Swal.isVisible()) return;
+                    openSetupWizard({ auto: true, status: res.setup });
+                }, 1700);
+            }
+        }, failed).getDeferredBootstrapV2();
     }
 
     var p2LegacyOnload = window.onload;
-    window.onload = function () {
+
+    /**
+     * 起動の答えを受けとります。頼むのは、画面の部品を読み込みはじめるより前（App.html の先頭）。
+     * 部品がそろうのを待ってから頼むと、そのぶん、週案が出るのが遅くなる。
+     */
+    function p2ReceiveBootstrap_(onAnswer, onFail) {
+        var settle = p2Within_(P2_ANSWER_MS, function (answer) {
+            if (answer) onAnswer(answer);
+            else onFail();
+        });
+        var early = window.appBoot_;
+        if (early && early.asked) {
+            var take = function () { settle(early.answer); };
+            if (early.done) take();
+            else early.onDone = take;
+            return;
+        }
+        google.script.run
+            .withSuccessHandler(settle)
+            .withFailureHandler(function () { settle(); })
+            .getAppBootstrapV2({ quick: true });
+    }
+
+    // 画像などの読み込みまでは待たない。画面の部品がそろったら始める
+    window.onload = p2Start_;
+    document.addEventListener('DOMContentLoaded', p2Start_);
+
+    function p2Start_() {
+        if (STATE.performance.bootstrapStartedAt) return;
         STATE.performance.bootstrapStartedAt = Date.now();
         initWeekendVisibility();
         restoreTaskSidebarState();
@@ -548,85 +670,49 @@
         initAiTaskPdfUI();
         p2ShowWeekLoading();
 
-        google.script.run
-            .withSuccessHandler(function (res) {
-                if (!res || !res.success) {
-                    if (typeof p2LegacyOnload === 'function') p2LegacyOnload();
-                    return;
-                }
-                if (res.linked === false || (res.tenant && res.tenant.linked === false)) {
-                    showOnboardingChoice(res.tenant || res);
-                    return;
-                }
-
-                p2LogTiming('起動', res);
-                p2LogTiming('起動（週案の読み込み）', res.weeklyPlan);
-                if (res.masterData && res.masterData.success) STATE.masterData = res.masterData;
-                if (res.multiClass && res.multiClass.success) applyMultiClassState(res.multiClass);
-                STATE.mondayStr = res.mondayStr;
-
-                if (!p2ApplyWeekData(res.weeklyPlan)) {
-                    doLoadWeeklyPlan();
-                }
-                p2RunIdle(p2LoadDeferredBootstrap, 80);
-                // 学年・コース名・テナント情報をサーバーと同期する
-                // (旧onloadのstartAppInitでのみ呼ばれていたため、V2起動では
-                //  STATE.gradeが既定値3のままになる不具合があった)
-                p2RunIdle(function () {
-                    if (typeof loadSettingsView === 'function') loadSettingsView();
-                }, 300);
-            })
-            .withFailureHandler(function () {
+        p2ReceiveBootstrap_(function (res) {
+            if (!res.success) {
                 if (typeof p2LegacyOnload === 'function') p2LegacyOnload();
-            })
-            .getAppBootstrapV2();
-    };
+                return;
+            }
+            if (res.linked === false || (res.tenant && res.tenant.linked === false)) {
+                showOnboardingChoice(res.tenant || res);
+                return;
+            }
+
+            p2LogTiming('起動', res);
+            p2LogTiming('起動（週案の読み込み）', res.weeklyPlan);
+            if (res.masterData && res.masterData.success) STATE.masterData = res.masterData;
+            if (res.multiClass && res.multiClass.success) applyMultiClassState(res.multiClass);
+            STATE.mondayStr = res.mondayStr;
+            STATE.performance.isClockRight = Math.abs(Date.now() - res.now) < P2_CLOCK_OK_MS;
+
+            (res.nearWeeks || []).forEach(function (week) { p2CacheWeek(week); });
+            if (!p2ApplyWeekData(res.weeklyPlan)) {
+                doLoadWeeklyPlan();
+            }
+            loadMasterData(); // 教科の候補と単元えらびに使う。編集を始める前にそろえておく
+            p2RunIdle(p2LoadDeferredBootstrap, 80);
+            // 学年・コース名・テナント情報をサーバーと同期する
+            // (旧onloadのstartAppInitでのみ呼ばれていたため、V2起動では
+            //  STATE.gradeが既定値3のままになる不具合があった)
+            applyAppSettings_(res.settings);
+            applyTenantInfo_(res.tenant);
+        }, function () {
+            if (typeof p2LegacyOnload === 'function') p2LegacyOnload();
+        });
+    }
 
     // 単元マスタの変更(編集・追加・削除・PDF取込・ごみ箱復元)後に呼ぶ。
     // loadMasterData は読込済みなら何もしないため、先にキャッシュを破棄しないと
     // 週案のサジェストに変更が反映されない。
     function invalidateMasterData() {
         STATE.masterData = null;
-        STATE.performance.masterLoading = false;
-        // 単元マスタが変わると単元の進捗も変わるので、進捗インデックスも捨てる
-        STATE.unitProgress = null;
-        STATE.unitProgressLoading = false;
+        p2ForgetUnits_();
         loadMasterData();
     }
 
-    // 単元マスタが届くのを待っている処理（whenMasterDataReady で積む）。
-    var masterDataWaiters_ = [];
-
-    function flushMasterDataWaiters_() {
-        var waiters = masterDataWaiters_;
-        masterDataWaiters_ = [];
-        var ok = !!STATE.masterData;
-        waiters.forEach(function (fn) {
-            try { fn(ok); } catch (e) { if (typeof console !== 'undefined') console.error(e); }
-        });
-    }
-
-    function loadMasterData() {
-        if (STATE.masterData) { flushMasterDataWaiters_(); return; }
-        if (STATE.performance.masterLoading) return;
-        STATE.performance.masterLoading = true;
-        var seq = ++STATE.performance.masterRequestSeq;
-        google.script.run
-            .withSuccessHandler(function (data) {
-                // 取り直しを頼んだあとに届いた古い応答（変更前のマスタ）は捨てる
-                if (seq !== STATE.performance.masterRequestSeq) return;
-                STATE.performance.masterLoading = false;
-                if (data && data.success) STATE.masterData = data;
-                flushMasterDataWaiters_();
-            })
-            .withFailureHandler(function (e) {
-                if (seq !== STATE.performance.masterRequestSeq) return;
-                STATE.performance.masterLoading = false;
-                _onCommError(e);
-                flushMasterDataWaiters_();
-            })
-            .getUnitMasterForSuggest();
-    }
+    function loadMasterData() { whenMasterDataReady(function () { }); }
 
     /**
      * 単元マスタが手元にそろってから onReady(ok) を呼びます。
@@ -641,8 +727,10 @@
      */
     function whenMasterDataReady(onReady) {
         if (STATE.masterData) { onReady(true); return; }
-        masterDataWaiters_.push(onReady);
-        loadMasterData();
+        masterStore_.get('', function (data) {
+            STATE.masterData = data;
+            onReady(!!data);
+        });
     }
 
     /**
@@ -653,38 +741,51 @@
     function doLoadWeeklyPlan(opts) {
         var mondayStr = STATE.mondayStr;
         if (!mondayStr) return;
-        var force = !!(opts && opts.force);
-        if (force) p2DiscardLocalEdits();
-        if (STATE.performance.classChanges) { p2ShowWeekLoading(); return; } // 学級が決まってから読む
-        var requestSeq = ++STATE.performance.weekRequestSeq;
         // force は「手元の内容はもう古い」と分かっているとき。控えも同じ古さなので見せない
         // （読み直しに失敗したとき、古い内容が「最新」のような顔で残ってしまう）。
-        var cached = force ? null : p2GetCachedWeek(mondayStr);
-        if (cached) p2ApplyWeekData(cached, opts);
-        else p2ShowWeekLoading(opts);
+        var force = !!(opts && opts.force);
+        if (force) { p2DiscardLocalEdits(); p2ForgetWeeks_(); }
+        if (STATE.performance.classChanges) { p2ShowWeekLoading(); return; } // 学級が決まってから読む
+        var requestSeq = ++STATE.performance.weekRequestSeq;
+        if (p2CanShowKept_(mondayStr)) {
+            p2ApplyWeekData(p2GetCachedWeek(mondayStr), { kept: true });
+            p2PrepareWeeksSoon_(); // いまの中身かを確かめ、前後の週も用意する
+            return;
+        }
+        p2ShowWeekLoading(opts);
 
         var failed = function (message) {
-            if (cached) return;
             showToast('error', message);
             p2ReturnToDisplayedWeek(force);
         };
+        var read = ++STATE.performance.readSeq;
 
-        google.script.run
-            .withSuccessHandler(function (data) {
-                if (requestSeq !== STATE.performance.weekRequestSeq || STATE.mondayStr !== mondayStr) return;
-                if (!data || !data.success) {
-                    failed('データ取得エラー: ' + (data && data.error ? data.error : '取得できませんでした'));
-                    return;
-                }
-                p2LogTiming('週の読み込み', data);
-                p2ApplyWeekData(data, opts);
-            })
-            .withFailureHandler(function (e) {
-                if (requestSeq !== STATE.performance.weekRequestSeq || STATE.mondayStr !== mondayStr) return;
-                if (isNoDbError_(e && e.message)) { handleNoDbError_(); return; }
-                failed('通信エラー: ' + e.message);
-            })
-            .getWeeklyPlanDataV2(mondayStr);
+        p2RunWithin_(function (data) {
+            if (requestSeq !== STATE.performance.weekRequestSeq || STATE.mondayStr !== mondayStr) {
+                p2CacheWeek(data, read); // もう別の週へ移っている。戻ってきたときに使う
+                return;
+            }
+            if (!data || !data.success) {
+                failed('データ取得エラー: ' + (data && data.error ? data.error : '取得できませんでした'));
+                return;
+            }
+            // 読んでいるあいだに、週案が書き換わった。届いたのは、書き換わる前の中身かもしれない
+            if (read <= STATE.performance.staleReads) { doLoadWeeklyPlan(opts); return; }
+            if (p2IsOtherClass_(data.sheetName)) {
+                p2FollowClass_(function () {
+                    if (requestSeq !== STATE.performance.weekRequestSeq) return;
+                    failed('ほかの画面で学級が切り替えられました。もう一度読み込んでください。');
+                });
+                return;
+            }
+            p2LogTiming('週の読み込み', data);
+            p2ApplyWeekData(data, { force: force, read: read });
+            p2PrepareWeeksSoon_();
+        }, function (e) {
+            if (requestSeq !== STATE.performance.weekRequestSeq || STATE.mondayStr !== mondayStr) return;
+            if (isNoDbError_(e && e.message)) { handleNoDbError_(); return; }
+            failed('通信エラー: ' + e.message);
+        }).getWeeklyPlanDataV2(mondayStr);
     }
 
     /**
@@ -699,12 +800,10 @@
      *   打たれた文字があれば、消さずに残す（保存のときに「保存の競合」で、どちらを残すか選べる）
      */
     function p2InvalidateWeekCache(reloadCurrentWeek) {
-        if (STATE.performance && STATE.performance.weekCache) STATE.performance.weekCache = {};
+        p2ForgetWeeks_();
+        p2ForgetCounts_();
         // サーバ側を直接書き換えたあとなので、控えている「サーバが持っている内容」も捨てる
         STATE.weekDataStale = true;
-        // 週の内容が変われば単元の進捗も変わる（p2UpdateCurrentWeekCache と同じ理由）
-        STATE.unitProgress = null;
-        STATE.unitProgressLoading = false;
         if (!reloadCurrentWeek || !STATE.mondayStr) return;
         if (hasUnsavedChanges()) {
             showToast('info', '編集中の内容を残すため、画面の週案はまだ前のままです。編集を終えると、新しい内容になります。');
@@ -737,13 +836,11 @@
         if (!STATE.weekData.mondayDateStr) return;
         // 控えるのは、保存された内容のほう。編集中の画面には、まだ保存されていない変更が残っていることがある
         p2CacheWeek(Object.assign({}, STATE.weekData, { days: savedWeekDays() }));
-        // 週案を保存すると単元の進捗も変わる。ここは全ての保存経路が通る合流点なので、
-        // クライアント側にキャッシュした進捗インデックスもここで捨てる。
+        // 週案を保存すると、単元の進み具合・時数の累計も変わる。ここは全ての保存経路が通る合流点。
         // (捨てないと、保存した時数がピッカーに反映されず同じ時間を二重に入力してしまう)
-        STATE.unitProgress = null;
-        STATE.unitProgressLoading = false;
+        p2ForgetCounts_();
         // アプリの外で変わったと知らせている所を、いま直したのかもしれない（App_Js_19_OutsideChanges）
-        if (typeof ocOnWeekSaved === 'function') ocOnWeekSaved();
+        if (typeof ocRecheckNotice_ === 'function') ocRecheckNotice_();
     }
 
     // 保存は beginSaveRequest/endSaveRequest で直列化する（App_Js_02_Plan で定義）。
@@ -786,6 +883,7 @@
                 p2LogTiming('自動保存（週移動前）', result);
                 if (result.success) {
                     adoptSavedWeekDays(result, days, null, mutationSeq);
+                    p2UpdateCurrentWeekCache();
                     // 往復のあいだに打たれた文字は days に入っていない。ここで編集モードを
                     // 抜けて描き直すとその分が消えるので、保存し直してから進む。
                     if (gridDiffersFromSaved(days)) {
@@ -793,7 +891,6 @@
                         return;
                     }
                     exitEditMode();
-                    p2UpdateCurrentWeekCache();
                     markSaveOutcome('saved', '自動保存しました');
                     showToast('success', '自動保存しました');
                     callback();

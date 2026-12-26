@@ -13,9 +13,19 @@ import { bootClient, setWeek, makeDays, clone } from './helpers/webapp-sandbox.m
 
 const subjectsOf = days => days.map(d => d.periods[0].subject).join(',');
 
+/** 答えを待っている、週案の読み書き（手のあいたときに裏で読む、単元の進み具合などは数えない）。 */
+const weekCalls = c => c.inflight.filter(call => /WeeklyPlan/.test(call.name));
+
+/** そのうち、いちばん先に送ったもの。 */
+function takeWeekCall(c) {
+  const [call] = weekCalls(c);
+  if (call) c.inflight.splice(c.inflight.indexOf(call), 1);
+  return call;
+}
+
 /** 送信済みの保存を1件、成功として返す。 */
 function respondSave(c, revision) {
-  const call = c.inflight.shift();
+  const call = takeWeekCall(c);
   assert.ok(call && /^saveWeeklyPlanData/.test(call.name), '保存が送られていること');
   call.handlers.ok({
     success: true, message: 'saved', revision: revision || 'r2', days: clone(call.args[1])
@@ -260,7 +270,7 @@ for (const variant of [
       assert.equal(sent, text, start);
       assert.equal(c.STATE.weekData.days[0].homework, text);
       assert.equal(c.STATE.editMode, false, start);
-      assert.equal(c.inflight.length, 0, `${start} 打ち終わっても保存を送り続けています`);
+      assert.equal(weekCalls(c).length, 0, `${start} 打ち終わっても保存を送り続けています`);
     }
   });
 
@@ -272,7 +282,7 @@ for (const variant of [
     c.STATE.weekData.days[1].periods[0].subject = '国語 算数';
     respondSave(c);
 
-    assert.equal(c.inflight.length, 0, '読めない教科をサーバーへ送っています');
+    assert.equal(weekCalls(c).length, 0, '読めない教科をサーバーへ送っています');
     assert.match(c.toasts[c.toasts.length - 1][1], /国語 算数/);
     assert.equal(c.run('hasUnsavedChanges()'), true, '残っている変更が「保存済み」と見なされています');
     c.run('cancelEdit()');
@@ -304,11 +314,14 @@ for (const variant of [
     c.run('setEditMode(true); STATE.weekData.days[0].event = "避難訓練"; saveWeeklyPlan();');
     c.run(`handleContextAction('clearDay', 3, 0);`);
     respondSave(c);
-    c.inflight.shift().handlers.fail(new Error('つながりません'));
 
     const kept = c.run(`p2GetCachedWeek('2026/08/17')`);
     assert.equal(kept.days[0].event, '避難訓練');
     assert.notEqual(kept.days[3].periods[0].subject, '', '保存できていないクリアが、控えに入っています');
+
+    c.inflight.shift().handlers.fail(new Error('つながりません'));
+    const later = c.run(`p2GetCachedWeek('2026/08/17')`); // 保護版は、書けたかもしれないので控えを捨てる
+    assert.ok(!later || later.days[3].periods[0].subject !== '', '返事の無かったクリアが、控えに入っています');
   });
 
   test(`「この内容で上書き」に失敗したら、次の保存も競合として確かめる（${variant.label}）`, async () => {
@@ -319,16 +332,26 @@ for (const variant of [
       c.context.Swal.fire = () => Promise.resolve({ isDenied: true });
       setWeek(c, '2026/08/17', makeDays(), 'r1');
       c.run(`setEditMode(true); STATE.weekData.days[0].homework = '漢字'; ${start}`);
-      const answer = result => { c.inflight.shift().handlers.ok(result); c.clock.advance(); };
+      const answer = result => { takeWeekCall(c).handlers.ok(result); c.clock.advance(); };
       const conflict = { success: false, conflict: true, current: { days: makeDays({ tag: '別' }), revision: 'r9' } };
 
       answer(conflict);
       await new Promise(resolve => setImmediate(resolve));
-      assert.equal(c.inflight[0].args[2], 'r9', '「上書き」は、シートの最新のリビジョンで送る');
-      c.inflight.shift().handlers.fail(new Error('つながりません'));
+      assert.equal(weekCalls(c)[0].args[2], 'r9', '「上書き」は、シートの最新のリビジョンで送る');
+      takeWeekCall(c).handlers.fail(new Error('つながりません'));
       c.clock.advance();
-      c.run('cancelEdit(); setEditMode(true); STATE.weekData.days[1].homework = "音読"; saveWeeklyPlan();');
-      assert.equal(c.inflight.shift().args[2], 'r1', start);
+      c.run('cancelEdit();');
+      let base = 'r1';
+      if (weekCalls(c).length) { // 保護版は、「上書き」が書けていたかもしれないので、読み直す
+        base = 'r9';
+        assert.equal(weekCalls(c)[0].name, 'getWeeklyPlanDataV2');
+        answer({ success: true, mondayDateStr: '2026/08/17', days: makeDays({ tag: '別' }), revision: 'r9' });
+        assert.match(c.STATE.weekData.days[0].periods[0].subject, /別/);
+      }
+      c.run('setEditMode(true); STATE.weekData.days[1].homework = "音読"; saveWeeklyPlan();');
+      const next = c.inflight.find(call => /^saveWeeklyPlanData/.test(call.name));
+      assert.equal(next.args[2], base, start);
+      if (base === 'r9') assert.match(next.args[1][0].periods[0].subject, /別/, 'ほかの端末で直された内容を、前の内容へ戻しています');
 
       // 上書きが通れば、そのリビジョンで続けられる
       c.clock.advance();
@@ -449,8 +472,8 @@ for (const variant of [
   });
 }
 
-test('複数学級モードが無効なら学級名は送らない（既定シートしか無いため）', () => {
+test('複数学級モードが無効でも、保存にはシート名を添える（ほかの画面で有効にして、切り替えているかもしれない）', () => {
   const c = bootClient();
-  setWeek(c, '2026/08/17', makeDays());
-  assert.equal(c.run(`expectedClassSheetName()`), '');
+  c.STATE.multiClass = { enabled: false, activeSheet: 'データベース', classes: [] }; // サーバーの答えの形
+  assert.equal(c.run(`expectedClassSheetName()`), 'データベース');
 });

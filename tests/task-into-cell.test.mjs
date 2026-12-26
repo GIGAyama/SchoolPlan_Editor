@@ -83,10 +83,9 @@ test('空き時間のコマでは、区切りより後ろ（タスク欄）に�
 test('入れただけでは保存を送らない（保存は「保存する」を押したとき）', () => {
   const h = bootWithTasks([{ ...TASK }]);
   h.run(`insertTasksIntoCell(3, 'afterschool', [STATE.allTaskData[0]])`);
-  h.clock.advance();
+  h.clock.advance(10 * 60 * 1000);
   const saves = h.inflight.filter(c => /^saveWeeklyPlanData/.test(c.name));
-  assert.equal(saves.length, 0, '入力欄へ書いただけで保存を飛ばさないこと');
-  assert.equal(h.clock.pending, 0, '遅延保存のタイマーも仕掛けないこと');
+  assert.equal(saves.length, 0, '入力欄へ書いただけで保存を飛ばさないこと（時間をおいて送るのも、しないこと）');
 });
 
 test('閲覧モードでは書き込まず、編集モードへの入り方を知らせる', () => {

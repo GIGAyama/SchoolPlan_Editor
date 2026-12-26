@@ -28,6 +28,15 @@
         return escAttr(JSON.stringify(value === null || value === undefined ? '' : value));
     }
 
+    /** 押せる行（role="button" を付けた、ボタンでない要素）を、キーボードの Enter・スペースでも押せるようにします。 */
+    function pressByKey(container) {
+        container.addEventListener('keydown', function (e) {
+            if ((e.key !== 'Enter' && e.key !== ' ') || e.target.getAttribute('role') !== 'button') return;
+            e.preventDefault();
+            e.target.click();
+        });
+    }
+
     /**
      * テキスト中の URL と Markdown 形式リンク [表示テキスト](URL) を
      * クリック可能な <a> タグに変換する。
@@ -62,6 +71,13 @@
     function whenNoDialog_(job) {
         if (Swal.isVisible()) setTimeout(function () { whenNoDialog_(job); }, 1000);
         else job();
+    }
+
+    /** 通信を待ったあとで確かめるときの Swal.fire。待つあいだに開いたダイアログがあれば、閉じてから出します。 */
+    function askWhenNoDialog_(dialog) {
+        return new Promise(function (resolve) {
+            whenNoDialog_(function () { resolve(Swal.fire(dialog)); });
+        });
     }
 
     /**
