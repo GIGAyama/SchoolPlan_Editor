@@ -14,10 +14,8 @@ const P3_AUDIT_SHEET_ = '_週案_監査ログ';
 const P3_SNAPSHOT_SHEET_ = '_週案_復元ポイント';
 const P3_TRASH_SHEET_ = '_週案_ごみ箱';
 
+// 大きく変える操作の直前に作るコピーの、残す日数（先生が自分で取ったコピーは片づけない。13_DataProtection_Backups.gs）
 const P3_BACKUP_RETENTION_DAYS_ = 30;
-// バックアップは別スプレッドシートとしてマイドライブ直下に並ぶため、世代数を絞って
-// ドライブが散らからないようにする。これを超えた分は作成・一覧表示のたびに掃除される。
-const P3_BACKUP_MAX_COUNT_ = 4;
 const P3_SNAPSHOT_RETENTION_DAYS_ = 90;
 const P3_SNAPSHOT_MAX_COUNT_ = 300;
 const P3_AUTO_SNAPSHOT_INTERVAL_MINUTES_ = 30;
@@ -57,10 +55,6 @@ const P3_TRASH_DATE_COLUMNS_ = [2, 3];    // DeletedAt / ExpiresAt
 
 function p3NowIso_() {
   return new Date().toISOString();
-}
-
-function p3TodayKey_() {
-  return Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Tokyo', 'yyyy-MM-dd');
 }
 
 function p3Actor_() {
@@ -391,14 +385,14 @@ function p3MigrationV2_(ss) {
 }
 
 function p3MigrationV3_(ss) {
-  p3MetaSetAll_(ss, { protectionMode: 'active-open-daily-backup', lastIntegrityCheckAt: '' });
+  p3MetaSetAll_(ss, { lastIntegrityCheckAt: '' });
 }
 
-function p3MigrationV4_(ss) {
-  p3MetaSet_(ss, 'backupMaxCount', P3_BACKUP_MAX_COUNT_);
-  // 既存ユーザーの挙動を変えないよう、日次バックアップは有効のまま引き継ぐ。
-  if (p3MetaGet_(ss, 'dailyBackupEnabled') === '') p3MetaSet_(ss, 'dailyBackupEnabled', '1');
-}
+/**
+ * 版4で足したのは、毎日の自動コピーの設定だった。自動コピーはやめたので、いまは何も書かない。
+ * 版の番号は減らせない（もう4になっているデータベースを、アプリより新しいものとみなして、保存を止めてしまう）。
+ */
+function p3MigrationV4_() {}
 
 function p3RunMigrations_(ss) {
   return p3WithUserLock_(10000, () => {
@@ -410,8 +404,8 @@ function p3RunMigrations_(ss) {
     const migrations = [
       { version: 1, name: '保全用内部シート作成', run: p3MigrationV1_ },
       { version: 2, name: '保持期間設定', run: p3MigrationV2_ },
-      { version: 3, name: '日次バックアップ方式設定', run: p3MigrationV3_ },
-      { version: 4, name: 'バックアップ世代数と自動作成の切替設定', run: p3MigrationV4_ }
+      { version: 3, name: '健全性の診断の記録', run: p3MigrationV3_ },
+      { version: 4, name: '（毎日の自動コピーの設定。いまは使わない）', run: p3MigrationV4_ }
     ];
 
     const applied = [];

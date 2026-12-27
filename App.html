@@ -331,6 +331,13 @@
             <button type="button" class="btn btn-outline" id="saveNoticeDropBtn" onclick="dropUnsavedWeek()"></button>
         </div>
 
+        <!-- 週案のスプレッドシートが、ドライブのごみ箱に入っているときの知らせ（App_Js_15_DataProtection_Core が文を入れる） -->
+        <div id="trashNotice" class="outside-notice" role="alert" hidden>
+            <span class="material-symbols-outlined" aria-hidden="true">error</span>
+            <span id="trashNoticeText" class="outside-notice-text"></span>
+            <button type="button" class="btn btn-primary" id="trashNoticeBtn" onclick="p3RestoreDatabaseUI()">ごみ箱から戻す</button>
+        </div>
+
         <!-- ===== 週案ビュー ===== -->
         <div id="view-plan" class="view active">
 

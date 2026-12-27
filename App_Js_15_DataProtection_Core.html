@@ -39,16 +39,9 @@
             + '<span class="integration-title">データ保全・復元</span></div>'
             + '<div class="integration-body">'
             + '<p style="font-size:0.8rem;color:var(--text-sub);margin-bottom:12px;">'
-            + '週案保存前の復元ポイント、1日1回の完全バックアップ、30日間のごみ箱、監査ログでデータを保護します。既存シートの列順は変更しません。</p>'
+            + 'まちがえて消したり書きかえたりした内容を、元に戻すための場所です。</p>'
             + '<div id="p3ProtectionStatus" style="padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:0.8rem;line-height:1.7;">状態を確認中...</div>'
-            + '<div style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:8px;">'
-            + '<label class="form-check-label" style="font-size:0.85rem;display:flex;align-items:center;gap:8px;cursor:pointer;">'
-            + '<input type="checkbox" id="p3DailyBackupEnabled" class="form-check-input" style="width:20px;height:20px;" checked onchange="p3ToggleDailyBackupUI(this)">'
-            + '1日1回、自動で完全バックアップを作成する</label>'
-            + '<p id="p3BackupPolicyNote" style="font-size:0.75rem;color:var(--text-hint);margin-top:6px;">'
-            + 'バックアップは別スプレッドシートとしてマイドライブに作られます。古い世代は自動で整理されます。<br>'
-            + 'オフにしても手動バックアップと、データベース全消去・学級削除の直前バックアップは作成されます。</p>'
-            + '</div>'
+            + p3HowToRestoreHtml_()
             + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-top:12px;">'
             + '<button class="btn btn-primary d-flex align-items-center justify-content-center gap-1" onclick="p3CreateBackupUI(this)"><span class="material-symbols-outlined fs-6">backup</span> 今すぐ完全バックアップ</button>'
             + '<button class="btn btn-outline d-flex align-items-center justify-content-center gap-1" onclick="p3CreateWeekRestorePointUI(this)"><span class="material-symbols-outlined fs-6">restore_page</span> 今週の復元ポイント</button>'
@@ -60,6 +53,25 @@
             + '<button class="btn btn-outline d-flex align-items-center justify-content-center gap-1" onclick="p3RunMigrationsUI(this)"><span class="material-symbols-outlined fs-6">upgrade</span> 保全基盤を更新</button>'
             + '</div></div></div>';
         outer.parentElement.insertBefore(wrap, outer);
+    }
+
+    /** 何を、どこから戻すか。毎日のバックアップの代わりになる、スプレッドシートの変更履歴の使いかたも、ここに書く。 */
+    function p3HowToRestoreHtml_() {
+        return '<div style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:8px;font-size:0.8rem;line-height:1.8;">'
+            + '<strong style="font-size:0.85rem;">元に戻すには</strong>'
+            + '<ul style="margin:6px 0 0;padding-left:1.4em;">'
+            + '<li><strong>1週間ぶんの週案</strong>：「復元ポイント一覧」から戻せます（90日間）。</li>'
+            + '<li><strong>消したタスク・単元・学級通信</strong>：「ごみ箱」から戻せます（30日間）。</li>'
+            + '<li><strong>そのほか</strong>：スプレッドシートの「変更履歴」から、前の内容を取り出せます。</li></ul>'
+            + '<details><summary style="padding:12px 0;cursor:pointer;color:var(--primary-text);font-weight:700;">変更履歴から取り出す手順</summary>'
+            + '<ol style="margin:0;padding-left:1.4em;">'
+            + '<li>パソコンで、週案の<a id="p3DatabaseLink" target="_blank" rel="noopener" style="color:var(--primary-text);">スプレッドシートを開きます</a>。</li>'
+            + '<li>「ファイル」→「変更履歴」→「変更履歴を表示」を押します。</li>'
+            + '<li>右の一覧から日時を選ぶと、そのときの内容が出ます。</li>'
+            + '<li>日時の横の「︙」→「コピーを作成」を押し、できたファイルから、要る所だけを写します。</li></ol>'
+            + '<p style="margin:6px 0 0;color:var(--warning-text);">「この版を復元」を押すと、ほかの週や単元も、すべてそのときの内容に戻ります。</p></details>'
+            + '<p style="margin:0;color:var(--text-sub);">年度末など、必ず残しておきたいときは、「今すぐ完全バックアップ」を押してください。'
+            + 'いまの内容のコピーが、マイドライブにできます。自動では消えないので、要らなくなったら、ドライブで消してください。</p></div>';
     }
 
     function p3RenderProtectionStatus(res) {
@@ -77,79 +89,98 @@
         el.innerHTML = '<div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">'
             + '<strong>保全状態: ' + badge + '</strong>'
             + '<span>スキーマ v' + escHtml(String(res.schemaVersion || 0)) + '</span>'
-            + '<span>最終バックアップ: ' + escHtml(p3FormatDateTime(res.lastBackupAt)) + '</span>'
             + '</div>'
             + '<div style="margin-top:6px;display:flex;gap:14px;flex-wrap:wrap;color:var(--text-sub);">'
-            + '<span>完全バックアップ ' + (counts.backup || 0) + '件</span>'
+            + '<span>完全バックアップ ' + (counts.backup || 0) + '件'
+            + (res.lastBackupAt ? '（最新 ' + escHtml(p3FormatDateTime(res.lastBackupAt)) + '）' : '') + '</span>'
             + '<span>復元ポイント ' + (counts.restorePoints || 0) + '件</span>'
             + '<span>ごみ箱 ' + (counts.trash || 0) + '件</span>'
             + '<span>監査記録 ' + (counts.audit || 0) + '件</span></div>'
             + (warnings.length ? '<div style="margin-top:6px;color:var(--warning-text);">⚠ ' + warnings.map(escHtml).join('<br>⚠ ') + '</div>' : '');
 
-        var toggle = document.getElementById('p3DailyBackupEnabled');
-        if (toggle) toggle.checked = res.dailyBackupEnabled !== false;
-        var note = document.getElementById('p3BackupPolicyNote');
-        if (note && res.backupMaxCount) {
-            note.innerHTML = 'バックアップは別スプレッドシートとしてマイドライブに作られます。'
-                + '最新' + escHtml(String(res.backupMaxCount)) + '件・'
-                + escHtml(String(res.backupRetentionDays || 30)) + '日を超えた世代は自動でドライブのごみ箱へ移動します。<br>'
-                + 'オフにしても手動バックアップと、データベース全消去・学級削除の直前バックアップは作成されます。';
-        }
+        var link = document.getElementById('p3DatabaseLink');
+        if (link && res.databaseUrl) link.href = res.databaseUrl;
     }
 
-    function p3ToggleDailyBackupUI(input) {
-        var enabled = !!(input && input.checked);
-        if (input) input.disabled = true;
-        p3CallServer('setDailyBackupEnabledFromWeb', enabled)
-            .then(function (res) {
-                if (input) input.disabled = false;
-                if (!res || !res.success) {
-                    // 保存に失敗したらチェック状態をサーバー側の実態へ戻す。
-                    if (input) input.checked = !enabled;
-                    showToast('error', (res && res.error) || '設定の保存に失敗しました');
-                    return;
-                }
-                showToast('success', res.message);
-                p3LoadProtectionStatus(false);
-            })
-            .catch(function (e) {
-                if (input) { input.disabled = false; input.checked = !enabled; }
-                _onCommError(e);
-            });
-    }
+    // ---------- 起動のあとの手入れ ----------
 
-    /** ほかの処理と重なってできなかったとき、次に試すまでの時間と回数。 */
+    /** うまくいかなかったとき、次に試すまでの時間と回数。 */
     var P3_MAINTENANCE_RETRY_MS = 3 * 60 * 1000;
     var P3_MAINTENANCE_RETRY_MAX = 3;
 
     /**
-     * 1日1回の手入れ（自動の完全バックアップなど）を頼みます。その日のぶんが済んでいれば、サーバーは何もしません。
+     * 起動のあとの手入れを頼みます（期限の切れたものや、要らなくなったコピーを片づける）。
+     * 週案のスプレッドシートが、ドライブのごみ箱に入っていないかも、いっしょに調べます。
+     * @param {number} tries 何回目か
      */
-    function p3RunDailyMaintenance_(tries) {
+    function p3RunMaintenance_(tries) {
         var retry = function () {
             if (tries < P3_MAINTENANCE_RETRY_MAX) {
-                p2WhenCalm_(function () { p3RunDailyMaintenance_(tries + 1); }, P3_MAINTENANCE_RETRY_MS);
+                p2WhenCalm_(function () { p3RunMaintenance_(tries + 1); }, P3_MAINTENANCE_RETRY_MS);
             }
         };
         p3CallServer('runDailyMaintenanceFromWeb')
             .then(function (res) {
-                if (!res || !res.success || res.reason === 'busy') { retry(); return; }
-                if (!res.created) return;
-                showToast('success', '本日分の自動バックアップを作成しました');
-                if (STATE.protectionStatusLoaded) p3LoadProtectionStatus(false);
+                if (res && res.inTrash !== undefined) p3RenderTrashNotice_(res); // 分からなかったときは、帯をそのままにする
+                if (!res || !res.success) { retry(); return; }
+                if (!res.tidied) return;
+                showToast('info', '毎日の自動バックアップをやめ、残っていた ' + res.tidied
+                    + '件のコピーを、ドライブのごみ箱へ移しました');
+                if (STATE.protectionStatusLoaded) p3LoadProtectionStatus();
             })
             .catch(retry);
     }
 
-    function p3LoadProtectionStatus(runDailyBackup) {
+    /**
+     * 週案のスプレッドシートがドライブのごみ箱に入っていることを、どの画面にいても見える帯で知らせます。
+     * ごみ箱に入れただけでは、アプリは止まらないことがある。知らせないと、完全に消えるまで気づけない。
+     */
+    function p3RenderTrashNotice_(state) {
+        var text = !state.inTrash ? ''
+            : 'この週案のスプレッドシートが、Google ドライブの「ごみ箱」に入っています。'
+                + 'ごみ箱に入れてから30日たつと、週案も変更履歴も、すべて消えます。'
+                + (state.canRestore ? '' : 'ドライブの「ごみ箱」から戻すか、ファイルの持ち主に戻してもらってください。');
+        keepFieldInPlace_(function () {
+            document.getElementById('trashNotice').hidden = !text;
+            document.getElementById('trashNoticeText').textContent = text;
+            document.getElementById('trashNoticeBtn').hidden = !state.canRestore;
+        });
+    }
+
+    // ドライブで戻して、アプリへ帰ってきたとき
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden && !document.getElementById('trashNotice').hidden) {
+            p3RunMaintenance_(P3_MAINTENANCE_RETRY_MAX);
+        }
+    });
+
+    /** 帯の「ごみ箱から戻す」。 */
+    function p3RestoreDatabaseUI() {
+        var btn = document.getElementById('trashNoticeBtn');
+        if (btn.getAttribute('aria-disabled') === 'true') return; // disabled にすると、押したあとのフォーカスが外れる
+        btn.setAttribute('aria-disabled', 'true');
+        p3CallServer('restoreDatabaseFromTrashFromWeb').then(function (res) {
+            btn.setAttribute('aria-disabled', 'false');
+            if (res && res.success) {
+                p3RenderTrashNotice_({ inTrash: false });
+                showToast('success', res.message);
+                return;
+            }
+            askWhenNoDialog_({ icon: 'error', title: 'ごみ箱から戻せませんでした', text: (res && res.error) || '不明なエラー', confirmButtonText: '閉じる' });
+        }).catch(function (e) {
+            btn.setAttribute('aria-disabled', 'false');
+            _onCommError(e);
+        });
+    }
+
+    // ---------- 設定画面の「データ保全・復元」 ----------
+
+    function p3LoadProtectionStatus() {
         STATE.protectionStatusLoaded = true;
-        return p3CallServer('getDataProtectionStatusFromWeb', !!runDailyBackup)
+        return p3CallServer('getDataProtectionStatusFromWeb')
             .then(function (res) {
                 STATE.protectionStatusLoaded = !!(res && res.success); // 読めなければ、つぎに設定を開いたときに読み直す
                 p3RenderProtectionStatus(res);
-                if (res && res.dailyBackup && res.dailyBackup.created) {
-                    showToast('success', '本日分の自動バックアップを作成しました');
-                }
                 return res;
             })
             .catch(function (e) {
@@ -179,7 +210,7 @@
                 if (!res || !res.success) { showToast('error', (res && res.error) || 'バックアップ失敗'); return; }
                 showToast('success', res.message || 'バックアップを作成しました');
                 if (!isAllIn) warnLeftOut_('バックアップ');
-                p3LoadProtectionStatus(false);
+                p3LoadProtectionStatus();
             })
             .catch(function (e) { p3SetBusy(btn, false); _onCommError(e); });
     }
@@ -197,7 +228,7 @@
                 if (!res || !res.success) { showToast('error', (res && res.error) || '作成失敗'); return; }
                 showToast('success', res.message);
                 if (!isAllIn) warnLeftOut_('復元ポイント');
-                p3LoadProtectionStatus(false);
+                p3LoadProtectionStatus();
             })
             .catch(function (e) { p3SetBusy(btn, false); _onCommError(e); });
     }
@@ -210,8 +241,9 @@
                 return '<div style="padding:9px 0;border-bottom:1px solid var(--border);text-align:left;">'
                     + '<a href="' + escAttr(item.url || '#') + '" target="_blank" rel="noopener noreferrer"><strong>' + escHtml(item.name) + '</strong></a>'
                     + '<div style="font-size:0.75rem;color:var(--text-sub);">' + escHtml(p3FormatDateTime(item.createdAt)) + ' / ' + escHtml(item.reason || '')
-                    // 保管用の控え（年度更新の直前など）は、世代の整理で片づけられないことを示す
-                    + (item.pinned ? ' / <strong>保管（自動では片づけません）</strong>' : '') + '</div></div>';
+                    // 自分で取ったコピーと、前の年度の記録は、アプリからは片づけない
+                    + (item.pinned ? ' / <strong>自動では片づけません</strong>'
+                        : ' / ' + escHtml(item.expiresOn || '') + ' を過ぎたら、ドライブのごみ箱へ入れます') + '</div></div>';
             }).join('') : '<p>バックアップはまだありません。</p>';
             Swal.fire({ title: '完全バックアップ', html: '<div style="max-height:420px;overflow:auto;">' + html + '</div>', width: 700, confirmButtonText: '閉じる' });
         }).catch(_onCommError);
@@ -282,7 +314,7 @@
                     Swal.fire({ title: '復元完了', text: res.message, icon: 'success' }).then(function () {
                         if (res.mondayDateStr) STATE.mondayStr = res.mondayDateStr;
                         p2InvalidateWeekCache(true);
-                        p3LoadProtectionStatus(false);
+                        p3LoadProtectionStatus();
                     });
                 }).catch(function (e) {
                     Swal.fire({ title: '通信エラー', text: e.message || String(e), icon: 'error' });
@@ -311,7 +343,7 @@
                 Swal.fire({ title: '復元完了', text: res.message, icon: 'success' }).then(function () {
                     invalidateMasterData();
                     umReloadWhenFree();
-                    p3LoadProtectionStatus(false);
+                    p3LoadProtectionStatus();
                 });
             }).catch(function (e) { Swal.fire({ title: '通信エラー', text: e.message || String(e), icon: 'error' }); });
         });

@@ -744,14 +744,14 @@ function checkDeploymentIntegrity_() {
   if (typeof tDataLock_ !== 'function') outdated.push('11_Tenant.gs');
   if (typeof P2_WEEK_READ_KEYS_ === 'undefined') outdated.push('12_Performance.gs');
   if (typeof p3MetaGet_ !== 'function') outdated.push('13_DataProtection.gs');
-  if (typeof p3GetBackupIndex_ !== 'function') outdated.push('13_DataProtection_Backups.gs');
-  if (typeof p3IntegrityCheck_ !== 'function') outdated.push('13_DataProtection_Operations.gs');
+  if (typeof p3TidyBackups_ !== 'function') outdated.push('13_DataProtection_Backups.gs');
+  if (typeof p3FindInTrash_ !== 'function') outdated.push('13_DataProtection_Operations.gs');
   if (typeof p3ScopeMonday_ !== 'function') outdated.push('13_DataProtection_Snapshots.gs');
   if (typeof p3AppendTrash_ !== 'function') outdated.push('13_DataProtection_Trash.gs');
   if (typeof UP_CACHE_PREFIX_ === 'undefined') outdated.push('14_UnitProgress.gs');
   if (typeof p4WriteUnitRows_ !== 'function') outdated.push('15_UnitMasterOps.gs');
   if (typeof p5LoadUnitContext_ !== 'function') outdated.push('16_UnitRecompose.gs');
-  if (typeof driveCreateFile_ !== 'function') outdated.push('17_DriveApi.gs');
+  if (typeof driveListSpreadsheets_ !== 'function') outdated.push('17_DriveApi.gs');
   if (typeof sheetsOpenById_ !== 'function') outdated.push('18_SheetsApi.gs');
   if (typeof ocWithUnitMaster_ !== 'function') outdated.push('21_OutsideChanges.gs');
   if (typeof getOutsideChangesFromWeb !== 'function') outdated.push('22_OutsideReview.gs');

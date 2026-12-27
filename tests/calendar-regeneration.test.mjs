@@ -124,23 +124,23 @@ test('年度更新で、前の年度の入力が新しい年度の日付に付�
   assert.ok(audit.items.some(item => item.action === 'CALENDAR_REGENERATE'), '監査ログに残っていない');
 });
 
-test('年度更新の控えは、ふだんの控えが何度入れ替わっても片づけられない', () => {
-  // ふつうの控えは「新しいものから4つまで」。毎日アプリを開くと数日で入れ替わるので、
-  // 同じ扱いにすると、前の年度の記録がここにしか無いのに自動で片づけられてしまう。
+test('年度更新の控えは、30日たっても片づけられない', () => {
+  // 操作の直前の控えは、30日で片づける。前の年度の記録は、この控えにしか残っていないので、片づけない。
   const t = setup();
   t.fill();
   t.world.now = Date.parse('2027-04-01T09:00:00+09:00');
   const res = t.call('generateAnnualCalendar', [2027, '2027-04-05', { allowDrop: true }]);
   assert.equal(res.backup.pinned, true);
+  assert.match(res.backup.name, /_保管用の控え_\d{8}_\d{6}$/);
 
-  // 新年度に入って、毎日アプリを開く（そのたびに日次の控えが作られる）
-  for (let day = 0; day < 8; day++) {
-    t.world.now = Date.parse('2027-04-06T08:00:00+09:00') + day * 86400000;
-    assert.equal(t.call('getDataProtectionStatusFromWeb', [true]).success, true);
-  }
+  // 前の年度の記録が外れない作り直しなら、ふつうの控えにする
+  const again = t.call('generateAnnualCalendar', [2027, '2027-04-05']);
+  assert.equal(again.success, true, again.error);
+
+  t.world.now += 200 * 86400000;
+  assert.equal(t.call('runDailyMaintenanceFromWeb').success, true);
   const list = t.call('listBackupsFromWeb').items;
-  assert.ok(list.some(item => item.id === res.backup.id && item.pinned), '年度更新の控えが一覧から消えている');
-  assert.equal(list.filter(item => !item.pinned).length, 4, 'ふつうの控えは、これまでどおり4つまで');
+  assert.deepEqual(list.map(item => [item.id, item.pinned]), [[res.backup.id, true]]);
   assert.equal(t.world.google.files.get(res.backup.id).trashed, false, '年度更新の控えがごみ箱へ移されている');
 });
 

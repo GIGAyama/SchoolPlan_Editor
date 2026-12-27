@@ -1080,7 +1080,7 @@
         // 日付の並びが変わったので、週案・時数などを読み直す
         if (typeof afterClassContextChanged === 'function') afterClassContextChanged();
         // 控えを作ったら、データ保全の一覧にも出るようにする
-        if (res.backup && typeof p3LoadProtectionStatus === 'function') p3LoadProtectionStatus(false);
+        if (res.backup && typeof p3LoadProtectionStatus === 'function') p3LoadProtectionStatus();
     }
 
     // ===================================================

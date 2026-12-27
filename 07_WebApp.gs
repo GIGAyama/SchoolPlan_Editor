@@ -1764,10 +1764,10 @@ function generateAnnualCalendar(year, startMondayStr, options) {
     if (summary.hasContent) {
       ensureDataProtectionReady_();
       // 範囲の外になる入力がある（＝前の年度の記録がここにしか残らない）ときは、
-      // 世代の整理で片づけられない「保管用の控え」にする。
-      backup = p3CreateFullBackup_(summary.droppedDays > 0
-        ? 'カレンダーの作り直しの直前（前の年度の記録）'
-        : 'カレンダーの作り直しの直前', { pinned: summary.droppedDays > 0 });
+      // 30日たっても片づけない「保管用の控え」にする。
+      backup = summary.droppedDays > 0
+        ? p3CreateFullBackup_('カレンダーの作り直しの直前（前の年度の記録）', { pinned: true, title: '保管用の控え' })
+        : p3CreateFullBackup_('カレンダーの作り直しの直前');
     }
 
     plans.forEach((plan, index) => {

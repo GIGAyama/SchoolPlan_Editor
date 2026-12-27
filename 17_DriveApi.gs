@@ -173,13 +173,46 @@ function driveListPdfsInFolder_(folderId) {
   return result.files || [];
 }
 
+/** スプレッドシートについて、たずねること（driveListSpreadsheets_・driveGetSpreadsheet_）。 */
+const DRIVE_SPREADSHEET_FIELDS_ =
+  'id,name,trashed,ownedByMe,shared,createdTime,modifiedTime,capabilities(canUntrash)';
+
+/**
+ * このアプリから見えるスプレッドシートを、ごみ箱の中のものもふくめて、すべて返します。
+ * `drive.file` では、アプリが作ったものと、先生がピッカーで選んだものだけが見えます。
+ * @returns {Object} ファイルID → { id, name, trashed, ownedByMe, shared, createdTime, modifiedTime, capabilities }
+ */
+function driveListSpreadsheets_() {
+  const query = [
+    'q=' + encodeURIComponent("mimeType = 'application/vnd.google-apps.spreadsheet'"),
+    'fields=' + encodeURIComponent(`nextPageToken,files(${DRIVE_SPREADSHEET_FIELDS_})`),
+    'pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true'
+  ].join('&');
+  const found = {};
+  let pageToken = '';
+  do {
+    const page = driveFetch_(`${DRIVE_API_BASE}/files?${query}`
+      + (pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''));
+    (page.files || []).forEach(file => { found[file.id] = file; });
+    pageToken = page.nextPageToken || '';
+  } while (pageToken);
+  return found;
+}
+
+/** スプレッドシート1つについて、driveListSpreadsheets_ と同じことを返します。 */
+function driveGetSpreadsheet_(fileId) {
+  return driveFetch_(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`
+    + `?fields=${encodeURIComponent(DRIVE_SPREADSHEET_FIELDS_)}&supportsAllDrives=true`);
+}
+
 /**
  * ファイルをごみ箱へ移動／復元します。
  * @param {string} fileId
  * @param {boolean} trashed true でごみ箱へ、false で復元
+ * @returns {{id: string, trashed: boolean}} 行ったあとの状態（フォルダーごとごみ箱に入っていると、false にしても戻らない）
  */
 function driveSetTrashed_(fileId, trashed) {
-  driveFetch_(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id`, {
+  return driveFetch_(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,trashed&supportsAllDrives=true`, {
     method: 'patch',
     contentType: 'application/json',
     payload: JSON.stringify({ trashed: !!trashed })

@@ -57,7 +57,9 @@ export class FakeGoogle {
   constructor() {
     // id -> { id, title, sheets: [ {sheetId,title,hidden,grid,formats,rowCount,columnCount} ] }
     this.spreadsheets = new Map();
-    this.files = new Map();          // id -> { id, name, mimeType, content(Buffer|string), trashed, createdTime }
+    // id -> { id, name, mimeType, content(Buffer|string), trashed, createdTime, modifiedTime, owner, sharedWith, inTrashedFolder, inSharedDrive }
+    // owner（作った先生）が無いもの（テストがじかに置いたもの）は、だれのものでもあるとみなす
+    this.files = new Map();
     this.seq = 1;
     this.log = [];                   // 往復の記録
     this.permissions = [];
@@ -65,7 +67,11 @@ export class FakeGoogle {
     this.geminiResponder = null;     // (model, body) => string | null
     this.geminiModels = null;        // (apiKey) => モデル一覧。キーごとに違う一覧を返したいとき
     this.failNext = null;            // (url) => {code, body} | {lost: つながらなかったわけ} | null
+    this.now = () => Date.now();     // ファイルの日時に使う「いま」。createWorld が、世界の時計につなぐ
+    this.user = null;                // いま通信している先生（トークンから分かる）
   }
+
+  time() { return new Date(this.now()).toISOString(); }
 
   newId(prefix) { return `${prefix}_${String(this.seq++).padStart(4, '0')}_fakefakefakefakefakefakefakefake`; }
 
@@ -74,7 +80,7 @@ export class FakeGoogle {
     const ss = { id: id || this.newId('ss'), title, timeZone, sheets: [], nextSheetId: 1 };
     this.addSheet(ss, 'シート1');
     this.spreadsheets.set(ss.id, ss);
-    this.files.set(ss.id, { id: ss.id, name: title, mimeType: 'application/vnd.google-apps.spreadsheet', trashed: false, createdTime: new Date().toISOString() });
+    this.files.set(ss.id, { id: ss.id, name: title, mimeType: 'application/vnd.google-apps.spreadsheet', trashed: false, createdTime: this.time(), owner: this.user });
     return ss;
   }
   addSheet(ss, title, props = {}) {
@@ -260,6 +266,7 @@ export class FakeGoogle {
     const method = String(opt.method || 'get').toLowerCase();
     const u = String(url);
     const started = Date.now();
+    this.user = (/fake-oauth-token-of-(.+)$/.exec((opt.headers || {}).Authorization || '') || [])[1] || null;
     const forced = this.failNext && this.failNext(u, opt);
     if (forced && forced.lost) throw new Error(forced.lost);
     let res;
@@ -304,8 +311,10 @@ export class FakeGoogle {
     const m = /^\/([^/:]+)(.*)$/.exec(pathPart);
     const ssId = decodeURIComponent(m[1]);
     const tail = m[2];
+    // ごみ箱に入れただけなら、完全に消えるまで、読むことも書くこともできるものとする（本物では確かめていない）
     const ss = this.spreadsheets.get(ssId);
-    if (!ss || (this.files.get(ssId) || {}).trashed) return notFound('spreadsheet ' + ssId);
+    if (!ss) return notFound('spreadsheet ' + ssId);
+    if (method !== 'get' && !/:copyTo$/.test(tail) && this.files.has(ssId)) this.files.get(ssId).modifiedTime = this.time();
 
     if (tail === '') {
       if (query.get('includeGridData') === 'true') {
@@ -376,6 +385,7 @@ export class FakeGoogle {
       copy.formats = { ...src.formats };
       copy.formulas = { ...(src.formulas || {}) };
       copy.rowCount = src.rowCount; copy.columnCount = src.columnCount;
+      if (this.files.has(dest.id)) this.files.get(dest.id).modifiedTime = this.time();
       return { code: 200, body: this.sheetProps(dest, copy) };
     }
     mm = /^\/values\/(.+?)(:append|:clear)?$/.exec(tail);
@@ -568,11 +578,18 @@ export class FakeGoogle {
     const [pathPart, queryPart = ''] = u.slice(base.length).split('?');
     const query = new URLSearchParams(queryPart);
     const notFound = (id) => ({ code: 404, body: { error: { code: 404, message: `File not found: ${id}.` } } });
-    const meta = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, trashed: !!f.trashed, createdTime: f.createdTime, modifiedTime: f.modifiedTime || f.createdTime, size: f.content ? String(Buffer.byteLength(f.content)) : undefined, webViewLink: `https://drive.google.com/file/d/${f.id}/view`, parents: ['root'] });
+    // drive.file では、自分が作ったものと、選んで開いたもの（sharedWith に入れておく）しか見えない。ごみ箱へ入れる・戻すのは持ち主だけ
+    // 共有ドライブのファイルは、supportsAllDrives を付けないと見えない。持ち主は共有ドライブなので、だれのものでもない
+    const isMine = (f) => !f.inSharedDrive && (!f.owner || f.owner === this.user);
+    const isSeen = (f) => (f.inSharedDrive ? query.get('supportsAllDrives') === 'true' : isMine(f) || (f.sharedWith || []).includes(this.user));
+    const canTrash = (f) => isMine(f) || !!f.inSharedDrive;
+    const isTrashed = (f) => !!(f.trashed || f.inTrashedFolder);
+    const meta = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, trashed: isTrashed(f), createdTime: f.createdTime, modifiedTime: f.modifiedTime || f.createdTime, size: f.content ? String(Buffer.byteLength(f.content)) : undefined, webViewLink: `https://drive.google.com/file/d/${f.id}/view`, parents: ['root'],
+      ...(f.inSharedDrive ? {} : { ownedByMe: isMine(f), shared: (f.sharedWith || []).length > 0 }), capabilities: { canUntrash: canTrash(f) && !!f.trashed } });
 
     if (isUpload && pathPart === '/files' && method === 'post') {
       const id = this.newId('file');
-      const file = { id, name: 'Untitled', mimeType: opt.contentType || 'application/octet-stream', trashed: false, createdTime: new Date().toISOString() };
+      const file = { id, name: 'Untitled', mimeType: opt.contentType || 'application/octet-stream', trashed: false, createdTime: this.time(), owner: this.user };
       const payload = opt.payload;
       if (query.get('uploadType') === 'multipart') {
         // 本体は文字列（HTML→ドキュメント変換など）か、バイト列
@@ -589,12 +606,17 @@ export class FakeGoogle {
     }
     if (pathPart === '/files' && method === 'get') {
       const q = query.get('q') || '';
-      let list = [...this.files.values()];
-      if (/trashed\s*=\s*false/.test(q)) list = list.filter((f) => !f.trashed);
+      let list = [...this.files.values()].filter((f) => isSeen(f) && (!f.inSharedDrive || query.get('includeItemsFromAllDrives') === 'true'));
+      if (/trashed\s*=\s*false/.test(q)) list = list.filter((f) => !isTrashed(f));
       const nameContains = /name contains '([^']*)'/.exec(q); if (nameContains) list = list.filter((f) => f.name.includes(nameContains[1].replace(/\\'/g, "'")));
       const nameEq = /name\s*=\s*'([^']*)'/.exec(q); if (nameEq) list = list.filter((f) => f.name === nameEq[1]);
       const mime = /mimeType\s*=\s*'([^']*)'/.exec(q); if (mime) list = list.filter((f) => f.mimeType === mime[1]);
-      return { code: 200, body: { files: list.map(meta) } };
+      // pageSize を小さくすると、続きがあることを nextPageToken で伝える（本物と同じ）
+      const size = Number(query.get('pageSize')) || 100;
+      const from = Number(query.get('pageToken')) || 0;
+      const body = { files: list.slice(from, from + size).map(meta) };
+      if (from + size < list.length) body.nextPageToken = String(from + size);
+      return { code: 200, body };
     }
     let m = /^\/files\/([^/]+)\/copy$/.exec(pathPart);
     if (m && method === 'post') {
@@ -608,10 +630,10 @@ export class FakeGoogle {
           sheets: from.sheets.map((s) => ({ ...s, grid: s.grid.map((r) => r.slice()), formats: { ...s.formats } })) };
         this.spreadsheets.set(copy.id, copy);
         id = copy.id;
-        this.files.set(id, { id, name: copy.title, mimeType: src.mimeType, trashed: false, createdTime: new Date().toISOString() });
+        this.files.set(id, { id, name: copy.title, mimeType: src.mimeType, trashed: false, createdTime: this.time(), owner: this.user });
       } else {
         id = this.newId('file');
-        this.files.set(id, { ...src, id, name: body.name || src.name, createdTime: new Date().toISOString() });
+        this.files.set(id, { ...src, id, name: body.name || src.name, createdTime: this.time(), owner: this.user });
       }
       return { code: 200, body: { id, name: this.files.get(id).name } };
     }
@@ -624,7 +646,7 @@ export class FakeGoogle {
     if (m) {
       const id = decodeURIComponent(m[1]);
       const file = this.files.get(id);
-      if (!file) return notFound(id);
+      if (!file || !isSeen(file)) return notFound(id);
       if (method === 'get') {
         if (query.get('alt') === 'media') {
           if (file.trashed) return notFound(id);
@@ -634,9 +656,11 @@ export class FakeGoogle {
       }
       if (method === 'patch') {
         const body = opt.payload ? (typeof opt.payload === 'string' ? JSON.parse(opt.payload) : null) : {};
-        if (isUpload) { file.content = typeof opt.payload === 'string' ? opt.payload : Buffer.from(opt.payload.getBytes ? opt.payload.getBytes() : opt.payload); file.modifiedTime = new Date().toISOString(); return { code: 200, body: meta(file) }; }
+        if (isUpload) { file.content = typeof opt.payload === 'string' ? opt.payload : Buffer.from(opt.payload.getBytes ? opt.payload.getBytes() : opt.payload); file.modifiedTime = this.time(); return { code: 200, body: meta(file) }; }
+        if (body && 'trashed' in body && !canTrash(file)) return { code: 403, body: { error: { code: 403, message: 'The user does not have sufficient permissions for this file.' } } };
         if (body) { Object.assign(file, body); if (this.spreadsheets.has(id) && body.name) this.spreadsheets.get(id).title = body.name; }
-        file.modifiedTime = new Date().toISOString();
+        // ごみ箱へ入れる・戻すだけでは、中身は変わらない
+        if (!body || !('trashed' in body)) file.modifiedTime = this.time();
         return { code: 200, body: meta(file) };
       }
       if (method === 'delete') { this.files.delete(id); this.spreadsheets.delete(id); return { code: 204, text: '' }; }

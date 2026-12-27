@@ -41,7 +41,7 @@ test('schema migrations are versioned and forward-only', () => {
 });
 
 test('the user lock is not acquired twice inside one execution', () => {
-  // p3MaybeCreateDailyBackup_ → p3CreateFullBackup_ → p3RunMigrations_ とネストするため、
+  // 週案の保存や全消去の中から p3CreateFullBackup_ → p3RunMigrations_ とネストするため、
   // 再入時は取得済みロックを使い回す必要がある。
   // 入れ子の管理は 11_Tenant.gs の tUserLock_()（tReentrantLock_）に集めてある。
   // 深さを数え、いちばん外側だけが本当に取って・放す（振る舞いは tests/data-lock.test.mjs）。
@@ -126,37 +126,7 @@ test('full backup copies spreadsheet sheets without requesting broad Drive scope
   assert.match(manifest, /auth\/drive\.file/);
 });
 
-test('daily backup is active-day based and does not create a new trigger', () => {
-  const fn = between(backend, 'function p3MaybeCreateDailyBackup_', 'function setDailyBackupEnabledFromWeb');
-  assert.match(fn, /lastDailyBackupDate/);
-  assert.match(fn, /p3TodayKey_/);
-  assert.doesNotMatch(fn, /newTrigger/);
-});
-
-// 同じ日の控えが重複しないことは、本物の .gs を動かして tests/daily-backup.test.mjs で確かめる
-
-test('daily backup can be switched off without disabling destructive-operation backups', () => {
-  assert.match(backend, /function p3IsDailyBackupEnabled_/);
-  assert.match(backend, /function setDailyBackupEnabledFromWeb/);
-  const maybe = between(backend, 'function p3MaybeCreateDailyBackup_', 'function setDailyBackupEnabledFromWeb');
-  assert.match(maybe, /p3IsDailyBackupEnabled_/);
-  // 全消去・学級削除の直前バックアップは設定に関係なく必ず走る。
-  const clear = between(backend, 'function clearDatabaseDataProtectedFromWeb', 'function deleteClassProtectedFromWeb');
-  assert.doesNotMatch(clear, /p3IsDailyBackupEnabled_/);
-  const deleteClass = between(backend, 'function deleteClassProtectedFromWeb', 'function listAuditLogFromWeb');
-  assert.doesNotMatch(deleteClass, /p3IsDailyBackupEnabled_/);
-  assert.match(frontend, /setDailyBackupEnabledFromWeb/);
-  assert.match(frontend, /p3DailyBackupEnabled/);
-});
-
-test('backup generations are capped low enough to keep Drive tidy', () => {
-  assert.match(backend, /P3_BACKUP_MAX_COUNT_ = 4/);
-  assert.match(backend, /P3_BACKUP_RETENTION_DAYS_ = 30/);
-  const cleanup = between(backend, 'function p3SortBackups_', 'function p3IsDailyBackupEnabled_');
-  assert.match(cleanup, /P3_BACKUP_MAX_COUNT_/);
-  // drive.file 運用のため DriveApp ではなく Drive REST API のラッパーでごみ箱へ送る
-  assert.match(cleanup, /driveSetTrashed_\([^)]*,\s*true\)/);
-});
+// コピーをいつ作り、いつ片づけるかは、本物の .gs を動かして tests/backups.test.mjs で確かめる
 
 test('destructive database clear backs up first and clears by logical headers', () => {
   const fn = between(backend, 'function clearDatabaseDataProtectedFromWeb', 'function deleteClassProtectedFromWeb');
