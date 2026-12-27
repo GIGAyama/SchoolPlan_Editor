@@ -239,17 +239,18 @@ test('タスク：続けて2つ足す・1つ消しながら別の1つを直す�
   }
 });
 
-test('バックアップの一覧を開いて古い控えを片づける最中に、新しい控えができても、一覧から落ちない', () => {
+test('開いたあとの手入れで古い控えを片づける最中に、新しい控えができても、一覧から落ちない', () => {
   const start = outsideWorld();
   start.ok('createFullBackupFromWeb', '古い');
   start.ok('createFullBackupFromWeb', '前の');
   const index = start.sheet(META).grid.find(row => row[0] === 'backupIndex');
   const backups = JSON.parse(index[1]);
-  backups.find(item => item.reason === '古い').createdAt = '2026-01-01T00:00:00.000Z'; // 保存する日数をこえた
+  // 操作の直前に作って、30日を過ぎたもの
+  Object.assign(backups.find(item => item.reason === '古い'), { pinned: false, createdAt: '2026-11-01T00:00:00.000Z' });
   index[1] = JSON.stringify(backups);
   let made;
   interrupted(start,
-    w => w.ok('listBackupsFromWeb'),
+    w => w.ok('runDailyMaintenanceFromWeb'),
     w => { made = w.call('createFullBackupFromWeb', 'いま作った'); },
     (w, when) => {
       const { items } = w.ok('listBackupsFromWeb');

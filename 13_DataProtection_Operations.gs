@@ -198,37 +198,73 @@ function runDataIntegrityCheckFromWeb() {
 }
 
 /**
- * 1日1回の手入れ（保全用のシートの点検・期限切れの片づけ・自動バックアップ）をします。
+ * いまの週案のスプレッドシートが、ドライブのごみ箱に入っていないかを調べます。
  *
- * 画面が落ちついているときに、裏で呼ばれます。その日のぶんが済んでいれば、1回読むだけで
- * 終わります。保全の状態の一覧（件数など）は返しません。設定の画面が開かれたときに
- * `getDataProtectionStatusFromWeb` が調べます。
+ * ごみ箱に入れただけでは、アプリは止まらないことがあるので、先生は気づかないまま使いつづけてしまう。
+ * 30日たつと、週案も、変更履歴も、いっしょに消える。
+ * @param {Object} ss
+ * @param {Object} files ドライブの中のスプレッドシート（driveListSpreadsheets_ の答え）
+ * @returns {{inTrash: boolean, canRestore: boolean}} canRestore は、この先生が戻せるか
  */
-function runDailyMaintenanceFromWeb() {
+function p3FindInTrash_(ss, files) {
+  const file = files[ss.getId()] || driveGetSpreadsheet_(ss.getId());
+  return { inTrash: !!file.trashed, canRestore: !!(file.capabilities && file.capabilities.canUntrash) };
+}
+
+/**
+ * [Webアプリ API] ドライブのごみ箱に入っている週案のスプレッドシートを、元の場所へ戻します。
+ * @returns {Object} { success, message | error }
+ */
+function restoreDatabaseFromTrashFromWeb() {
+  let name = '';
   try {
-    ensureDataProtectionReady_();
-    const daily = p3MaybeCreateDailyBackup_();
-    return { success: true, created: daily.created, reason: daily.reason };
+    const ss = getSs_();
+    name = ss.getName();
+    // フォルダーごとごみ箱に入っていると、ファイルだけでは戻らない
+    if (driveSetTrashed_(ss.getId(), false).trashed) throw new Error('フォルダーごとごみ箱に入っています。');
+    p3RecordAudit_('DATABASE_UNTRASH', 'spreadsheet', ss.getId(),
+      '週案のスプレッドシートを、ドライブのごみ箱から戻す', null, null, 'untrash_' + Utilities.getUuid());
+    return { success: true, message: '週案のスプレッドシートを、ごみ箱から戻しました。' };
   } catch (e) {
-    logError('runDailyMaintenanceFromWeb', e);
-    return { success: false, error: describeAuthError_(e, '自動バックアップ') };
+    logError('restoreDatabaseFromTrashFromWeb', e);
+    return {
+      success: false,
+      error: 'アプリからは戻せませんでした。Google ドライブの「ごみ箱」を開き、'
+        + (name ? '「' + name + '」' : '週案のスプレッドシート')
+        + 'か、それが入っていたフォルダーを選んで、「復元」を押してください。'
+    };
   }
 }
 
-function getDataProtectionStatusFromWeb(runDailyBackup) {
+/**
+ * アプリを開いたあとの手入れをします。画面が落ちついているときに、裏で呼ばれます。
+ *
+ * - 週案のスプレッドシートが、ドライブのごみ箱に入っていないかを調べる
+ * - 保全用のシートを点検して、期限の切れたものを片づける
+ * - 要らなくなったコピーを、ドライブのごみ箱へ入れる（13_DataProtection_Backups.gs）
+ *
+ * 前の版の画面も、この名前で呼んでくる（そのころは、ここで毎日のコピーを作っていた）。
+ * @returns {Object} { success, inTrash, canRestore, tidied }。ごみ箱に入っているか分からなければ、inTrash は無い
+ */
+function runDailyMaintenanceFromWeb() {
+  const answer = { success: true, tidied: 0 };
+  try {
+    const ss = getSs_();
+    const files = driveListSpreadsheets_();
+    Object.assign(answer, p3FindInTrash_(ss, files));
+    ensureDataProtectionReady_();
+    answer.tidied = p3TidyBackups_(ss, files);
+  } catch (e) {
+    logError('runDailyMaintenanceFromWeb', e);
+    answer.success = false;
+    answer.error = describeAuthError_(e, 'データの手入れ');
+  }
+  return answer;
+}
+
+function getDataProtectionStatusFromWeb() {
   try {
     const migration = ensureDataProtectionReady_();
-    let daily = { created: false, backup: null };
-    let dailyError = '';
-    if (runDailyBackup) {
-      try {
-        daily = p3MaybeCreateDailyBackup_();
-      } catch (e) {
-        dailyError = describeAuthError_(e, '自動バックアップ');
-        logError('p3MaybeCreateDailyBackup_', e);
-      }
-    }
-
     const ss = getSs_();
     const sheets = p3EnsureInternalSheets_(ss);
     // 件数を数えるのに、中身（復元ポイントなら1件で何万字もある）までは読まない
@@ -237,20 +273,13 @@ function getDataProtectionStatusFromWeb(runDailyBackup) {
         { sheetName, row: 2, column: 1, numColumns: 1 }))), { formatted: true });
     const idsIn = sheet => sheet.getValuesToEnd(2, 1, 1, { formatted: true, reuse: true })
       .map(row => row[0]).filter(Boolean);
-    const backups = p3GetBackupIndex_(ss);
+    const backups = p3ListedBackups_(ss);
     const snapshotCount = new Set(idsIn(sheets.snapshots)).size;
     const trashCount = idsIn(sheets.trash).length;
     const auditCount = idsIn(sheets.audit).length;
     const warnings = [];
     const schemaDiagnostics = getDbSchemaDiagnosticsFromWeb();
 
-    const dailyBackupEnabled = p3IsDailyBackupEnabled_(ss);
-
-    if (dailyError) warnings.push(dailyError);
-    if (!backups.length) warnings.push('完全バックアップがまだありません。');
-    if (!dailyBackupEnabled && !backups.length) {
-      warnings.push('1日1回の自動バックアップは無効です。必要に応じて手動で作成してください。');
-    }
     if (!schemaDiagnostics.success || !schemaDiagnostics.safeToWrite) {
       warnings.push('データベースの列構成に問題があります。');
     }
@@ -259,22 +288,14 @@ function getDataProtectionStatusFromWeb(runDailyBackup) {
       success: true,
       schemaVersion: migration.version,
       currentSchemaVersion: P3_SCHEMA_VERSION_,
-      protectionMode: dailyBackupEnabled
-        ? '1日1回の自動バックアップ + 30分間隔の週復元ポイント'
-        : '手動バックアップ + 30分間隔の週復元ポイント',
-      lastBackupAt: p3MetaGet_(ss, 'lastBackupAt'),
-      lastDailyBackupDate: p3MetaGet_(ss, 'lastDailyBackupDate'),
-      dailyBackupEnabled,
-      backupMaxCount: P3_BACKUP_MAX_COUNT_,
-      backupRetentionDays: P3_BACKUP_RETENTION_DAYS_,
-      backups: backups.slice(0, 20),
+      databaseUrl: ss.getUrl(),
+      lastBackupAt: backups.length ? backups[0].createdAt : '',
       counts: {
         backup: backups.length,
         restorePoints: snapshotCount,
         trash: trashCount,
         audit: auditCount
       },
-      dailyBackup: daily,
       schemaDiagnostics,
       warnings,
       healthy: warnings.length === 0

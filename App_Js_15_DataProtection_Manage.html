@@ -30,7 +30,7 @@
                 invalidateMasterData(); // 週案サジェストへ反映
                 umReloadWhenFree();
             }
-            p3LoadProtectionStatus(false);
+            p3LoadProtectionStatus();
         }).catch(function (e) { p3SetBusy(btn, false); _onCommError(e); });
     }
 
@@ -40,7 +40,7 @@
                 if (!answer.isConfirmed) return;
                 p3CallServer('purgeTrashItemFromWeb', trashId).then(function (res) {
                     if (!res || !res.success) { showToast('error', (res && res.error) || '削除失敗'); return; }
-                    showToast('success', res.message); Swal.close(); p3LoadProtectionStatus(false);
+                    showToast('success', res.message); Swal.close(); p3LoadProtectionStatus();
                 }).catch(_onCommError);
             });
     }
@@ -73,7 +73,7 @@
                     confirmButtonText: '閉じる'
                 });
             });
-            p3LoadProtectionStatus(false);
+            p3LoadProtectionStatus();
         }).catch(function (e) { p3SetBusy(btn, false); _onCommError(e); });
     }
 
@@ -83,7 +83,7 @@
             p3SetBusy(btn, false);
             if (!res || !res.success) { showToast('error', (res && res.error) || '更新失敗'); return; }
             showToast('success', (res.applied && res.applied.length) ? '保全基盤を更新しました' : '保全基盤は最新です');
-            p3LoadProtectionStatus(false);
+            p3LoadProtectionStatus();
         }).catch(function (e) { p3SetBusy(btn, false); _onCommError(e); });
     }
 

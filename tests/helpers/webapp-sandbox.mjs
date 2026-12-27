@@ -185,7 +185,7 @@ export function bootClient(options = {}) {
     if (options.wholePage) clock.advance(0);
   }
   if (options.protectedOverrides) {
-    vm.runInContext('p3InjectProtectionCard = p3LoadProtectionStatus = p3RunDailyMaintenance_ = function () {};', context);
+    vm.runInContext('p3InjectProtectionCard = p3LoadProtectionStatus = p3RunMaintenance_ = function () {};', context);
     vm.runInContext('p3InstallProtectedOverrides();', context);
   }
 

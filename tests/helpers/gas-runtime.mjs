@@ -80,7 +80,7 @@ function makeBlob(data, contentType, name) {
 
 /** 実行をまたいで残るもの（Google 側の状態） */
 export function createWorld(options = {}) {
-  return {
+  return withClock({
     google: options.google || new FakeGoogle(),
     scriptProps: options.scriptProps || {},
     userProps: new Map(),      // email -> {}
@@ -99,7 +99,13 @@ export function createWorld(options = {}) {
     executions: [],            // { fn, email, fetches, ok, error }
     beforeReadProps: null,     // 利用者の設定をまとめて読む直前に呼ぶ（例外を投げると、読めなかったことになる）
     now: null,                 // 固定したいときの「いま」(ms)
-  };
+  });
+}
+
+/** ファイルを作った・変えた日時も、世界の時計で付くようにする。 */
+function withClock(world) {
+  world.google.now = () => (world.now === null ? Date.now() : world.now);
+  return world;
 }
 
 /** 世界をまるごと写す。同じ場面から、いくつもの筋書きを試すときに使う（作りなおすより速い）。 */
@@ -114,7 +120,7 @@ export function copyWorld(world) {
     else Object.keys(value).forEach(key => { target[key] = copy(value[key]); });
     return target;
   };
-  return copy(world);
+  return withClock(copy(world));
 }
 
 /** 本物のプロパティは、1つの値が 9KB まで。それより大きいと断る。 */

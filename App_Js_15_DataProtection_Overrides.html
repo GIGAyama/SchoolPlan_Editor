@@ -42,7 +42,7 @@
                             }
                             showToast('success', res.message || 'ごみ箱へ移動しました');
                             NW.openFromSheet();
-                            p3LoadProtectionStatus(false);
+                            p3LoadProtectionStatus();
                         })
                         .withFailureHandler(_onCommError)
                         .trashNewsletterDataFromWeb(rowIndex, fileId);
@@ -61,7 +61,7 @@
                         if (!res || !res.success) { showToast('error', (res && (res.error || res.message)) || '失敗'); return; }
                         showToast('success', res.message);
                         p2InvalidateWeekCache(true);
-                        p3LoadProtectionStatus(false);
+                        p3LoadProtectionStatus();
                     }).catch(function (e) {
                         p3SetBusy(btn, false);
                         _onCommError(e);
@@ -77,7 +77,7 @@
             var remove = function (runner) { runner.deleteClassProtectedFromWeb(sheetName); };
             var done = function () {
                 showToast('success', '学級「' + name + '」を削除しました（バックアップ済み）');
-                p3LoadProtectionStatus(false);
+                p3LoadProtectionStatus();
             };
             var failed = function (reason) { showToast('error', '学級を削除できませんでした。' + reason); };
             showToast('info', 'バックアップして学級を削除しています...');
@@ -101,9 +101,9 @@
     // ユーザーが操作を始める前に保護版の保存・削除が有効になる。
     setTimeout(p3InstallDataProtection, 0);
 
-    // 1日1回の手入れは通信が多い。開いてすぐは週案などの読み込みが集まるので、落ちついてから頼む。
+    // 起動のあとの手入れ。開いてすぐは週案などの読み込みが集まるので、落ちついてから頼む。
     // 順番を決める p2WhenCalm_ は、このあとのファイルにある。画面の部品がそろってから呼ぶ
     document.addEventListener('DOMContentLoaded', function () {
-        p2WhenCalm_(function () { p3RunDailyMaintenance_(1); }, 20 * 1000);
+        p2WhenCalm_(function () { p3RunMaintenance_(1); }, 20 * 1000);
     });
 </script>

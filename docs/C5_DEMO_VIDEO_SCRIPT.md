@@ -310,7 +310,7 @@
 **English caption**：
 > The newsletter editor stores each saved newsletter as a file the app creates in the teacher's Drive.
 > Deleting it from the app moves that Drive file to the trash of the teacher's own account.
-> A backup copies the whole database into a new spreadsheet, again created by the app. Backups older than the retention limit are moved to the trash automatically.
+> A backup copies the whole database into a new spreadsheet, again created by the app. The app makes one only when the teacher presses this button, or right before a major operation such as clearing the database.
 > Here is the teacher's Drive. These are the files the application created: the lesson plan database, the newsletter files, and the backup we just made.
 > And here is the Drive trash, showing the newsletter file we deleted a moment ago. Every write and every delete is visible in the user's own account.
 > We request drive.file, not full Drive access. The app can only see files it created itself or files the teacher picked.

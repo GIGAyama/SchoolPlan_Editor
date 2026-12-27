@@ -366,7 +366,7 @@ test('アプリを開いたら調べる。いつもの起動ができず、昔�
   assert.equal(old.count(CHECK), 1);
 });
 
-test('はじめて調べるときは、1日1回のバックアップが終わるころまで待つ（重なると、そのあいだ保存が断られる）', () => {
+test('はじめて調べるときは、開いてすぐの読み込みや手入れが終わるころまで待つ（重なると、そのあいだ保存が断られる）', () => {
   const app = boot();
   app.run('p2LoadDeferredBootstrap()');
   app.reply('getDeferredBootstrapV2', { success: true, firstOutsideCheck: true });
