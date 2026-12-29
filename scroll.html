@@ -13,10 +13,15 @@ async function one(f,s){var [w,h]=s.split('x').map(Number),L=[];
  var r=H.getBoundingClientRect(),G=g.getBoundingClientRect();var y=r.top-G.top;
  var top=D.elementFromPoint(r.left+r.width/2,Math.max(r.top,G.top)+r.height/2);
  var gap=D.elementFromPoint(r.right+1,G.top+2);
- g.scrollLeft=200;await wait(60);var y2=C.getBoundingClientRect().top-G.top;
+ // 校時の名前：見えているコマの名前が、見出し行の下・表の中にあるか
+ function names(){var bad=[];D.querySelectorAll('.grid-label').forEach(function(l){var t=l.firstElementChild;if(!t)return;var a=l.getBoundingClientRect(),n=t.getBoundingClientRect(),hb=H.getBoundingClientRect().bottom,vis=Math.min(a.bottom,G.top+g.clientHeight)-Math.max(a.top,hb);if(vis<40)return;if(n.top<hb-1||n.bottom>G.top+g.clientHeight+1)bad.push(t.textContent);});return bad;}
+ var bad=[];for(var yy=0;yy<=g.scrollHeight-g.clientHeight;yy+=37){g.scrollTop=yy;await wait(20);bad.push(...names());}
+ g.scrollTop=300;g.scrollLeft=200;await wait(60);var Lb=[...D.querySelectorAll('.grid-label')].find(l=>l.getBoundingClientRect().top>r.bottom),lr=Lb.getBoundingClientRect(),cr=C.getBoundingClientRect();
+ var y2=cr.top-G.top,x2=(cr.left-G.left).toFixed(0)+'/'+(lr.left-G.left).toFixed(0)+'(送り'+g.scrollLeft+')';
+ var topC=C.contains(D.elementFromPoint(cr.left+5,cr.top+8)),topL=Lb.contains(D.elementFromPoint(lr.left+5,lr.top+8));
  // 下の欄へ移ったあと、上の欄へもどる
  var foc='';if(/編集/.test(m)){g.scrollLeft=0;g.scrollTop=g.scrollHeight;await wait(50);var t=[...D.querySelectorAll('#weekGrid textarea,#weekGrid input')].filter(e=>e.getBoundingClientRect().bottom<G.top+10).pop();if(t){i.removeAttribute('inert');t.focus();await wait(80);foc=' 欄の上端-見出しの下端='+Math.round(t.getBoundingClientRect().top-H.getBoundingClientRect().bottom);}}
- L.push((Math.abs(y)<1&&H.contains(top)?'OK ':'NG ')+f+' '+s+' '+m+' はじめ'+y0.toFixed(1)+' 送った後'+y.toFixed(1)+' 横にも'+y2.toFixed(1)+' 見出し'+r.height.toFixed(0)+'/表'+G.height.toFixed(0)+' 送る箱['+scrollers+']'+foc);i.remove();}
+ L.push((Math.abs(y)<1&&H.contains(top)&&topC&&topL&&Math.abs(lr.left-G.left)<1&&!bad.length?'OK ':'NG ')+f+' '+s+' '+m+' はじめ'+y0.toFixed(1)+' 送った後'+y.toFixed(1)+' 横にも'+y2.toFixed(1)+' 見出し'+r.height.toFixed(0)+'/表'+G.height.toFixed(0)+' 送る箱['+scrollers+']'+' 左'+x2+' かくれた校時名['+[...new Set(bad)]+']'+foc);i.remove();}
  return L;}
 (async function(){for(var s of sizes){var r=await Promise.all([one('before',s),one('after',s)]);out.push(...r[0].slice(0,1),...r[1]);document.getElementById('o').textContent=out.join('\n');}out.push('DONE');document.getElementById('o').textContent=out.join('\n');})();
 </script></body></html>

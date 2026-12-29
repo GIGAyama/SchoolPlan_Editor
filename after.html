@@ -3378,11 +3378,14 @@ var qrcode = function() {
     .week-grid-wrapper {
         flex: 1;
         overflow-x: auto;
-        /* 上の空きは .week-grid の margin でとる。ここの padding でとると、
-           とめた見出し行の上にすき間ができて、送ったセルの文字がそこに見える */
-        padding: 0 12px 16px;
-        /* Tab などで欄を移ったとき、とめた見出し行のうしろに欄がかくれないように */
-        scroll-padding-top: 84px;
+        /* 上と左の空きは .week-grid の margin でとる。ここの padding でとると、
+           とめた見出しの外側にすき間ができて、送ったセルの文字がそこに見える */
+        padding: 0 12px 16px 0;
+        --plan-head-h: 84px; /* 曜日の行の高さ。描いたあとに、実際の高さへ入れかわる（watchPlanHeadHeight_） */
+        --plan-label-w: 80px; /* 校時の列の幅 */
+        /* Tab などで欄を移ったとき、とめた見出しのうしろに欄がかくれないように */
+        scroll-padding-top: calc(var(--plan-head-h) + 4px);
+        scroll-padding-left: calc(var(--plan-label-w) + 4px);
     }
 
     .weekly-task-sidebar {
@@ -3706,7 +3709,7 @@ var qrcode = function() {
         grid-template-columns: 80px repeat(7, minmax(140px, 1fr));
         gap: 2px;
         min-width: 1100px;
-        margin-top: 16px;
+        margin: 16px 0 0 12px;
     }
 
     .week-grid:focus {
@@ -3723,16 +3726,36 @@ var qrcode = function() {
         border-radius: 6px 6px 0 0;
     }
 
-    /* 曜日と日付の行は、縦に送っても上にとめておく。
+    /* 曜日と日付の行は、縦に送っても上に、校時の列は、横に送っても左にとめておく。
        影は、見出しどうしのすき間と丸い角から、うしろを通るセルが見えないようにするため。
        overflow は、チップの当たり判定（44px）が、すぐ下のセルの上に出ないように */
     @media screen {
         .week-grid > .grid-header {
             position: sticky;
             top: 0;
-            z-index: 4; /* 選んでいるセル（2）とその中のボタン（3）より前 */
+            z-index: 5; /* 選んでいるセル（2）とその中のボタン（3）と、校時の列（4）より前 */
             overflow: hidden;
             box-shadow: 0 0 0 2px var(--surface-2), 0 -6px 0 2px var(--surface-2);
+        }
+
+        .week-grid > .grid-label {
+            position: sticky;
+            left: 0;
+            z-index: 4;
+            box-shadow: 0 0 0 2px var(--surface-2);
+        }
+
+        /* 左上の角は、縦にも横にもとめる */
+        .week-grid > .grid-header:first-child {
+            left: 0;
+            z-index: 6;
+        }
+
+        /* 背の高いコマの途中を見ているときも、何校時かが分かるように、校時の名前を、コマの中の見えている所に置く */
+        .week-grid > .grid-label > span {
+            position: sticky;
+            top: calc(var(--plan-head-h) + 6px);
+            bottom: 6px;
         }
     }
 
@@ -3750,10 +3773,6 @@ var qrcode = function() {
 
         .week-grid > .grid-header .reflection-chip {
             margin-top: 0;
-        }
-
-        .week-grid-wrapper {
-            scroll-padding-top: 40px;
         }
     }
 
@@ -7319,11 +7338,11 @@ var qrcode = function() {
         /* グリッド最小幅 */
         .week-grid {
             min-width: 600px;
-            margin-top: 8px;
+            margin: 8px 0 0 6px;
         }
 
         .week-grid-wrapper {
-            padding: 0 6px 8px;
+            padding: 0 6px 8px 0;
         }
 
         .grid-cell {
@@ -9797,11 +9816,11 @@ var qrcode = function() {
         }
 
         .week-grid-wrapper {
-            padding: 0 6px 4px;
+            padding: 0 6px 4px 0;
         }
 
         .week-grid {
-            margin-top: 4px;
+            margin: 4px 0 0 6px;
         }
 
         /* 知らせの帯が出ているとき（App_Css_06_OutsideChanges.html）。縦に送ると、表が、ツールバーの下にちょうどおさまる */
@@ -10237,12 +10256,12 @@ var qrcode = function() {
 
         /* 下の空きは、画面の左下に重なる丸いボタン（docs/index.html の #menuBtn）に、最後の行がかくれないように */
         .week-grid-wrapper {
-            padding: 0 4px 60px;
+            --plan-label-w: 46px;
+            padding: 0 4px 60px 0;
         }
 
         .week-grid {
-            --plan-label-w: 46px;
-            margin-top: 4px;
+            margin: 4px 0 0 4px;
         }
 
         .grid-label {
@@ -13679,6 +13698,23 @@ var qrcode = function() {
 
     <script>
     'use strict';
+    var _planHeadObserver = null;
+
+    /**
+     * 上にとめた曜日の行の高さを、スタイル（--plan-head-h）へ伝える。
+     * 高さは、祝日の名前や画面の大きさで変わる。校時の名前を置く高さと、欄を移ったときの送り先に使う。
+     */
+    function watchPlanHeadHeight_(corner) {
+        if (typeof ResizeObserver !== 'function') return; // スタイルに書いてある高さのまま
+        if (_planHeadObserver) _planHeadObserver.disconnect();
+        _planHeadObserver = new ResizeObserver(function () {
+            var wrapper = corner.closest('.week-grid-wrapper');
+            // ほかのタブを開いているあいだは 0 になる
+            if (wrapper && corner.offsetHeight) wrapper.style.setProperty('--plan-head-h', corner.offsetHeight + 'px');
+        });
+        _planHeadObserver.observe(corner);
+    }
+
     // ===== グリッドレンダリング =====
     function renderWeekGrid(days) {
         var today = formatDateLocal(new Date());
@@ -13769,7 +13805,7 @@ var qrcode = function() {
         rows.forEach(function (rowDef, rowIdx) {
             var label = document.createElement('div');
             label.className = 'grid-label' + (rowDef.section ? ' section-top' : '');
-            label.textContent = rowDef.label;
+            label.innerHTML = '<span>' + escHtml(rowDef.label) + '</span>';
             grid.appendChild(label);
 
             days.forEach(function (day, i) {
@@ -13886,6 +13922,8 @@ var qrcode = function() {
                 grid.appendChild(cell);
             });
         });
+
+        watchPlanHeadHeight_(corner);
 
         // 編集モード時: 全textareaの高さを内容に合わせる
         if (isEdit) {
