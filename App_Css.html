@@ -505,7 +505,14 @@
     .week-grid-wrapper {
         flex: 1;
         overflow-x: auto;
-        padding: 16px 12px;
+        /* 上と左の空きは .week-grid の margin でとる。ここの padding でとると、
+           とめた見出しの外側にすき間ができて、送ったセルの文字がそこに見える */
+        padding: 0 12px 16px 0;
+        --plan-head-h: 84px; /* 曜日の行の高さ。描いたあとに、実際の高さへ入れかわる（watchPlanHeadHeight_） */
+        --plan-label-w: 80px; /* 校時の列の幅 */
+        /* Tab などで欄を移ったとき、とめた見出しのうしろに欄がかくれないように */
+        scroll-padding-top: calc(var(--plan-head-h) + 4px);
+        scroll-padding-left: calc(var(--plan-label-w) + 4px);
     }
 
     .weekly-task-sidebar {
@@ -829,6 +836,7 @@
         grid-template-columns: 80px repeat(7, minmax(140px, 1fr));
         gap: 2px;
         min-width: 1100px;
+        margin: 16px 0 0 12px;
     }
 
     .week-grid:focus {
@@ -843,6 +851,56 @@
         font-weight: 700;
         font-size: 0.8rem;
         border-radius: 6px 6px 0 0;
+    }
+
+    /* 曜日と日付の行は、縦に送っても上に、校時の列は、横に送っても左にとめておく。
+       影は、見出しどうしのすき間と丸い角から、うしろを通るセルが見えないようにするため。
+       overflow は、チップの当たり判定（44px）が、すぐ下のセルの上に出ないように */
+    @media screen {
+        .week-grid > .grid-header {
+            position: sticky;
+            top: 0;
+            z-index: 5; /* 選んでいるセル（2）とその中のボタン（3）と、校時の列（4）より前 */
+            overflow: hidden;
+            box-shadow: 0 0 0 2px var(--surface-2), 0 -6px 0 2px var(--surface-2);
+        }
+
+        .week-grid > .grid-label {
+            position: sticky;
+            left: 0;
+            z-index: 4;
+            box-shadow: 0 0 0 2px var(--surface-2);
+        }
+
+        /* 左上の角は、縦にも横にもとめる */
+        .week-grid > .grid-header:first-child {
+            left: 0;
+            z-index: 6;
+        }
+
+        /* 背の高いコマの途中を見ているときも、何校時かが分かるように、校時の名前を、コマの中の見えている所に置く */
+        .week-grid > .grid-label > span {
+            position: sticky;
+            top: calc(var(--plan-head-h) + 6px);
+            bottom: 6px;
+        }
+    }
+
+    /* 縦向き・横向きのスマホでは、曜日と日付を横に並べて、とめておく行を低くする
+       （App_Css_07_LowScreen.html と App_Css_08_PhonePortrait.html の範囲） */
+    @media screen and (max-width: 479.9px), screen and (max-height: 500px) and (min-width: 480px) {
+        .grid-header {
+            padding: 4px;
+        }
+
+        .grid-header > div:nth-child(-n + 2) {
+            display: inline-block;
+            margin: 0 2px;
+        }
+
+        .week-grid > .grid-header .reflection-chip {
+            margin-top: 0;
+        }
     }
 
     .grid-header.today-col {
@@ -4407,10 +4465,11 @@
         /* グリッド最小幅 */
         .week-grid {
             min-width: 600px;
+            margin: 8px 0 0 6px;
         }
 
         .week-grid-wrapper {
-            padding: 8px 6px;
+            padding: 0 6px 8px 0;
         }
 
         .grid-cell {

@@ -1,5 +1,22 @@
 <script>
     'use strict';
+    var _planHeadObserver = null;
+
+    /**
+     * 上にとめた曜日の行の高さを、スタイル（--plan-head-h）へ伝える。
+     * 高さは、祝日の名前や画面の大きさで変わる。校時の名前を置く高さと、欄を移ったときの送り先に使う。
+     */
+    function watchPlanHeadHeight_(corner) {
+        if (typeof ResizeObserver !== 'function') return; // スタイルに書いてある高さのまま
+        if (_planHeadObserver) _planHeadObserver.disconnect();
+        _planHeadObserver = new ResizeObserver(function () {
+            var wrapper = corner.closest('.week-grid-wrapper');
+            // ほかのタブを開いているあいだは 0 になる
+            if (wrapper && corner.offsetHeight) wrapper.style.setProperty('--plan-head-h', corner.offsetHeight + 'px');
+        });
+        _planHeadObserver.observe(corner);
+    }
+
     // ===== グリッドレンダリング =====
     function renderWeekGrid(days) {
         var today = formatDateLocal(new Date());
@@ -90,7 +107,7 @@
         rows.forEach(function (rowDef, rowIdx) {
             var label = document.createElement('div');
             label.className = 'grid-label' + (rowDef.section ? ' section-top' : '');
-            label.textContent = rowDef.label;
+            label.innerHTML = '<span>' + escHtml(rowDef.label) + '</span>';
             grid.appendChild(label);
 
             days.forEach(function (day, i) {
@@ -207,6 +224,8 @@
                 grid.appendChild(cell);
             });
         });
+
+        watchPlanHeadHeight_(corner);
 
         // 編集モード時: 全textareaの高さを内容に合わせる
         if (isEdit) {
@@ -559,7 +578,10 @@
         var inputRect = input.getBoundingClientRect();
         var wrapRect = wrapper.getBoundingClientRect();
         var noRoomBelow = boxRect.bottom > wrapRect.bottom;
-        var roomAbove = inputRect.top - wrapRect.top >= boxRect.height;
+        // 上にとめてある見出し行のうしろには出さない
+        var head = wrapper.querySelector('.grid-header');
+        var top = head ? head.getBoundingClientRect().bottom : wrapRect.top;
+        var roomAbove = inputRect.top - top >= boxRect.height;
         if (noRoomBelow && roomAbove) {
             box.style.top = (input.offsetTop - boxRect.height) + 'px';
             box.classList.add('suggest-box-above');

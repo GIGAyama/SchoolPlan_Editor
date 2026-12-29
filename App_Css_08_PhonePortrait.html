@@ -405,31 +405,18 @@
 
         /* 下の空きは、画面の左下に重なる丸いボタン（docs/index.html の #menuBtn）に、最後の行がかくれないように */
         .week-grid-wrapper {
-            padding: 4px 4px 60px;
+            --plan-label-w: 46px;
+            padding: 0 4px 60px 0;
         }
 
         .week-grid {
-            --plan-label-w: 46px;
+            margin: 4px 0 0 4px;
         }
 
         .grid-label {
             justify-content: center;
             padding: 4px 2px;
             text-align: center;
-        }
-
-        /* 曜日と日付を横に並べて、見出しの行を低くする */
-        .grid-header {
-            padding: 4px;
-        }
-
-        .grid-header > div:nth-child(-n + 2) {
-            display: inline-block;
-            margin: 0 2px;
-        }
-
-        .grid-header .reflection-chip {
-            margin-top: 0;
         }
 
         /* 1日だけの表示は、横に広く使えるぶん、字を大きくする */
