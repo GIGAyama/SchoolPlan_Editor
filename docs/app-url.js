@@ -92,7 +92,36 @@
         // ⚠️ flex にすること。ボタンの中身は SVG で、CSS 側は
         //    flex の中央そろえで位置を決めている。block に戻すと
         //    アイコンが左上に寄る。
-        menuBtn.style.display = 'flex';
+        placeMenuBtn(null);
+    }
+
+    // ===== 左下のメニューの置き場所 =====
+    //
+    // アプリ本体は別のドメインの iframe なので、下に何が見えているかを、ここからは読めない。
+    // そこで、左下に空いている高さを便りで知らせてもらい、週案の表に重ならないように置く。
+    // 便りが来ないうちは（前の版のアプリ・表示できなかったとき）、今までどおり左下に浮かべておく。
+
+    /**
+     * 「左下に空いている高さ」の便りを検算して返す純粋関数。
+     * @param {string} origin 便りの送り元（event.origin）
+     * @param {*} data 便りの中身（event.data）
+     * @return {number|null|undefined} 高さ（px。0 は空きが無い）／浮かべておくなら null／受けつけないなら undefined
+     */
+    function readMenuRoomMessage(origin, data) {
+        if (!data || data.type !== 'schoolPlanNote:menuRoom') return undefined;
+        var host = '';
+        try { host = new URL(origin).hostname; } catch (e) { return undefined; }
+        if (host !== 'script.google.com' && !/\.googleusercontent\.com$/.test(host)) return undefined;
+        if (data.room === null) return null;
+        return typeof data.room === 'number' && data.room >= 0 && data.room <= 200 ? data.room : undefined;
+    }
+
+    /** @param {number|null} room readMenuRoomMessage の返した値 */
+    function placeMenuBtn(room) {
+        menuBtn.classList.toggle('in-footer', !!room);
+        menuBtn.style.setProperty('--menu-room', (room || 0) + 'px');
+        menuBtn.style.display = room === 0 ? 'none' : 'flex';
+        if (room === 0) menuPanel.style.display = 'none';
     }
 
     // iframe内に表示できなかったときの案内を表示する。
@@ -183,6 +212,11 @@
             try {
                 if (e.source) e.source.postMessage({ type: 'schoolPlanNote:printTitleAck' }, e.origin);
             } catch (e2) { /* 返せなくても題は当たっている */ }
+            return;
+        }
+        var menuRoom = readMenuRoomMessage(e.origin, data);
+        if (menuRoom !== undefined) {
+            if (appReady) placeMenuBtn(menuRoom);
             return;
         }
         if (data.type === 'schoolPlanNote:ready') {

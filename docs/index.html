@@ -589,6 +589,17 @@
             bottom: calc(12px + env(safe-area-inset-bottom, 0px));
         }
 
+        /* アプリ本体のいちばん下の帯が見えているあいだは、その帯の中におさめる
+           （帯の高さ --menu-room は、アプリ本体が便りで知らせてくる。app-url.js の readMenuRoomMessage）。
+           下に重なる文字が無いので、薄くしない。 */
+        #menuBtn.in-footer {
+            --menu-size: clamp(32px, var(--menu-room) - 2px, 44px);
+            width: var(--menu-size);
+            height: var(--menu-size);
+            bottom: max((var(--menu-room) - var(--menu-size)) / 2, env(safe-area-inset-bottom, 0px));
+            opacity: 1;
+        }
+
         #iosInstallBanner {
             padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
         }

@@ -750,6 +750,7 @@
         var view = document.getElementById('view-plan');
         view.classList.toggle('more-open', open);
         document.getElementById('planMoreBtn').setAttribute('aria-expanded', String(view.classList.contains('more-open')));
+        tellShellMenuRoom_();
     }
 
     // 用が済んだら閉じて、週案に高さを返す。続けて押すことのあるボタンでは閉じない
@@ -758,6 +759,43 @@
         if (btn && !btn.closest('.plan-layout')
             && !btn.matches('#planMoreBtn, .tb-dropdown-toggle, .weekend-toggle-btn')) togglePlanMore(false);
     });
+
+    // ===== 入口ページの歯車（左下のメニュー）の置き場所 =====
+    //
+    // 歯車（再読み込み・新しいタブで開く・インストール）は、外側の入口ページ（docs/index.html）のボタンで、
+    // この画面の左下に重なる。週案の校時の列をかくさないように、いちばん下の帯が見えているあいだだけ
+    // 帯の中に出してもらう。帯が見えていない週案では、しまっておいてもらう
+    // （スマホの縦画面では「⋯」、横向きのスマホでは下まで送ると、帯といっしょに出る）。
+
+    var _sentMenuRoom;
+
+    /** 左下に空いている高さ。帯の高さ／週案の表があって空きが無いなら 0／今までどおり浮かべてよいなら null */
+    function shellMenuRoom_() {
+        var rect = document.querySelector('footer.giga-footer').getBoundingClientRect();
+        // 1px の余裕は、下まで送ったときの端数の分
+        if (rect.height && rect.bottom <= window.innerHeight + 1) return Math.round(rect.height);
+        return document.querySelector('#view-plan.active .grid-label') ? 0 : null;
+    }
+
+    /** @param {boolean} [again] 前と同じでも送る（入口ページが、置き場所をはじめにもどしたとき） */
+    function tellShellMenuRoom_(again) {
+        var origin = window.__shellOrigin; // 入口ページの外では空（App.html）
+        if (!origin) return;
+        document.documentElement.classList.add('in-shell');
+        var room = shellMenuRoom_();
+        if (room === _sentMenuRoom && !again) return;
+        _sentMenuRoom = room;
+        window.top.postMessage({ type: 'schoolPlanNote:menuRoom', room: room }, origin);
+    }
+
+    window.addEventListener('message', function (e) {
+        if (e.data && e.data.type === 'schoolPlanNote:shellAck') tellShellMenuRoom_(true);
+    });
+    window.addEventListener('resize', function () { tellShellMenuRoom_(); });
+    // 横向きのスマホでは、#app を下まで送ると帯が出てくる
+    var appScroller = document.getElementById('app');
+    if (appScroller) appScroller.addEventListener('scroll', function () { tellShellMenuRoom_(); }, { passive: true });
+    tellShellMenuRoom_(true); // 入口ページの返事のほうが、このファイルより先に届いていたとき
 
     // ===== 週案タスクサイドバーの展開・収納 =====
     function toggleTaskSidebar() {
@@ -861,6 +899,7 @@
             document.querySelector('.nav-btn[data-view="' + viewName + '"]').classList.add('active');
             document.getElementById('app').scrollTop = 0; // 低い画面で、下の帯まで送ってあっても、開いた画面の上の端から見せる
             STATE.view = viewName;
+            tellShellMenuRoom_();
             p2FollowClassLater_();
             if (viewName === 'newsletter') {
                 NW.init();
