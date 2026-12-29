@@ -10254,7 +10254,8 @@ var qrcode = function() {
             border-top: 1px solid var(--border);
         }
 
-        /* 下の空きは、画面の左下に重なる丸いボタン（docs/index.html の #menuBtn）に、最後の行がかくれないように */
+        /* 下の空きは、最後の行がかくれないように。入口ページが前の版のまま端末に残っていると、
+           丸いボタン（docs/index.html の #menuBtn）が、まだ左下に重なる */
         .week-grid-wrapper {
             --plan-label-w: 46px;
             padding: 0 4px 60px 0;
@@ -13190,6 +13191,7 @@ var qrcode = function() {
         var view = document.getElementById('view-plan');
         view.classList.toggle('more-open', open);
         document.getElementById('planMoreBtn').setAttribute('aria-expanded', String(view.classList.contains('more-open')));
+        tellShellMenuRoom_();
     }
 
     // 用が済んだら閉じて、週案に高さを返す。続けて押すことのあるボタンでは閉じない
@@ -13211,6 +13213,7 @@ var qrcode = function() {
     /** 左下に空いている高さ。帯の高さ／週案の表があって空きが無いなら 0／今までどおり浮かべてよいなら null */
     function shellMenuRoom_() {
         var rect = document.querySelector('footer.giga-footer').getBoundingClientRect();
+        // 1px の余裕は、下まで送ったときの端数の分
         if (rect.height && rect.bottom <= window.innerHeight + 1) return Math.round(rect.height);
         return document.querySelector('#view-plan.active .grid-label') ? 0 : null;
     }
@@ -13230,10 +13233,9 @@ var qrcode = function() {
         if (e.data && e.data.type === 'schoolPlanNote:shellAck') tellShellMenuRoom_(true);
     });
     window.addEventListener('resize', function () { tellShellMenuRoom_(); });
-    if (typeof IntersectionObserver === 'function') {
-        new IntersectionObserver(function () { tellShellMenuRoom_(); }, { threshold: [0, 1] })
-            .observe(document.querySelector('footer.giga-footer'));
-    }
+    // 横向きのスマホでは、#app を下まで送ると帯が出てくる
+    document.getElementById('app').addEventListener('scroll', function () { tellShellMenuRoom_(); }, { passive: true });
+    tellShellMenuRoom_(true); // 入口ページの返事のほうが、このファイルより先に届いていたとき
 
     // ===== 週案タスクサイドバーの展開・収納 =====
     function toggleTaskSidebar() {
