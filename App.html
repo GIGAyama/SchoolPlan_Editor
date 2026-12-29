@@ -131,6 +131,8 @@
     <?!= include('App_Css_06_OutsideChanges'); ?>
     <!-- 低い画面（横向きのスマホなど）で、週案の表に高さをゆずる。App_Css.html のあとに読み込むこと。 -->
     <?!= include('App_Css_07_LowScreen'); ?>
+    <!-- スマホの縦画面で、上のボタンを1行にまとめる。ほかの App_Css_* のあとに読み込むこと。 -->
+    <?!= include('App_Css_08_PhonePortrait'); ?>
     <!-- Google Picker API（Googleドライブからファイルを選ぶ画面）。
          Google 自身の配信元で、GAS 本体（script.google.com）が通る環境なら通る。
          それでも届かないことはあるため、読み込みは非同期にし、
@@ -294,7 +296,7 @@
                     <span class="material-symbols-outlined">calendar_view_week</span> 週案
                 </button>
                 <button class="nav-btn" data-view="events" onclick="switchView('events')">
-                    <span class="material-symbols-outlined">event</span> 行事予定
+                    <span class="material-symbols-outlined">event</span> <span>行事<span class="wide-only">予定</span></span>
                 </button>
                 <button class="nav-btn" data-view="task" onclick="switchView('task')">
                     <span class="material-symbols-outlined">task_alt</span> タスク<span id="taskNavBadge"
@@ -304,13 +306,13 @@
                     <span class="material-symbols-outlined">menu_book</span> 単元
                 </button>
                 <button class="nav-btn" data-view="newsletter" onclick="switchView('newsletter')">
-                    <span class="material-symbols-outlined">newspaper</span> 学級通信
+                    <span class="material-symbols-outlined">newspaper</span> <span><span class="wide-only">学級</span>通信</span>
                 </button>
                 <button class="nav-btn" data-view="hours" onclick="switchView('hours')">
                     <span class="material-symbols-outlined">bar_chart</span> 時数
                 </button>
                 <button class="nav-btn" data-view="integration" onclick="switchView('integration')">
-                    <span class="material-symbols-outlined">cable</span> PDF読み込み
+                    <span class="material-symbols-outlined">cable</span> <span>PDF<span class="wide-only">読み込み</span></span>
                 </button>
                 <button class="nav-btn" data-view="settings" onclick="switchView('settings')">
                     <span class="material-symbols-outlined">settings</span> 設定
@@ -343,27 +345,35 @@
 
             <!-- 週ナビゲーション -->
             <div class="week-nav" style="flex-wrap: wrap; gap: 8px;">
-                <button class="btn-icon" id="prevWeekBtn" onclick="navigateWeek(-1)" title="前の週へ">
+                <button class="btn-icon" id="prevWeekBtn" onclick="movePlan(-1)" title="前の週へ">
                     ‹
                 </button>
                 <div class="week-info">
                     <div id="weekLabel" class="week-label">読み込み中...</div>
                     <div id="weekRange" class="week-range"></div>
                 </div>
-                <button class="btn-icon" id="nextWeekBtn" onclick="navigateWeek(1)" title="次の週へ">
+                <button class="btn-icon" id="nextWeekBtn" onclick="movePlan(1)" title="次の週へ">
                     ›
                 </button>
-                <button class="btn-today" onclick="goToToday()">今週</button>
+                <button class="btn-today" id="todayBtn" onclick="goToToday()">今週</button>
 
-                <div
+                <!-- 週の表示と、1日だけの表示の切りかえ（スマホの縦画面だけに出す） -->
+                <div class="plan-range phone-only" role="group" aria-label="表示する日数">
+                    <button type="button" id="planRangeDayBtn" aria-pressed="false" onclick="setDayView(true)"
+                        title="1日だけを大きく表示">日</button>
+                    <button type="button" id="planRangeWeekBtn" aria-pressed="true" onclick="setDayView(false)"
+                        title="1週間を表示">週</button>
+                </div>
+
+                <div class="week-jump"
                     style="display:flex; align-items:center; gap:8px; margin-left: 12px; padding-left:12px; border-left:1px solid var(--border);">
-                    <input type="date" id="jumpDateInput" title="指定した日付を含む週へジャンプ" onchange="jumpToDate(this.value)"
+                    <input type="date" id="jumpDateInput" title="指定した日付を含む週へジャンプ" onchange="jumpToDate(this.value); togglePlanMore(false)"
                         style="border:1px solid var(--border); border-radius:4px; padding:2px 4px; font-size:0.85rem; color:var(--text-main); fill:var(--text-main); background:var(--bg-card); cursor:pointer;">
 
                     <div style="display:flex; align-items:center; gap:4px;">
                         <span style="font-size:0.85rem; color:var(--text-sub);">第</span>
                         <input type="number" id="jumpWeekInput" min="1" max="53" title="指定した週番号へジャンプ"
-                            onchange="jumpToWeek(this.value)"
+                            onchange="jumpToWeek(this.value); togglePlanMore(false)"
                             style="width:50px; border:1px solid var(--border); border-radius:4px; padding:2px 4px; font-size:0.85rem; text-align:center; background:var(--bg-card); color:var(--text-main);">
                         <span style="font-size:0.85rem; color:var(--text-sub);">週</span>
                     </div>
@@ -375,13 +385,23 @@
                 </div>
 
                 <!-- 土日列の表示/非表示トグル -->
-                <div
+                <div class="weekend-toggles"
                     style="display:flex; align-items:center; gap:4px; margin-left: 12px; padding-left:12px; border-left:1px solid var(--border);">
                     <span style="font-size:0.75rem; color:var(--text-sub);">表示列</span>
                     <button type="button" class="weekend-toggle-btn sat" id="toggleSatBtn"
                         onclick="toggleWeekendDay('sat')" title="土曜日の列を非表示にする">土</button>
                     <button type="button" class="weekend-toggle-btn sun" id="toggleSunBtn"
                         onclick="toggleWeekendDay('sun')" title="日曜日の列を非表示にする">日</button>
+                </div>
+
+                <!-- 下のパネルを開くボタン（スマホの縦画面だけに出す。閉じているあいだ、パネルの帯は場所を取らない） -->
+                <div class="plan-pane-btns phone-only">
+                    <button type="button" class="btn btn-outline" onclick="setPlanSidebarPane('task')"
+                        title="週案の下に、今週のタスクを出す"><span
+                            class="material-symbols-outlined fs-6">task_alt</span> 今週のタスク</button>
+                    <button type="button" class="btn btn-outline" onclick="setPlanSidebarPane('event')"
+                        title="週案の下に、行事予定のPDFを出す"><span
+                            class="material-symbols-outlined fs-6">event</span> 行事予定PDF</button>
                 </div>
             </div>
 
@@ -409,6 +429,8 @@
                 <div class="toolbar-actions">
                     <button class="btn btn-outline d-flex align-items-center gap-1" id="editToggleBtn"
                         onclick="toggleEditMode()"><span class="material-symbols-outlined fs-6">edit</span> 編集</button>
+                    <!-- スマホの縦画面では、この囲みを「⋯」の段にしまう。ほかでは、囲みが無いのと同じ並び -->
+                    <div class="toolbar-more">
                     <button class="btn btn-outline d-flex align-items-center gap-1" id="printBtn"
                         onclick="printWeeklyPlan()"><span class="material-symbols-outlined fs-6">print</span>
                         印刷</button>
@@ -444,13 +466,17 @@
                                     class="material-symbols-outlined fs-6">move_down</span> 単元をずらす</button>
                         </div>
                     </div>
+                    </div>
                     <button class="btn btn-primary align-items-center gap-1" id="saveBtn" onclick="saveWeeklyPlan()"
                         style="display:none"><span class="material-symbols-outlined fs-6">save</span>
-                        保存する</button>
+                        <span>保存<span class="wide-only">する</span></span></button>
                     <button class="btn btn-ghost" id="cancelBtn" onclick="cancelEdit()"
                         style="display:none">キャンセル</button>
-                    <button class="btn btn-outline d-flex align-items-center gap-1" onclick="showShortcutHelp()"
+                    <button class="btn btn-outline d-flex align-items-center gap-1" id="shortcutHelpBtn"
+                        onclick="showShortcutHelp()"
                         title="ショートカット一覧"><span class="material-symbols-outlined fs-6">keyboard</span></button>
+                    <button type="button" class="phone-only" id="planMoreBtn" onclick="togglePlanMore()"
+                        aria-expanded="false" aria-label="ほかのボタン" title="印刷・振り返り・入力支援・検索など">⋯</button>
                 </div>
             </div>
 

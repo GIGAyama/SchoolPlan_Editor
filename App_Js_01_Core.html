@@ -46,6 +46,8 @@
         grade: 3,                 // 担当学年（デフォルト3）
         showSat: true,            // 週案グリッドの土曜列 表示/非表示
         showSun: true,            // 週案グリッドの日曜列 表示/非表示
+        dayView: false,           // 1日だけの表示を選んでいるか（効くのは、スマホの縦画面だけ。isDayView_）
+        dayDate: '',              // 1日だけの表示で見せる日（'2026/12/14'）。出ている週に無い日のこともある
         // 各ビューの遅延ロード制御フラグ／キャッシュ（旧・散在グローバルを集約）
         timetableLoaded: false,        // 固定時間割エディタ 読込済み
         timetableSaved: null,          // 固定時間割エディタの保存済み内容（未保存判定の基準）
@@ -586,10 +588,16 @@
     }
 
     // ===== 週案グリッドの土日列 表示/非表示 =====
-    function isDayVisible(dayIdx) {
+    /** その曜日の列を出すか（土日は、先生が消せる）。 */
+    function isWeekdayShown_(dayIdx) {
         if (dayIdx === 5) return STATE.showSat;
         if (dayIdx === 6) return STATE.showSun;
         return true;
+    }
+
+    /** その日の列が、いま画面に出ているか。1日だけの表示なら、出ているのはその1列だけ。 */
+    function isDayVisible(dayIdx) {
+        return isDayView_() ? dayIdx === shownDayIdx_() : isWeekdayShown_(dayIdx);
     }
 
     function initWeekendVisibility() {
@@ -601,6 +609,7 @@
             STATE.showSun = true;
         }
         updateWeekendToggleUI();
+        initDayView_();
     }
 
     function toggleWeekendDay(which) {
@@ -635,6 +644,120 @@
             sunBtn.title = '日曜日の列を' + (STATE.showSun ? '非表示にする' : '表示する');
         }
     }
+
+    // ===== 1日だけの表示（スマホの縦画面） =====
+    // 縦画面では、週の表は2日分ほどしか横に入らない。1日だけにすると、その日を大きな字で読める。
+    // 横向き・タブレット・パソコンでは週がそのまま入るので、選んであっても週で見せる。
+    // 出す列を減らすだけで、手元の中身（STATE.weekData）はいつも1週間分。編集や保存は週の表示と同じに動く。
+
+    /** スマホの縦画面か。App_Css_08_PhonePortrait.html の範囲と、同じ幅にしておくこと。 */
+    var phonePortrait_ = window.matchMedia ? window.matchMedia('(max-width: 479.9px)') : { matches: false };
+
+    // 向きを変えたら描き直す（編集中なら、打った文字と打っている場所はそのまま）
+    if (phonePortrait_.addEventListener) phonePortrait_.addEventListener('change', redrawPlanDays_);
+
+    function isDayView_() { return STATE.dayView && !!phonePortrait_.matches; }
+
+    function initDayView_() {
+        try { STATE.dayView = localStorage.getItem('planDayView') === '1'; } catch (e) { }
+        STATE.dayDate = formatDateLocal(new Date());
+        updatePlanRangeUI_();
+    }
+
+    /** 画面に、読みこんだ週の中身が出ているか（読み込み中・読めなかったときは false）。 */
+    function isWeekDrawn_() {
+        return !!(STATE.weekData && STATE.weekData.days) && !STATE.weekLoading && !STATE.weekLoadFailed;
+    }
+
+    /**
+     * 1日だけの表示で見せる曜日（0が月曜）。見たい日がその週に無いとき（となりの週へ移れなかったときなど）は、
+     * いちばん近い、出してよい曜日にする。
+     */
+    function shownDayIdx_() {
+        var days = (STATE.weekData && STATE.weekData.days) || [];
+        for (var i = 0; i < days.length; i++) {
+            if (days[i].date === STATE.dayDate) return i;
+        }
+        if (!days.length || STATE.dayDate < days[0].date) return 0;
+        return STATE.showSun ? 6 : STATE.showSat ? 5 : 4;
+    }
+
+    /** 「週」「日」の切りかえ。@param {boolean} isDay 1日だけにするなら true */
+    function setDayView(isDay) {
+        var wasDay = STATE.dayView ? shownDayIdx_() : -1;
+        if (isDay && !STATE.dayView) STATE.dayDate = dayToOpen_();
+        STATE.dayView = isDay;
+        try { localStorage.setItem('planDayView', isDay ? '1' : '0'); } catch (e) { }
+        redrawPlanDays_();
+        // 週にもどしたら、見ていた日の列から見せる
+        var header = !isDay && document.querySelector('.grid-header[data-day="' + wasDay + '"]');
+        if (header) header.closest('.week-grid-wrapper').scrollLeft = header.offsetLeft - document.querySelector('.grid-label').offsetWidth - 8;
+    }
+
+    /** 週の表示から1日だけにするとき、どの日を見せるか。選んだセルの日、なければきょう、なければ週のはじめ。 */
+    function dayToOpen_() {
+        var today = formatDateLocal(new Date());
+        if (!isWeekDrawn_()) return today;
+        var days = STATE.weekData.days;
+        if (STATE.selectedCell) return days[STATE.selectedCell.day].date;
+        return days.some(function (day) { return day.date === today; }) ? today : days[0].date;
+    }
+
+    /** 「‹」「›」。週の表示なら前後の週へ、1日だけの表示なら前後の日へ（消してある土日は飛ばす）。 */
+    function movePlan(delta) {
+        if (!isDayView_()) { navigateWeek(delta); return; }
+        // となりの週を読んでいるあいだに続けて押したら、いまから出る日の、その次へ
+        var parts = (isWeekDrawn_() ? STATE.weekData.days[shownDayIdx_()].date : STATE.dayDate).split('/');
+        var d = new Date(+parts[0], +parts[1] - 1, +parts[2]);
+        do { d.setDate(d.getDate() + delta); } while (!isWeekdayShown_((d.getDay() + 6) % 7));
+        wantDay_(formatDateLocal(d));
+        d.setDate(d.getDate() - (d.getDay() + 6) % 7);
+        var mondayStr = formatDateLocal(d);
+        if (mondayStr === STATE.mondayStr) return;
+        STATE.mondayStr = mondayStr;
+        loadWeeklyPlan();
+    }
+
+    /** 1日だけの表示で見せる日を決めます。その日が、もう出ている週にあれば、すぐに出します。 */
+    function wantDay_(dateStr) {
+        STATE.dayDate = dateStr;
+        if (isDayView_() && isWeekDrawn_()
+            && STATE.weekData.days.some(function (day) { return day.date === dateStr; })) redrawPlanDays_();
+    }
+
+    /** 出す列が変わったときに、表と見出しを描き直します。 */
+    function redrawPlanDays_() {
+        updatePlanRangeUI_();
+        if (STATE.selectedCell && !isDayVisible(STATE.selectedCell.day)) clearSelection();
+        if (!isWeekDrawn_()) return;
+        syncEditBufferToState(); // 編集中の内容は入力欄にしか無い。列を消す前に取り込む
+        rerenderGridPreservingFocus();
+        updateWeekHeader(STATE.weekData.days, STATE.weekData.weekNum);
+    }
+
+    function updatePlanRangeUI_() {
+        var isDay = isDayView_();
+        var set = function (id, change) { var el = document.getElementById(id); if (el) change(el); };
+        set('planRangeDayBtn', function (el) { el.setAttribute('aria-pressed', String(isDay)); });
+        set('planRangeWeekBtn', function (el) { el.setAttribute('aria-pressed', String(!isDay)); });
+        set('prevWeekBtn', function (el) { el.title = isDay ? '前の日へ' : '前の週へ'; });
+        set('nextWeekBtn', function (el) { el.title = isDay ? '次の日へ' : '次の週へ'; });
+        set('todayBtn', function (el) { el.textContent = isDay ? '今日' : '今週'; });
+    }
+
+    // ===== スマホの縦画面で、ときどき使うボタンをしまっておく段（「⋯」で開く） =====
+    function togglePlanMore(open) {
+        var view = document.getElementById('view-plan');
+        view.classList.toggle('more-open', open);
+        document.getElementById('planMoreBtn').setAttribute('aria-expanded', String(view.classList.contains('more-open')));
+    }
+
+    // 用が済んだら閉じて、週案に高さを返す。続けて押すことのあるボタンでは閉じない
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest && e.target.closest('#view-plan.more-open button');
+        if (btn && !btn.closest('.plan-layout')
+            && !btn.matches('#planMoreBtn, .tb-dropdown-toggle, .weekend-toggle-btn')) togglePlanMore(false);
+    });
 
     // ===== 週案タスクサイドバーの展開・収納 =====
     function toggleTaskSidebar() {
@@ -872,6 +995,7 @@
 
     // ===== 週案ビュー =====
     function goToToday() {
+        wantDay_(formatDateLocal(new Date()));
         if (STATE.performance.isClockRight) {
             STATE.mondayStr = p2ThisMonday_();
             loadWeeklyPlan();
@@ -902,6 +1026,7 @@
         if (!dateStr) return;
         var parts = dateStr.split('-');
         var d = new Date(+parts[0], +parts[1] - 1, +parts[2]);
+        wantDay_(formatDateLocal(d));
         var day = d.getDay();
         var diff = d.getDate() - day + (day === 0 ? -6 : 1);
         d.setDate(diff);
@@ -918,6 +1043,7 @@
         var kept = p2KeptMondayOfWeek_(weekNum);
         if (kept) {
             input.value = '';
+            wantDay_(kept);
             STATE.mondayStr = kept;
             loadWeeklyPlan();
             return;
@@ -939,6 +1065,7 @@
             p2TakeWeeks_(res, read);
             if (STATE.mondayStr !== from) return; // 待つあいだに、ほかの週へ移っている
             STATE.mondayStr = res.weeks[0].mondayDateStr;
+            wantDay_(STATE.mondayStr);
             loadWeeklyPlan();
         }, function (e) { settle('検索エラー: ' + e.message); }).getWeekByNumberV2(weekNum);
     }
@@ -1040,6 +1167,7 @@
     /** 検索結果の日付を含む週の週案へジャンプします。 */
     function jumpToSearchResult(dateStr) {
         Swal.close();
+        wantDay_(dateStr);
         var parts = dateStr.split('/');
         var d = new Date(+parts[0], +parts[1] - 1, +parts[2]);
         var day = d.getDay();
@@ -1123,8 +1251,15 @@
         var mon = days[0];
         var parts = mon.date.split('/');
         var displayWeek = weekNum !== undefined && weekNum !== null ? weekNum : '?';
-        document.getElementById('weekLabel').textContent = parts[0] + '年 第' + displayWeek + '週';
-        document.getElementById('weekRange').textContent = mon.date + '（月）〜 ' + days[6].date + '（日）';
+        var label = parts[0] + '年 第' + displayWeek + '週';
+        var range = mon.date + '（月）〜 ' + days[6].date + '（日）';
+        if (phonePortrait_.matches) { // ボタンと同じ1行に入る長さにする
+            var day = days[shownDayIdx_()];
+            label = isDayView_() ? day.date.slice(5) + '（' + day.dayLabel + '）' : mon.date.slice(5) + '〜' + days[6].date.slice(5);
+            range = '第' + displayWeek + '週';
+        }
+        document.getElementById('weekLabel').textContent = label;
+        document.getElementById('weekRange').textContent = range;
         document.getElementById('headerSubtitle').textContent = '第' + displayWeek + '週 表示中';
     }
 
