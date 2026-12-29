@@ -10063,12 +10063,13 @@ var qrcode = function() {
         }
 
         #view-plan:has(.week-grid.edit-mode) #todayBtn {
-            grid-row: 5;
+            grid-area: 5 / 4 / auto / 7;
+            justify-self: start;
         }
 
         #view-plan:has(.week-grid.edit-mode) .plan-range {
-            grid-area: 5 / 5 / auto / 7;
-            justify-self: start;
+            grid-area: 5 / 4 / auto / 7;
+            justify-self: end;
         }
 
         #view-plan:has(.week-grid.edit-mode) .plan-layout {
@@ -10115,6 +10116,7 @@ var qrcode = function() {
 
         .weekend-toggles {
             grid-area: 5 / 1 / auto / 4;
+            white-space: nowrap;
         }
 
         #shortcutHelpBtn {
@@ -10167,7 +10169,8 @@ var qrcode = function() {
         /* とくに幅のせまい画面（字を大きくしているiPhoneなど）では、「今週」もしまっておく */
         @media (max-width: 359.9px) {
             #todayBtn {
-                grid-row: 5;
+                grid-area: 5 / 4 / auto / 7;
+                justify-self: start;
             }
 
             #view-plan:not(.more-open) #todayBtn {

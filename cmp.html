@@ -2,7 +2,7 @@
 // before.html と after.html を同じ大きさで開き、見えている部品の位置・大きさ・字の大きさをくらべる
 var sizes=(new URLSearchParams(location.search).get('s')||'1366x768').split(','),views=['plan','events','task','unitmaster','newsletter','hours','integration','settings'];
 var out=[],wait=ms=>new Promise(r=>setTimeout(r,ms));
-async function shot(f,w,h){var i=document.createElement('iframe');i.setAttribute('aria-hidden','true');i.width=w;i.height=h;i.style='border:0;position:absolute;left:0;top:2000px';i.src=f+'.html';document.body.append(i);await new Promise(r=>i.onload=r);await wait(1500);
+async function shot(f,w,h){var i=document.createElement('iframe');i.setAttribute('inert','');i.width=w;i.height=h;i.style='border:0;position:absolute;left:0;top:2000px';i.src=f+'.html';document.body.append(i);await new Promise(r=>i.onload=r);await wait(1500);
  var W=i.contentWindow,D=i.contentDocument,res={};var st=D.createElement('style');st.textContent='*{animation:none!important;transition:none!important}';D.head.append(st);
  async function grab(name){await wait(150);var L=[];D.querySelectorAll('body *').forEach(function(e){if(/^(SCRIPT|STYLE|LINK)$/.test(e.tagName)||e.matches('.toolbar-more,.phone-only,.phone-only *,.wide-only')||(!e.id&&e.tagName=='SPAN'&&(e.querySelector(':scope>.wide-only')))||(e.tagName==='SPAN'&&e.closest('.nav-btn')&&!e.className))return;var r=e.getBoundingClientRect();if(!r.width&&!r.height)return;var c=W.getComputedStyle(e);L.push([e.tagName+(e.id?'#'+e.id:'')+'.'+(e.getAttribute('class')||''),[r.x,r.y,r.width,r.height].map(x=>x.toFixed(1)).join(' '),c.fontSize+c.color+c.backgroundColor+c.borderTopWidth].join('|'));});res[name]=L;}
  for(var v of views){W.eval("switchView('"+v+"')");await grab(v);}
