@@ -10270,6 +10270,11 @@ var qrcode = function() {
             text-align: center;
         }
 
+        /* 校時の名前は、左下に重なる丸いボタン（#menuBtn）より上に置く */
+        .week-grid > .grid-label > span {
+            bottom: 56px;
+        }
+
         /* 1日だけの表示は、横に広く使えるぶん、字を大きくする */
         .week-grid.day-view .grid-cell,
         .week-grid.day-view .grid-header {
