@@ -9857,6 +9857,11 @@ var qrcode = function() {
             line-height: 1.1;
         }
 
+        /* 押せる範囲を44pxに広げる指定（App_Css_03_A11y.html）は、となりのタブに重なるので使わない */
+        .nav-btn::after {
+            min-width: 0;
+        }
+
         .nav-btn .material-symbols-outlined {
             font-size: 22px;
         }
@@ -10157,6 +10162,17 @@ var qrcode = function() {
         .weekend-toggle-btn {
             min-width: 40px;
             height: 40px;
+        }
+
+        /* とくに幅のせまい画面（字を大きくしているiPhoneなど）では、「今週」もしまっておく */
+        @media (max-width: 359.9px) {
+            #todayBtn {
+                grid-row: 5;
+            }
+
+            #view-plan:not(.more-open) #todayBtn {
+                display: none !important;
+            }
         }
 
         /* ---------- 表 ---------- */
