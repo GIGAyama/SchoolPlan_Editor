@@ -6,7 +6,7 @@
         var grid = document.getElementById('weekGrid');
         var isEdit = STATE.editMode;
         grid.innerHTML = '';
-        grid.className = 'week-grid' + (isEdit ? ' edit-mode' : '');
+        grid.className = 'week-grid' + (isEdit ? ' edit-mode' : '') + (isDayView_() ? ' day-view' : '');
         // どちらの姿で描いたかをDOMに残す。モードとグリッドが食い違っていないかを
         // 画面上でもテストからも確かめられるようにするため。
         grid.dataset.mode = isEdit ? 'edit' : 'view';
@@ -14,8 +14,9 @@
         // 土日の表示設定に応じて列数を変え、表示列がより広く使えるようにする
         var visibleCount = 0;
         days.forEach(function (day, i) { if (isDayVisible(i)) visibleCount++; });
-        grid.style.gridTemplateColumns = '80px repeat(' + visibleCount + ', minmax(140px, 1fr))';
-        grid.style.minWidth = (96 + visibleCount * 144) + 'px';
+        // 見出しの列の幅は、スマホの縦画面では細くする（App_Css_08_PhonePortrait.html）
+        grid.style.gridTemplateColumns = 'var(--plan-label-w, 80px) repeat(' + visibleCount + ', minmax(140px, 1fr))';
+        grid.style.minWidth = isDayView_() ? '0' : (96 + visibleCount * 144) + 'px';
 
         var corner = document.createElement('div');
         corner.className = 'grid-header';
@@ -30,6 +31,7 @@
             else if (i === 6) cls += ' sun-col';
             if (day.holiday) cls += ' holiday-col';
             h.className = cls;
+            h.setAttribute('data-day', i);
             var headerHtml = '<div>' + day.dayLabel + '</div><div style="font-size:0.7rem;color:inherit;opacity:0.8;font-weight:400;">' + day.date.slice(5) + '</div>';
             if (day.holiday) {
                 headerHtml += '<div class="holiday-name" title="' + escAttr(day.holiday) + '">' + escHtml(day.holiday) + '</div>';
@@ -1485,7 +1487,9 @@
 
     function moveSelection(dDay, dRow) {
         if (!STATE.selectedCell) {
-            selectCell(0, 0, GRID_ROWS[0].key);
+            var firstDay = 0;
+            while (firstDay < 6 && !isDayVisible(firstDay)) firstDay++;
+            selectCell(firstDay, 0, GRID_ROWS[0].key);
             return;
         }
         // 横移動は非表示の土日列をスキップする
