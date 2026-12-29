@@ -10021,8 +10021,8 @@ var qrcode = function() {
         #view-plan:has(#reflectionBadge[style*="flex"]) #planMoreBtn::after {
             content: "";
             position: absolute;
-            top: 7px;
-            right: 5px;
+            top: 9px;
+            right: 3px;
             width: 9px;
             height: 9px;
             border-radius: 50%;
@@ -10114,7 +10114,6 @@ var qrcode = function() {
 
         #shortcutHelpBtn {
             grid-area: 5 / 7;
-            height: 40px;
             margin-right: 8px;
             padding: 0 7px;
         }
@@ -10128,6 +10127,7 @@ var qrcode = function() {
             justify-content: center;
             min-height: 40px;
             padding: 4px 6px;
+            border-color: var(--border);
             font-size: 13px;
             white-space: nowrap;
         }
@@ -10147,8 +10147,10 @@ var qrcode = function() {
         }
 
         .week-jump input,
-        .week-jump .btn {
+        .week-jump .btn,
+        #shortcutHelpBtn {
             height: 40px;
+            border-color: var(--border);
             font-size: 14px !important;
         }
 
