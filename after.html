@@ -3378,7 +3378,11 @@ var qrcode = function() {
     .week-grid-wrapper {
         flex: 1;
         overflow-x: auto;
-        padding: 16px 12px;
+        /* 上の空きは .week-grid の margin でとる。ここの padding でとると、
+           とめた見出し行の上にすき間ができて、送ったセルの文字がそこに見える */
+        padding: 0 12px 16px;
+        /* Tab などで欄を移ったとき、とめた見出し行のうしろに欄がかくれないように */
+        scroll-padding-top: 84px;
     }
 
     .weekly-task-sidebar {
@@ -3702,6 +3706,7 @@ var qrcode = function() {
         grid-template-columns: 80px repeat(7, minmax(140px, 1fr));
         gap: 2px;
         min-width: 1100px;
+        margin-top: 16px;
     }
 
     .week-grid:focus {
@@ -3716,6 +3721,40 @@ var qrcode = function() {
         font-weight: 700;
         font-size: 0.8rem;
         border-radius: 6px 6px 0 0;
+    }
+
+    /* 曜日と日付の行は、縦に送っても上にとめておく。
+       影は、見出しどうしのすき間と丸い角から、うしろを通るセルが見えないようにするため。
+       overflow は、チップの当たり判定（44px）が、すぐ下のセルの上に出ないように */
+    @media screen {
+        .week-grid > .grid-header {
+            position: sticky;
+            top: 0;
+            z-index: 4; /* 選んでいるセル（2）とその中のボタン（3）より前 */
+            overflow: hidden;
+            box-shadow: 0 0 0 2px var(--surface-2), 0 -6px 0 2px var(--surface-2);
+        }
+    }
+
+    /* 縦向き・横向きのスマホでは、曜日と日付を横に並べて、とめておく行を低くする
+       （App_Css_07_LowScreen.html と App_Css_08_PhonePortrait.html の範囲） */
+    @media screen and (max-width: 479.9px), screen and (max-height: 500px) and (min-width: 480px) {
+        .grid-header {
+            padding: 4px;
+        }
+
+        .grid-header > div:nth-child(-n + 2) {
+            display: inline-block;
+            margin: 0 2px;
+        }
+
+        .week-grid > .grid-header .reflection-chip {
+            margin-top: 0;
+        }
+
+        .week-grid-wrapper {
+            scroll-padding-top: 40px;
+        }
     }
 
     .grid-header.today-col {
@@ -7280,10 +7319,11 @@ var qrcode = function() {
         /* グリッド最小幅 */
         .week-grid {
             min-width: 600px;
+            margin-top: 8px;
         }
 
         .week-grid-wrapper {
-            padding: 8px 6px;
+            padding: 0 6px 8px;
         }
 
         .grid-cell {
@@ -9757,7 +9797,11 @@ var qrcode = function() {
         }
 
         .week-grid-wrapper {
-            padding: 4px 6px;
+            padding: 0 6px 4px;
+        }
+
+        .week-grid {
+            margin-top: 4px;
         }
 
         /* 知らせの帯が出ているとき（App_Css_06_OutsideChanges.html）。縦に送ると、表が、ツールバーの下にちょうどおさまる */
@@ -10193,31 +10237,18 @@ var qrcode = function() {
 
         /* 下の空きは、画面の左下に重なる丸いボタン（docs/index.html の #menuBtn）に、最後の行がかくれないように */
         .week-grid-wrapper {
-            padding: 4px 4px 60px;
+            padding: 0 4px 60px;
         }
 
         .week-grid {
             --plan-label-w: 46px;
+            margin-top: 4px;
         }
 
         .grid-label {
             justify-content: center;
             padding: 4px 2px;
             text-align: center;
-        }
-
-        /* 曜日と日付を横に並べて、見出しの行を低くする */
-        .grid-header {
-            padding: 4px;
-        }
-
-        .grid-header > div:nth-child(-n + 2) {
-            display: inline-block;
-            margin: 0 2px;
-        }
-
-        .grid-header .reflection-chip {
-            margin-top: 0;
         }
 
         /* 1日だけの表示は、横に広く使えるぶん、字を大きくする */
@@ -14207,7 +14238,10 @@ var qrcode = function() {
         var inputRect = input.getBoundingClientRect();
         var wrapRect = wrapper.getBoundingClientRect();
         var noRoomBelow = boxRect.bottom > wrapRect.bottom;
-        var roomAbove = inputRect.top - wrapRect.top >= boxRect.height;
+        // 上にとめてある見出し行のうしろには出さない
+        var head = wrapper.querySelector('.grid-header');
+        var top = head ? head.getBoundingClientRect().bottom : wrapRect.top;
+        var roomAbove = inputRect.top - top >= boxRect.height;
         if (noRoomBelow && roomAbove) {
             box.style.top = (input.offsetTop - boxRect.height) + 'px';
             box.classList.add('suggest-box-above');

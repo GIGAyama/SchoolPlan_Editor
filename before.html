@@ -9785,6 +9785,496 @@ var qrcode = function() {
     }
 </style>
 
+    <!-- スマホの縦画面で、上のボタンを1行にまとめる。ほかの App_Css_* のあとに読み込むこと。 -->
+    <style>
+    /* =========================================================
+       スマホの縦画面
+
+       タブ・週の移動・日付・表示列・モード・ボタンの段が積み重なり、週案の表は画面の半分ほどしか無かった。
+       上は「タブの1行」と「週案のボタンの1行」だけにし、残りの高さをぜんぶ表にあてる。
+       ときどき使うボタンは「⋯」の段（.more-open のときだけ出る）にしまう。消した機能は無い。
+
+       幅は479.9pxまで。横向きのスマホ（App_Css_07_LowScreen.html は480pxから）とは重ならない。
+       高さの条件は付けない。付けると、文字を打つキーボードが出たときに、途中で形が変わる。
+       同じ幅を App_Js_01_Core.html の phonePortrait_ でも見ている。変えるときは両方。
+       ほかの App_Css_* のあとに読み込むこと。
+       ========================================================= */
+
+    /* 縦画面だけの部品。ほかの大きさでは出さない（紙にも出ない） */
+    .phone-only {
+        display: none !important;
+    }
+
+    /* 縦画面でまとめてしまうための囲み。ほかの大きさでは、囲みが無いのと同じ並びになる */
+    .toolbar-more {
+        display: contents;
+    }
+
+    @media screen and (max-width: 479.9px) {
+        .phone-only {
+            display: revert !important;
+        }
+
+        .wide-only {
+            display: none;
+        }
+
+        /* ---------- タブ：絵の下に小さな名前を付けて、8つとも横に送らずに見せる ---------- */
+        .app-header {
+            height: 48px;
+            padding: 0 2px;
+            flex-wrap: nowrap;
+            gap: 0;
+        }
+
+        .app-logo,
+        .header-left > div:not(.app-logo) {
+            display: none;
+        }
+
+        .class-switcher {
+            max-width: 92px;
+            margin: 0 4px;
+            padding: 4px;
+        }
+
+        .header-nav {
+            flex: 1 1 auto;
+            gap: 0;
+            padding-bottom: 0;
+        }
+
+        .nav-btn {
+            flex: 1 0 auto;
+            flex-direction: column;
+            justify-content: center;
+            gap: 2px;
+            min-width: 34px;
+            height: 48px;
+            padding: 0 1px;
+            border-radius: 8px;
+            font-size: 11px;
+            line-height: 1.1;
+        }
+
+        /* 押せる範囲を44pxに広げる指定（App_Css_03_A11y.html）は、となりのタブに重なるので使わない */
+        .nav-btn::after {
+            min-width: 0;
+        }
+
+        .nav-btn .material-symbols-outlined {
+            font-size: 22px;
+        }
+
+        .nav-btn .nav-task-badge {
+            position: absolute;
+            top: 1px;
+            right: 0;
+            min-width: 16px;
+            height: 16px;
+            margin-left: 0;
+            padding: 0 4px;
+        }
+
+        .nav-btn.theme-toggle {
+            flex: 0 0 34px;
+            width: 34px;
+            margin-left: 0;
+            border-radius: 8px;
+        }
+
+        /* ---------- 週案：ボタンの1行と、しまっておく段と、表 ----------
+           週の移動とツールバーは別々の囲みに入っている。囲みを無いものとして、中のボタンを同じ1行に並べる */
+        #view-plan.active {
+            display: grid;
+            grid-template-columns: auto minmax(0, 1fr) repeat(5, auto);
+            grid-template-rows: auto 48px repeat(4, auto) minmax(0, 1fr);
+            align-items: center;
+            background: var(--surface);
+        }
+
+        #view-plan .week-nav,
+        #view-plan .edit-toolbar,
+        #view-plan .toolbar-actions,
+        #view-plan .edit-hint {
+            display: contents;
+        }
+
+        #outsideNotice {
+            grid-area: 1 / 1 / auto / -1;
+            padding: 8px 12px;
+        }
+
+        #prevWeekBtn {
+            grid-area: 2 / 1;
+            margin-left: 4px;
+        }
+
+        #view-plan .week-info {
+            grid-area: 2 / 2;
+            line-height: 1.3;
+        }
+
+        #nextWeekBtn {
+            grid-area: 2 / 3;
+        }
+
+        #todayBtn {
+            grid-area: 2 / 4;
+        }
+
+        .plan-range {
+            grid-area: 2 / 5;
+        }
+
+        #editToggleBtn {
+            grid-area: 2 / 6;
+        }
+
+        #planMoreBtn {
+            grid-area: 2 / 7;
+        }
+
+        #prevWeekBtn,
+        #nextWeekBtn {
+            width: 34px;
+            height: 36px;
+        }
+
+        .week-label {
+            font-size: 14px;
+            white-space: nowrap;
+        }
+
+        .week-range {
+            margin-top: 0;
+            font-size: 12px;
+        }
+
+        #todayBtn,
+        #editToggleBtn,
+        #saveBtn,
+        #cancelBtn {
+            height: 36px;
+            margin-left: 4px;
+            padding: 0 7px;
+            font-size: 13px;
+            white-space: nowrap;
+        }
+
+        #editToggleBtn {
+            border-color: var(--primary);
+            color: var(--primary-text);
+            font-weight: 700;
+        }
+
+        #editToggleBtn .material-symbols-outlined,
+        #saveBtn .material-symbols-outlined {
+            display: none;
+        }
+
+        .plan-range {
+            display: flex !important;
+            height: 36px;
+            margin-left: 4px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            overflow: hidden;
+        }
+
+        .plan-range button {
+            width: 30px;
+            padding: 0;
+            border: 0;
+            background: var(--surface);
+            color: var(--text-sub);
+            font-family: inherit;
+            font-size: 13px;
+        }
+
+        .plan-range button[aria-pressed="true"] {
+            background: var(--primary-light);
+            color: var(--primary-text);
+            font-weight: 700;
+            box-shadow: inset 0 0 0 1.5px var(--primary);
+            border-radius: 7px;
+        }
+
+        .plan-range button:focus-visible {
+            box-shadow: inset 0 0 0 3px var(--primary);
+        }
+
+        #planMoreBtn {
+            position: relative;
+            width: 36px;
+            height: 44px;
+            padding: 0;
+            border: 0;
+            background: transparent;
+            color: var(--text-main);
+            font-size: 20px;
+            font-weight: 700;
+            line-height: 1;
+        }
+
+        #view-plan.more-open #planMoreBtn {
+            background: var(--surface-3);
+            border-radius: 8px;
+        }
+
+        /* しまってある「振り返り」に、まだのものがある印 */
+        #view-plan:has(#reflectionBadge[style*="flex"]) #planMoreBtn::after {
+            content: "";
+            position: absolute;
+            top: 9px;
+            right: 3px;
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            background: var(--danger);
+        }
+
+        /* モードの名前は出さない（「編集」か「保存・キャンセル」かで分かる）。保存の様子は、第何週の所に重ねて出す */
+        #view-plan .mode-dot,
+        #modeLabel {
+            display: none;
+        }
+
+        #saveStatus {
+            grid-area: 2 / 2;
+            align-self: end;
+            justify-self: center;
+            margin-bottom: 4px;
+            padding: 0 6px;
+            font-size: 11px;
+        }
+
+        #view-plan:has(#saveStatus[style*="flex"]) .week-range {
+            visibility: hidden;
+        }
+
+        /* 編集中：打った文字をどうするかのボタンを1行に出し、「今週」と「日・週」は、しまっておく段へ */
+        #saveBtn {
+            grid-area: 2 / 5;
+        }
+
+        #cancelBtn {
+            grid-area: 2 / 6;
+        }
+
+        #view-plan:has(.week-grid.edit-mode) #todayBtn {
+            grid-area: 5 / 4 / auto / 7;
+            justify-self: start;
+        }
+
+        #view-plan:has(.week-grid.edit-mode) .plan-range {
+            grid-area: 5 / 4 / auto / 7;
+            justify-self: end;
+        }
+
+        #view-plan:has(.week-grid.edit-mode) .plan-layout {
+            border-top: 2px solid var(--secondary);
+        }
+
+        /* ---------- 「⋯」の段 ---------- */
+        #view-plan:not(.more-open) .toolbar-more,
+        #view-plan:not(.more-open) .week-jump,
+        #view-plan:not(.more-open) .weekend-toggles,
+        #view-plan:not(.more-open) #shortcutHelpBtn,
+        #view-plan:not(.more-open) .plan-pane-btns,
+        #view-plan:not(.more-open):has(.week-grid.edit-mode) #todayBtn,
+        #view-plan:not(.more-open):has(.week-grid.edit-mode) .plan-range {
+            display: none !important;
+        }
+
+        .toolbar-more,
+        .week-jump,
+        .weekend-toggles,
+        .plan-pane-btns {
+            box-sizing: border-box;
+            min-height: 48px;
+            margin: 0 !important;
+            padding: 4px 8px !important;
+            border: 0 !important;
+        }
+
+        .toolbar-more,
+        .plan-pane-btns {
+            display: flex !important;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .toolbar-more {
+            grid-area: 3 / 1 / auto / -1;
+        }
+
+        .week-jump {
+            grid-area: 4 / 1 / auto / -1;
+            justify-content: space-between;
+        }
+
+        .weekend-toggles {
+            grid-area: 5 / 1 / auto / 4;
+            white-space: nowrap;
+        }
+
+        #shortcutHelpBtn {
+            grid-area: 5 / 7;
+            margin-right: 8px;
+            padding: 0 7px;
+        }
+
+        .plan-pane-btns {
+            grid-area: 6 / 1 / auto / -1;
+        }
+
+        .toolbar-more .btn,
+        .plan-pane-btns .btn {
+            justify-content: center;
+            min-height: 40px;
+            padding: 4px 6px;
+            border-color: var(--border);
+            font-size: 13px;
+            white-space: nowrap;
+        }
+
+        .toolbar-more > .btn,
+        .toolbar-more > .tb-dropdown,
+        .plan-pane-btns > .btn {
+            flex: 1 1 auto;
+        }
+
+        .toolbar-more .tb-dropdown-toggle {
+            width: 100%;
+        }
+
+        .toolbar-more .tb-menu-item {
+            min-height: 44px;
+        }
+
+        .week-jump input,
+        .week-jump .btn,
+        #shortcutHelpBtn {
+            height: 40px;
+            border-color: var(--border);
+            font-size: 14px !important;
+        }
+
+        .weekend-toggle-btn {
+            min-width: 40px;
+            height: 40px;
+        }
+
+        /* とくに幅のせまい画面（字を大きくしているiPhoneなど）では、「今週」もしまっておく */
+        @media (max-width: 359.9px) {
+            #todayBtn {
+                grid-area: 5 / 4 / auto / 7;
+                justify-self: start;
+            }
+
+            #view-plan:not(.more-open) #todayBtn {
+                display: none !important;
+            }
+
+            /* 編集中は「保存」「キャンセル」が並ぶぶん、日付の欄がせまい */
+            #view-plan .week-label {
+                font-size: 12px;
+            }
+        }
+
+        /* ---------- 表 ---------- */
+        #view-plan .plan-layout {
+            grid-area: 7 / 1 / auto / -1;
+            align-self: stretch;
+            background: var(--surface-2);
+            border-top: 1px solid var(--border);
+        }
+
+        /* 下の空きは、画面の左下に重なる丸いボタン（docs/index.html の #menuBtn）に、最後の行がかくれないように */
+        .week-grid-wrapper {
+            padding: 4px 4px 60px;
+        }
+
+        .week-grid {
+            --plan-label-w: 46px;
+        }
+
+        .grid-label {
+            justify-content: center;
+            padding: 4px 2px;
+            text-align: center;
+        }
+
+        /* 曜日と日付を横に並べて、見出しの行を低くする */
+        .grid-header {
+            padding: 4px;
+        }
+
+        .grid-header > div:nth-child(-n + 2) {
+            display: inline-block;
+            margin: 0 2px;
+        }
+
+        .grid-header .reflection-chip {
+            margin-top: 0;
+        }
+
+        /* 1日だけの表示は、横に広く使えるぶん、字を大きくする */
+        .week-grid.day-view .grid-cell,
+        .week-grid.day-view .grid-header {
+            font-size: 15px;
+            line-height: 1.5;
+        }
+
+        .week-grid.day-view .grid-cell {
+            padding: 5px 8px;
+        }
+
+        .week-grid.day-view .grid-cell .period-subject {
+            margin: -5px -8px 4px;
+            padding: 4px 8px;
+        }
+
+        .week-grid.day-view .grid-cell .period-subject-input {
+            margin: -5px -8px 4px;
+            width: calc(100% + 16px);
+        }
+
+        .week-grid.day-view .grid-cell .period-unit,
+        .week-grid.day-view .grid-cell .period-content {
+            font-size: 14px;
+            line-height: 1.55;
+        }
+
+        .week-grid.day-view .grid-header > div:nth-child(2) {
+            font-size: 14px !important;
+        }
+
+        .week-grid.day-view .reflection-chip {
+            margin-left: 6px;
+            padding: 3px 10px;
+            font-size: 12px;
+        }
+
+        /* 16px より小さいと、iPhone は打ちはじめに画面を拡大する */
+        .week-grid.day-view.edit-mode .grid-cell input,
+        .week-grid.day-view.edit-mode .grid-cell textarea {
+            font-size: 16px !important;
+        }
+
+        /* 閉じているパネルの帯と、いちばん下の帯は、場所を取らせない。
+           パネルは「⋯」の「今週のタスク」「行事予定PDF」で開く。下の帯は「⋯」を開いているあいだ出す */
+        .weekly-task-sidebar.collapsed {
+            display: none;
+        }
+
+        #app:has(#view-plan.active:not(.more-open)) footer.giga-footer {
+            display: none;
+        }
+    }
+</style>
+
     <!-- Google Picker API（Googleドライブからファイルを選ぶ画面）。
          Google 自身の配信元で、GAS 本体（script.google.com）が通る環境なら通る。
          それでも届かないことはあるため、読み込みは非同期にし、
@@ -9948,7 +10438,7 @@ var qrcode = function() {
                     <span class="material-symbols-outlined">calendar_view_week</span> 週案
                 </button>
                 <button class="nav-btn" data-view="events" onclick="switchView('events')">
-                    <span class="material-symbols-outlined">event</span> 行事予定
+                    <span class="material-symbols-outlined">event</span> <span>行事<span class="wide-only">予定</span></span>
                 </button>
                 <button class="nav-btn" data-view="task" onclick="switchView('task')">
                     <span class="material-symbols-outlined">task_alt</span> タスク<span id="taskNavBadge"
@@ -9958,13 +10448,13 @@ var qrcode = function() {
                     <span class="material-symbols-outlined">menu_book</span> 単元
                 </button>
                 <button class="nav-btn" data-view="newsletter" onclick="switchView('newsletter')">
-                    <span class="material-symbols-outlined">newspaper</span> 学級通信
+                    <span class="material-symbols-outlined">newspaper</span> <span><span class="wide-only">学級</span>通信</span>
                 </button>
                 <button class="nav-btn" data-view="hours" onclick="switchView('hours')">
                     <span class="material-symbols-outlined">bar_chart</span> 時数
                 </button>
                 <button class="nav-btn" data-view="integration" onclick="switchView('integration')">
-                    <span class="material-symbols-outlined">cable</span> PDF読み込み
+                    <span class="material-symbols-outlined">cable</span> <span>PDF<span class="wide-only">読み込み</span></span>
                 </button>
                 <button class="nav-btn" data-view="settings" onclick="switchView('settings')">
                     <span class="material-symbols-outlined">settings</span> 設定
@@ -9997,27 +10487,35 @@ var qrcode = function() {
 
             <!-- 週ナビゲーション -->
             <div class="week-nav" style="flex-wrap: wrap; gap: 8px;">
-                <button class="btn-icon" id="prevWeekBtn" onclick="navigateWeek(-1)" title="前の週へ">
+                <button class="btn-icon" id="prevWeekBtn" onclick="movePlan(-1)" title="前の週へ">
                     ‹
                 </button>
                 <div class="week-info">
                     <div id="weekLabel" class="week-label">読み込み中...</div>
                     <div id="weekRange" class="week-range"></div>
                 </div>
-                <button class="btn-icon" id="nextWeekBtn" onclick="navigateWeek(1)" title="次の週へ">
+                <button class="btn-icon" id="nextWeekBtn" onclick="movePlan(1)" title="次の週へ">
                     ›
                 </button>
-                <button class="btn-today" onclick="goToToday()">今週</button>
+                <button class="btn-today" id="todayBtn" onclick="goToToday()">今週</button>
 
-                <div
+                <!-- 週の表示と、1日だけの表示の切りかえ（スマホの縦画面だけに出す） -->
+                <div class="plan-range phone-only" role="group" aria-label="表示する日数">
+                    <button type="button" id="planRangeDayBtn" aria-pressed="false" onclick="setDayView(true)"
+                        title="1日だけを大きく表示">日</button>
+                    <button type="button" id="planRangeWeekBtn" aria-pressed="true" onclick="setDayView(false)"
+                        title="1週間を表示">週</button>
+                </div>
+
+                <div class="week-jump"
                     style="display:flex; align-items:center; gap:8px; margin-left: 12px; padding-left:12px; border-left:1px solid var(--border);">
-                    <input type="date" id="jumpDateInput" title="指定した日付を含む週へジャンプ" onchange="jumpToDate(this.value)"
+                    <input type="date" id="jumpDateInput" title="指定した日付を含む週へジャンプ" onchange="jumpToDate(this.value); togglePlanMore(false)"
                         style="border:1px solid var(--border); border-radius:4px; padding:2px 4px; font-size:0.85rem; color:var(--text-main); fill:var(--text-main); background:var(--bg-card); cursor:pointer;">
 
                     <div style="display:flex; align-items:center; gap:4px;">
                         <span style="font-size:0.85rem; color:var(--text-sub);">第</span>
                         <input type="number" id="jumpWeekInput" min="1" max="53" title="指定した週番号へジャンプ"
-                            onchange="jumpToWeek(this.value)"
+                            onchange="jumpToWeek(this.value); togglePlanMore(false)"
                             style="width:50px; border:1px solid var(--border); border-radius:4px; padding:2px 4px; font-size:0.85rem; text-align:center; background:var(--bg-card); color:var(--text-main);">
                         <span style="font-size:0.85rem; color:var(--text-sub);">週</span>
                     </div>
@@ -10029,13 +10527,23 @@ var qrcode = function() {
                 </div>
 
                 <!-- 土日列の表示/非表示トグル -->
-                <div
+                <div class="weekend-toggles"
                     style="display:flex; align-items:center; gap:4px; margin-left: 12px; padding-left:12px; border-left:1px solid var(--border);">
                     <span style="font-size:0.75rem; color:var(--text-sub);">表示列</span>
                     <button type="button" class="weekend-toggle-btn sat" id="toggleSatBtn"
                         onclick="toggleWeekendDay('sat')" title="土曜日の列を非表示にする">土</button>
                     <button type="button" class="weekend-toggle-btn sun" id="toggleSunBtn"
                         onclick="toggleWeekendDay('sun')" title="日曜日の列を非表示にする">日</button>
+                </div>
+
+                <!-- 下のパネルを開くボタン（スマホの縦画面だけに出す。閉じているあいだ、パネルの帯は場所を取らない） -->
+                <div class="plan-pane-btns phone-only">
+                    <button type="button" class="btn btn-outline" onclick="setPlanSidebarPane('task')"
+                        title="週案の下に、今週のタスクを出す"><span
+                            class="material-symbols-outlined fs-6">task_alt</span> 今週のタスク</button>
+                    <button type="button" class="btn btn-outline" onclick="setPlanSidebarPane('event')"
+                        title="週案の下に、行事予定のPDFを出す"><span
+                            class="material-symbols-outlined fs-6">event</span> 行事予定PDF</button>
                 </div>
             </div>
 
@@ -10063,6 +10571,8 @@ var qrcode = function() {
                 <div class="toolbar-actions">
                     <button class="btn btn-outline d-flex align-items-center gap-1" id="editToggleBtn"
                         onclick="toggleEditMode()"><span class="material-symbols-outlined fs-6">edit</span> 編集</button>
+                    <!-- スマホの縦画面では、この囲みを「⋯」の段にしまう。ほかでは、囲みが無いのと同じ並び -->
+                    <div class="toolbar-more">
                     <button class="btn btn-outline d-flex align-items-center gap-1" id="printBtn"
                         onclick="printWeeklyPlan()"><span class="material-symbols-outlined fs-6">print</span>
                         印刷</button>
@@ -10098,13 +10608,17 @@ var qrcode = function() {
                                     class="material-symbols-outlined fs-6">move_down</span> 単元をずらす</button>
                         </div>
                     </div>
+                    </div>
                     <button class="btn btn-primary align-items-center gap-1" id="saveBtn" onclick="saveWeeklyPlan()"
                         style="display:none"><span class="material-symbols-outlined fs-6">save</span>
-                        保存する</button>
+                        <span>保存<span class="wide-only">する</span></span></button>
                     <button class="btn btn-ghost" id="cancelBtn" onclick="cancelEdit()"
                         style="display:none">キャンセル</button>
-                    <button class="btn btn-outline d-flex align-items-center gap-1" onclick="showShortcutHelp()"
+                    <button class="btn btn-outline d-flex align-items-center gap-1" id="shortcutHelpBtn"
+                        onclick="showShortcutHelp()"
                         title="ショートカット一覧"><span class="material-symbols-outlined fs-6">keyboard</span></button>
+                    <button type="button" class="phone-only" id="planMoreBtn" onclick="togglePlanMore()"
+                        aria-expanded="false" aria-label="ほかのボタン" title="印刷・振り返り・入力支援・検索など">⋯</button>
                 </div>
             </div>
 
@@ -11913,6 +12427,8 @@ var qrcode = function() {
         grade: 3,                 // 担当学年（デフォルト3）
         showSat: true,            // 週案グリッドの土曜列 表示/非表示
         showSun: true,            // 週案グリッドの日曜列 表示/非表示
+        dayView: false,           // 1日だけの表示を選んでいるか（効くのは、スマホの縦画面だけ。isDayView_）
+        dayDate: '',              // 1日だけの表示で見せる日（'2026/12/14'）。出ている週に無い日のこともある
         // 各ビューの遅延ロード制御フラグ／キャッシュ（旧・散在グローバルを集約）
         timetableLoaded: false,        // 固定時間割エディタ 読込済み
         timetableSaved: null,          // 固定時間割エディタの保存済み内容（未保存判定の基準）
@@ -12453,10 +12969,16 @@ var qrcode = function() {
     }
 
     // ===== 週案グリッドの土日列 表示/非表示 =====
-    function isDayVisible(dayIdx) {
+    /** その曜日の列を出すか（土日は、先生が消せる）。 */
+    function isWeekdayShown_(dayIdx) {
         if (dayIdx === 5) return STATE.showSat;
         if (dayIdx === 6) return STATE.showSun;
         return true;
+    }
+
+    /** その日の列が、いま画面に出ているか。1日だけの表示なら、出ているのはその1列だけ。 */
+    function isDayVisible(dayIdx) {
+        return isDayView_() ? dayIdx === shownDayIdx_() : isWeekdayShown_(dayIdx);
     }
 
     function initWeekendVisibility() {
@@ -12468,6 +12990,7 @@ var qrcode = function() {
             STATE.showSun = true;
         }
         updateWeekendToggleUI();
+        initDayView_();
     }
 
     function toggleWeekendDay(which) {
@@ -12502,6 +13025,120 @@ var qrcode = function() {
             sunBtn.title = '日曜日の列を' + (STATE.showSun ? '非表示にする' : '表示する');
         }
     }
+
+    // ===== 1日だけの表示（スマホの縦画面） =====
+    // 縦画面では、週の表は2日分ほどしか横に入らない。1日だけにすると、その日を大きな字で読める。
+    // 横向き・タブレット・パソコンでは週がそのまま入るので、選んであっても週で見せる。
+    // 出す列を減らすだけで、手元の中身（STATE.weekData）はいつも1週間分。編集や保存は週の表示と同じに動く。
+
+    /** スマホの縦画面か。App_Css_08_PhonePortrait.html の範囲と、同じ幅にしておくこと。 */
+    var phonePortrait_ = window.matchMedia ? window.matchMedia('(max-width: 479.9px)') : { matches: false };
+
+    // 向きを変えたら描き直す（編集中なら、打った文字と打っている場所はそのまま）
+    if (phonePortrait_.addEventListener) phonePortrait_.addEventListener('change', redrawPlanDays_);
+
+    function isDayView_() { return STATE.dayView && !!phonePortrait_.matches; }
+
+    function initDayView_() {
+        try { STATE.dayView = localStorage.getItem('planDayView') === '1'; } catch (e) { }
+        STATE.dayDate = formatDateLocal(new Date());
+        updatePlanRangeUI_();
+    }
+
+    /** 画面に、読みこんだ週の中身が出ているか（読み込み中・読めなかったときは false）。 */
+    function isWeekDrawn_() {
+        return !!(STATE.weekData && STATE.weekData.days) && !STATE.weekLoading && !STATE.weekLoadFailed;
+    }
+
+    /**
+     * 1日だけの表示で見せる曜日（0が月曜）。見たい日がその週に無いとき（となりの週へ移れなかったときなど）は、
+     * いちばん近い、出してよい曜日にする。
+     */
+    function shownDayIdx_() {
+        var days = (STATE.weekData && STATE.weekData.days) || [];
+        for (var i = 0; i < days.length; i++) {
+            if (days[i].date === STATE.dayDate) return i;
+        }
+        if (!days.length || STATE.dayDate < days[0].date) return 0;
+        return STATE.showSun ? 6 : STATE.showSat ? 5 : 4;
+    }
+
+    /** 「週」「日」の切りかえ。@param {boolean} isDay 1日だけにするなら true */
+    function setDayView(isDay) {
+        var wasDay = STATE.dayView ? shownDayIdx_() : -1;
+        if (isDay && !STATE.dayView) STATE.dayDate = dayToOpen_();
+        STATE.dayView = isDay;
+        try { localStorage.setItem('planDayView', isDay ? '1' : '0'); } catch (e) { }
+        redrawPlanDays_();
+        // 週にもどしたら、見ていた日の列から見せる
+        var header = !isDay && document.querySelector('.grid-header[data-day="' + wasDay + '"]');
+        if (header) header.closest('.week-grid-wrapper').scrollLeft = header.offsetLeft - document.querySelector('.grid-label').offsetWidth - 8;
+    }
+
+    /** 週の表示から1日だけにするとき、どの日を見せるか。選んだセルの日、なければきょう、なければ週のはじめ。 */
+    function dayToOpen_() {
+        var today = formatDateLocal(new Date());
+        if (!isWeekDrawn_()) return today;
+        var days = STATE.weekData.days;
+        if (STATE.selectedCell) return days[STATE.selectedCell.day].date;
+        return days.some(function (day) { return day.date === today; }) ? today : days[0].date;
+    }
+
+    /** 「‹」「›」。週の表示なら前後の週へ、1日だけの表示なら前後の日へ（消してある土日は飛ばす）。 */
+    function movePlan(delta) {
+        if (!isDayView_()) { navigateWeek(delta); return; }
+        // となりの週を読んでいるあいだに続けて押したら、いまから出る日の、その次へ
+        var parts = (isWeekDrawn_() ? STATE.weekData.days[shownDayIdx_()].date : STATE.dayDate).split('/');
+        var d = new Date(+parts[0], +parts[1] - 1, +parts[2]);
+        do { d.setDate(d.getDate() + delta); } while (!isWeekdayShown_((d.getDay() + 6) % 7));
+        wantDay_(formatDateLocal(d));
+        d.setDate(d.getDate() - (d.getDay() + 6) % 7);
+        var mondayStr = formatDateLocal(d);
+        if (mondayStr === STATE.mondayStr) return;
+        STATE.mondayStr = mondayStr;
+        loadWeeklyPlan();
+    }
+
+    /** 1日だけの表示で見せる日を決めます。その日が、もう出ている週にあれば、すぐに出します。 */
+    function wantDay_(dateStr) {
+        STATE.dayDate = dateStr;
+        if (isDayView_() && isWeekDrawn_()
+            && STATE.weekData.days.some(function (day) { return day.date === dateStr; })) redrawPlanDays_();
+    }
+
+    /** 出す列が変わったときに、表と見出しを描き直します。 */
+    function redrawPlanDays_() {
+        updatePlanRangeUI_();
+        if (STATE.selectedCell && !isDayVisible(STATE.selectedCell.day)) clearSelection();
+        if (!isWeekDrawn_()) return;
+        syncEditBufferToState(); // 編集中の内容は入力欄にしか無い。列を消す前に取り込む
+        rerenderGridPreservingFocus();
+        updateWeekHeader(STATE.weekData.days, STATE.weekData.weekNum);
+    }
+
+    function updatePlanRangeUI_() {
+        var isDay = isDayView_();
+        var set = function (id, change) { var el = document.getElementById(id); if (el) change(el); };
+        set('planRangeDayBtn', function (el) { el.setAttribute('aria-pressed', String(isDay)); });
+        set('planRangeWeekBtn', function (el) { el.setAttribute('aria-pressed', String(!isDay)); });
+        set('prevWeekBtn', function (el) { el.title = isDay ? '前の日へ' : '前の週へ'; });
+        set('nextWeekBtn', function (el) { el.title = isDay ? '次の日へ' : '次の週へ'; });
+        set('todayBtn', function (el) { el.textContent = isDay ? '今日' : '今週'; });
+    }
+
+    // ===== スマホの縦画面で、ときどき使うボタンをしまっておく段（「⋯」で開く） =====
+    function togglePlanMore(open) {
+        var view = document.getElementById('view-plan');
+        view.classList.toggle('more-open', open);
+        document.getElementById('planMoreBtn').setAttribute('aria-expanded', String(view.classList.contains('more-open')));
+    }
+
+    // 用が済んだら閉じて、週案に高さを返す。続けて押すことのあるボタンでは閉じない
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest && e.target.closest('#view-plan.more-open button');
+        if (btn && !btn.closest('.plan-layout')
+            && !btn.matches('#planMoreBtn, .tb-dropdown-toggle, .weekend-toggle-btn')) togglePlanMore(false);
+    });
 
     // ===== 週案タスクサイドバーの展開・収納 =====
     function toggleTaskSidebar() {
@@ -12739,6 +13376,7 @@ var qrcode = function() {
 
     // ===== 週案ビュー =====
     function goToToday() {
+        wantDay_(formatDateLocal(new Date()));
         if (STATE.performance.isClockRight) {
             STATE.mondayStr = p2ThisMonday_();
             loadWeeklyPlan();
@@ -12769,6 +13407,7 @@ var qrcode = function() {
         if (!dateStr) return;
         var parts = dateStr.split('-');
         var d = new Date(+parts[0], +parts[1] - 1, +parts[2]);
+        wantDay_(formatDateLocal(d));
         var day = d.getDay();
         var diff = d.getDate() - day + (day === 0 ? -6 : 1);
         d.setDate(diff);
@@ -12785,6 +13424,7 @@ var qrcode = function() {
         var kept = p2KeptMondayOfWeek_(weekNum);
         if (kept) {
             input.value = '';
+            wantDay_(kept);
             STATE.mondayStr = kept;
             loadWeeklyPlan();
             return;
@@ -12806,6 +13446,7 @@ var qrcode = function() {
             p2TakeWeeks_(res, read);
             if (STATE.mondayStr !== from) return; // 待つあいだに、ほかの週へ移っている
             STATE.mondayStr = res.weeks[0].mondayDateStr;
+            wantDay_(STATE.mondayStr);
             loadWeeklyPlan();
         }, function (e) { settle('検索エラー: ' + e.message); }).getWeekByNumberV2(weekNum);
     }
@@ -12907,6 +13548,7 @@ var qrcode = function() {
     /** 検索結果の日付を含む週の週案へジャンプします。 */
     function jumpToSearchResult(dateStr) {
         Swal.close();
+        wantDay_(dateStr);
         var parts = dateStr.split('/');
         var d = new Date(+parts[0], +parts[1] - 1, +parts[2]);
         var day = d.getDay();
@@ -12990,8 +13632,15 @@ var qrcode = function() {
         var mon = days[0];
         var parts = mon.date.split('/');
         var displayWeek = weekNum !== undefined && weekNum !== null ? weekNum : '?';
-        document.getElementById('weekLabel').textContent = parts[0] + '年 第' + displayWeek + '週';
-        document.getElementById('weekRange').textContent = mon.date + '（月）〜 ' + days[6].date + '（日）';
+        var label = parts[0] + '年 第' + displayWeek + '週';
+        var range = mon.date + '（月）〜 ' + days[6].date + '（日）';
+        if (phonePortrait_.matches) { // ボタンと同じ1行に入る長さにする
+            var day = days[shownDayIdx_()];
+            label = isDayView_() ? day.date.slice(5) + '（' + day.dayLabel + '）' : mon.date.slice(5) + '〜' + days[6].date.slice(5);
+            range = '第' + displayWeek + '週';
+        }
+        document.getElementById('weekLabel').textContent = label;
+        document.getElementById('weekRange').textContent = range;
         document.getElementById('headerSubtitle').textContent = '第' + displayWeek + '週 表示中';
     }
 
@@ -13005,7 +13654,7 @@ var qrcode = function() {
         var grid = document.getElementById('weekGrid');
         var isEdit = STATE.editMode;
         grid.innerHTML = '';
-        grid.className = 'week-grid' + (isEdit ? ' edit-mode' : '');
+        grid.className = 'week-grid' + (isEdit ? ' edit-mode' : '') + (isDayView_() ? ' day-view' : '');
         // どちらの姿で描いたかをDOMに残す。モードとグリッドが食い違っていないかを
         // 画面上でもテストからも確かめられるようにするため。
         grid.dataset.mode = isEdit ? 'edit' : 'view';
@@ -13013,8 +13662,9 @@ var qrcode = function() {
         // 土日の表示設定に応じて列数を変え、表示列がより広く使えるようにする
         var visibleCount = 0;
         days.forEach(function (day, i) { if (isDayVisible(i)) visibleCount++; });
-        grid.style.gridTemplateColumns = '80px repeat(' + visibleCount + ', minmax(140px, 1fr))';
-        grid.style.minWidth = (96 + visibleCount * 144) + 'px';
+        // 見出しの列の幅は、スマホの縦画面では細くする（App_Css_08_PhonePortrait.html）
+        grid.style.gridTemplateColumns = 'var(--plan-label-w, 80px) repeat(' + visibleCount + ', minmax(140px, 1fr))';
+        grid.style.minWidth = isDayView_() ? '0' : (96 + visibleCount * 144) + 'px';
 
         var corner = document.createElement('div');
         corner.className = 'grid-header';
@@ -13029,6 +13679,7 @@ var qrcode = function() {
             else if (i === 6) cls += ' sun-col';
             if (day.holiday) cls += ' holiday-col';
             h.className = cls;
+            h.setAttribute('data-day', i);
             var headerHtml = '<div>' + day.dayLabel + '</div><div style="font-size:0.7rem;color:inherit;opacity:0.8;font-weight:400;">' + day.date.slice(5) + '</div>';
             if (day.holiday) {
                 headerHtml += '<div class="holiday-name" title="' + escAttr(day.holiday) + '">' + escHtml(day.holiday) + '</div>';
@@ -14484,7 +15135,9 @@ var qrcode = function() {
 
     function moveSelection(dDay, dRow) {
         if (!STATE.selectedCell) {
-            selectCell(0, 0, GRID_ROWS[0].key);
+            var firstDay = 0;
+            while (firstDay < 6 && !isDayVisible(firstDay)) firstDay++;
+            selectCell(firstDay, 0, GRID_ROWS[0].key);
             return;
         }
         // 横移動は非表示の土日列をスキップする

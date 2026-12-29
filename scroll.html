@@ -1,0 +1,22 @@
+<!DOCTYPE html><html lang="ja"><meta charset="utf-8"><title>scroll</title><body style="margin:0;font:13px monospace"><pre id="o">measuring</pre><script>
+var wait=ms=>new Promise(r=>setTimeout(r,ms)),out=[];
+var sizes=['360x740','411x842','667x375','915x411','768x1024','1024x768','1366x768'];
+var modes={週:'',週編集:'toggleEditMode()',日:'setDayView(true)',日編集:'setDayView(true);toggleEditMode()',段:'togglePlanMore()'};
+async function one(f,s){var [w,h]=s.split('x').map(Number),L=[];
+ for(var m in modes){if(w>=480&&/日|段/.test(m))continue;
+ var i=document.createElement('iframe');i.setAttribute('inert','');i.width=w;i.height=h;i.style='border:0;position:absolute;left:0;top:3000px';i.src=f+'.html';document.body.append(i);await new Promise(r=>i.onload=r);await wait(900);
+ var W=i.contentWindow,D=i.contentDocument;for(var st of modes[m].split(';'))if(st){W.eval(st);await wait(200);}
+ var g=D.querySelector('.week-grid-wrapper'),H=D.querySelector('.grid-header[data-day]'),C=D.querySelector('.grid-header');
+ var scrollers=[...D.querySelectorAll('#app,#app *')].filter(e=>e.contains(g)&&e.scrollHeight>e.clientHeight+1&&/auto|scroll/.test(W.getComputedStyle(e).overflowY)).map(e=>(e.id||e.className)+':'+(e.scrollHeight-e.clientHeight));
+ var y0=H.getBoundingClientRect().top-g.getBoundingClientRect().top;
+ g.scrollTop=500;await wait(120);
+ var r=H.getBoundingClientRect(),G=g.getBoundingClientRect();var y=r.top-G.top;
+ var top=D.elementFromPoint(r.left+r.width/2,Math.max(r.top,G.top)+r.height/2);
+ var gap=D.elementFromPoint(r.right+1,G.top+2);
+ g.scrollLeft=200;await wait(60);var y2=C.getBoundingClientRect().top-G.top;
+ // 下の欄へ移ったあと、上の欄へもどる
+ var foc='';if(/編集/.test(m)){g.scrollLeft=0;g.scrollTop=g.scrollHeight;await wait(50);var t=[...D.querySelectorAll('#weekGrid textarea,#weekGrid input')].filter(e=>e.getBoundingClientRect().bottom<G.top+10).pop();if(t){i.removeAttribute('inert');t.focus();await wait(80);foc=' 欄の上端-見出しの下端='+Math.round(t.getBoundingClientRect().top-H.getBoundingClientRect().bottom);}}
+ L.push((Math.abs(y)<1&&H.contains(top)?'OK ':'NG ')+f+' '+s+' '+m+' はじめ'+y0.toFixed(1)+' 送った後'+y.toFixed(1)+' 横にも'+y2.toFixed(1)+' 見出し'+r.height.toFixed(0)+'/表'+G.height.toFixed(0)+' 送る箱['+scrollers+']'+foc);i.remove();}
+ return L;}
+(async function(){for(var s of sizes){var r=await Promise.all([one('before',s),one('after',s)]);out.push(...r[0].slice(0,1),...r[1]);document.getElementById('o').textContent=out.join('\n');}out.push('DONE');document.getElementById('o').textContent=out.join('\n');})();
+</script></body></html>
