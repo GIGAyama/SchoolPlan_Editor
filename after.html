@@ -10270,11 +10270,6 @@ var qrcode = function() {
             text-align: center;
         }
 
-        /* 校時の名前は、左下に重なる丸いボタン（#menuBtn）より上に置く */
-        .week-grid > .grid-label > span {
-            bottom: 56px;
-        }
-
         /* 1日だけの表示は、横に広く使えるぶん、字を大きくする */
         .week-grid.day-view .grid-cell,
         .week-grid.day-view .grid-header {
@@ -10326,6 +10321,11 @@ var qrcode = function() {
 
         #app:has(#view-plan.active:not(.more-open)) footer.giga-footer {
             display: none;
+        }
+
+        /* 入口ページの歯車（左下のメニュー）が、この帯の左の端に出る（App_Js_01_Core.html の shellMenuRoom_） */
+        .in-shell footer.giga-footer {
+            padding-left: 60px;
         }
     }
 </style>
@@ -13195,6 +13195,42 @@ var qrcode = function() {
             && !btn.matches('#planMoreBtn, .tb-dropdown-toggle, .weekend-toggle-btn')) togglePlanMore(false);
     });
 
+    // ===== 入口ページの歯車（左下のメニュー）の置き場所 =====
+    //
+    // 歯車（再読み込み・新しいタブで開く・インストール）は、外側の入口ページ（docs/index.html）のボタンで、
+    // この画面の左下に重なる。週案の校時の列をかくさないように、いちばん下の帯が見えているあいだだけ
+    // 帯の中に出してもらう。帯が見えていない週案では、しまっておいてもらう
+    // （スマホの縦画面では「⋯」、横向きのスマホでは下まで送ると、帯といっしょに出る）。
+
+    var _sentMenuRoom;
+
+    /** 左下に空いている高さ。帯の高さ／週案の表があって空きが無いなら 0／今までどおり浮かべてよいなら null */
+    function shellMenuRoom_() {
+        var rect = document.querySelector('footer.giga-footer').getBoundingClientRect();
+        if (rect.height && rect.bottom <= window.innerHeight + 1) return Math.round(rect.height);
+        return document.querySelector('#view-plan.active .grid-label') ? 0 : null;
+    }
+
+    /** @param {boolean} [again] 前と同じでも送る（入口ページが、置き場所をはじめにもどしたとき） */
+    function tellShellMenuRoom_(again) {
+        var origin = window.__shellOrigin; // 入口ページの外では空（App.html）
+        if (!origin) return;
+        document.documentElement.classList.add('in-shell');
+        var room = shellMenuRoom_();
+        if (room === _sentMenuRoom && !again) return;
+        _sentMenuRoom = room;
+        window.top.postMessage({ type: 'schoolPlanNote:menuRoom', room: room }, origin);
+    }
+
+    window.addEventListener('message', function (e) {
+        if (e.data && e.data.type === 'schoolPlanNote:shellAck') tellShellMenuRoom_(true);
+    });
+    window.addEventListener('resize', function () { tellShellMenuRoom_(); });
+    if (typeof IntersectionObserver === 'function') {
+        new IntersectionObserver(function () { tellShellMenuRoom_(); }, { threshold: [0, 1] })
+            .observe(document.querySelector('footer.giga-footer'));
+    }
+
     // ===== 週案タスクサイドバーの展開・収納 =====
     function toggleTaskSidebar() {
         var sidebar = document.getElementById('weeklyTaskSidebar');
@@ -13297,6 +13333,7 @@ var qrcode = function() {
             document.querySelector('.nav-btn[data-view="' + viewName + '"]').classList.add('active');
             document.getElementById('app').scrollTop = 0; // 低い画面で、下の帯まで送ってあっても、開いた画面の上の端から見せる
             STATE.view = viewName;
+            tellShellMenuRoom_();
             p2FollowClassLater_();
             if (viewName === 'newsletter') {
                 NW.init();
@@ -13929,6 +13966,7 @@ var qrcode = function() {
         });
 
         watchPlanHeadHeight_(corner);
+        tellShellMenuRoom_();
 
         // 編集モード時: 全textareaの高さを内容に合わせる
         if (isEdit) {

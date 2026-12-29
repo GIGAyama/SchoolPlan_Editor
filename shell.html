@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="ja">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <!--
+      Content-Security-Policy。
+
+      ⚠️ script-src は 'self' のみ。'unsafe-inline' は足さない。
+         足すと CSP を入れた意味がほとんど無くなる。そのため立ち上げ処理も
+         インストールの合図も、すべて外部ファイル（app-url.js / install-hook.js /
+         config.js）にしてある。
+
+      ⚠️ frame-src に script.google.com と *.googleusercontent.com の両方が要る。
+         アプリ本体は GAS の /exec で、開くと Google が
+         *.googleusercontent.com へ転送する。転送先も許していないと、
+         画面に何も出ない。
+
+      ⚠️ style-src の 'unsafe-inline' は、この画面のスタイルを <style> に
+         直に書いているため。インラインの <script> を許すのとは危険度が違う。
+
+      ⚠️ frame-ancestors はここには書かない。<meta> で配ると無視され、
+         読み込みのたびに警告が出るだけになる。他サイトへの埋め込みを
+         止めるには HTTP ヘッダーが要るが、GitHub Pages では足せない。
+    -->
+    
+    <!-- ① インストールの合図を「いちばん先に」受け取る。
+         ページ末尾で待っていると、通信の速い端末では取りこぼし、
+         「アプリを入れる」ボタンが出なくなる。 -->
+    
+    <title>週案エディタ - School Plan Note</title>
+    <meta name="description" content="小学校教員向けの週案（週間指導計画）・校務支援アプリ">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="GIGA school">
+    <meta property="og:locale" content="ja_JP">
+    <meta property="og:title" content="週案エディタ - School Plan Note">
+    <meta property="og:description" content="小学校教員向けの週案（週間指導計画）・校務支援アプリ">
+    <meta property="og:url" content="https://schoolplan-editor.giga-school.com/">
+    <meta property="og:image" content="https://giga-school.com/assets/og.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="GIGA school｜学校で使える Web アプリ">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="theme-color" content="#1a73e8">
+    
+    <link rel="icon" type="image/png" sizes="192x192" href="https://schoolplan-editor.giga-school.com/icons/icon-192.png">
+    <link rel="apple-touch-icon" href="https://schoolplan-editor.giga-school.com/icons/apple-touch-icon.png">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="週案エディタ">
+    
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        html,
+        body {
+            height: 100%;
+            overflow: hidden;
+            font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", sans-serif;
+            background: #f6f8fb;
+        }
+
+        /* ===== アプリ本体 iframe ===== */
+        #appFrame {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            border: 0;
+            display: none;
+        }
+
+        /* ===== ローディング ===== */
+        #loading {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 16px;
+            background: #f6f8fb;
+            z-index: 10;
+        }
+
+        .spinner {
+            width: 44px;
+            height: 44px;
+            border: 4px solid #e8f0fe;
+            border-top-color: #1a73e8;
+            border-radius: 50%;
+            animation: spin .8s linear infinite;
+        }
+
+        @keyframes spin {
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        /* 動きを減らす設定のとき。
+           ⚠️ 0 にはしない。0 だと animation-fill-mode: forwards が効かず、
+              動きの終わりの見た目（回りきった状態）が出ないまま消える。
+              .01ms なら「一瞬で終わる」だけで、結果は残る。 */
+        @media (prefers-reduced-motion: reduce) {
+
+            *,
+            *::before,
+            *::after {
+                animation-duration: .01ms !important;
+                animation-iteration-count: 1 !important;
+                transition-duration: .01ms !important;
+                scroll-behavior: auto !important;
+            }
+        }
+
+        #loading p {
+            color: #5f6368;
+            font-size: clamp(14px, 0.85rem + 0.3vw, 17px);
+        }
+
+        /* ===== 初回セットアップ画面 ===== */
+        #setup {
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            background: #f6f8fb;
+            z-index: 20;
+            overflow-y: auto;
+        }
+
+        .setup-card {
+            width: 100%;
+            max-width: 560px;
+            background: #fff;
+            border-radius: 16px;
+            box-shadow: 0 4px 24px rgba(26, 115, 232, .12);
+            padding: 32px;
+        }
+
+        .setup-card img {
+            width: 64px;
+            height: 64px;
+            display: block;
+            margin: 0 auto 16px;
+        }
+
+        .setup-card h1 {
+            /* 画面の幅に合わせて伸びる。教室の大きな画面でも、
+               手元の端末でも読める大きさにする */
+            font-size: clamp(20px, 1.2rem + 0.8vw, 26px);
+            text-align: center;
+            color: #202124;
+            margin-bottom: 8px;
+        }
+
+        .setup-card .lead {
+            font-size: 13px;
+            color: #5f6368;
+            text-align: center;
+            margin-bottom: 24px;
+            line-height: 1.7;
+        }
+
+        .setup-card label {
+            display: block;
+            font-size: 13px;
+            font-weight: 700;
+            color: #202124;
+            margin-bottom: 8px;
+        }
+
+        .setup-card input {
+            width: 100%;
+            padding: 12px 14px;
+            font-size: 14px;
+            border: 1.5px solid #dadce0;
+            border-radius: 8px;
+            outline: none;
+        }
+
+        .setup-card input:focus {
+            border-color: #1a73e8;
+            box-shadow: 0 0 0 3px #e8f0fe;
+        }
+
+        .setup-error {
+            display: none;
+            color: #d93025;
+            font-size: 12px;
+            margin-top: 8px;
+            line-height: 1.6;
+        }
+
+        .setup-hint {
+            font-size: 12px;
+            color: #5f6368;
+            margin-top: 12px;
+            line-height: 1.7;
+            background: #f8f9fa;
+            border-radius: 8px;
+            padding: 12px;
+        }
+
+        .btn-primary {
+            display: block;
+            width: 100%;
+            margin-top: 20px;
+            padding: 12px;
+            font-size: clamp(15px, 0.9rem + 0.4vw, 18px);
+            font-weight: 700;
+            color: #fff;
+            background: #1a73e8;
+            border: 0;
+            border-radius: 8px;
+            cursor: pointer;
+        }
+
+        .btn-primary:hover {
+            background: #1b66c8;
+        }
+
+        .btn-secondary {
+            display: block;
+            width: 100%;
+            margin-top: 10px;
+            padding: 12px;
+            font-size: 14px;
+            font-weight: 700;
+            color: #1a73e8;
+            background: #fff;
+            border: 1.5px solid #1a73e8;
+            border-radius: 8px;
+            text-align: center;
+            text-decoration: none;
+            cursor: pointer;
+        }
+
+        .btn-secondary:hover {
+            background: #e8f0fe;
+        }
+
+        .btn-text {
+            display: inline-block;
+            margin-top: 14px;
+            padding: 4px 8px;
+            font-size: 12px;
+            color: #5f6368;
+            background: none;
+            border: 0;
+            cursor: pointer;
+            text-decoration: underline;
+        }
+
+        /* ===== 表示できなかったときの案内（組織アカウント等） ===== */
+        #recovery {
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            background: #f6f8fb;
+            z-index: 25;
+            overflow-y: auto;
+        }
+
+        #recovery .setup-card {
+            text-align: center;
+        }
+
+        /* ===== 初回起動時のログイン案内 ===== */
+        #welcome {
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            background: #f6f8fb;
+            z-index: 24;
+            overflow-y: auto;
+        }
+
+        #welcome .setup-card {
+            text-align: center;
+        }
+
+        #welcome .welcome-steps {
+            text-align: left;
+            font-size: 13px;
+            color: #3c4043;
+            line-height: 1.8;
+            margin: 4px 0 20px;
+            padding: 14px 16px 14px 32px;
+            background: #f8f9fa;
+            border-radius: 8px;
+        }
+
+        /* ===== フローティングメニュー ===== */
+        /* アプリ本体の丸い操作ボタンと同じ見た目にそろえる。
+           白地・青の細い輪郭・青のアイコンで、押すと青く塗りつぶす。
+           ふだんは薄く（opacity .55）して週案の邪魔をしないが、
+           指やマウスが近づいたらはっきり出す。
+
+           ⚠️ display は JavaScript が flex / none を切り替える。
+              ここで none にしておくのは、URL 未設定の初期表示で
+              一瞬だけ出てしまうのを防ぐため。 */
+        #menuBtn {
+            position: fixed;
+            left: 12px;
+            bottom: 12px;
+            width: 40px;
+            height: 40px;
+            padding: 0;
+            border-radius: 50%;
+            border: 1.5px solid #1a73e8;
+            background: #fff;
+            color: #1461c8;
+            cursor: pointer;
+            z-index: 30;
+            opacity: .55;
+            box-shadow: 0 1px 3px rgba(60, 64, 67, .15), 0 1px 2px rgba(60, 64, 67, .1);
+            transition: opacity .2s, background-color .2s, color .2s;
+            display: none;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #menuBtn svg {
+            width: 22px;
+            height: 22px;
+            display: block;
+        }
+
+        #menuBtn:hover,
+        #menuBtn:focus-visible {
+            opacity: 1;
+            background: #1a73e8;
+            color: #fff;
+        }
+
+        #menuBtn:focus-visible {
+            outline: none;
+            box-shadow: 0 0 0 3px rgba(26, 115, 232, .35);
+        }
+
+        #menuPanel {
+            position: fixed;
+            left: 12px;
+            bottom: 60px;
+            display: none;
+            flex-direction: column;
+            gap: 4px;
+            background: #fff;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, .2);
+            padding: 8px;
+            z-index: 31;
+        }
+
+        #menuPanel button,
+        #menuPanel a {
+            display: block;
+            padding: 10px 14px;
+            font-size: 13px;
+            color: #202124;
+            text-align: left;
+            text-decoration: none;
+            background: none;
+            border: 0;
+            border-radius: 8px;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        #menuPanel button:hover,
+        #menuPanel a:hover {
+            background: #f1f3f4;
+        }
+
+        /* iOS のときだけ出す注意書き。スクリプトが判定して外す。
+           既定で隠しておくのは、Android や PC の先生に
+           関係のない Safari の話を読ませないため。 */
+        .ios-only-hint {
+            display: none;
+        }
+
+        /* ===== iOS/iPadOS Safari 向け「ホーム画面に追加」ガイド ===== */
+        #iosGuide {
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            background: rgba(32, 33, 36, .5);
+            z-index: 50;
+            overflow-y: auto;
+        }
+
+        #iosGuide .setup-card {
+            max-width: 480px;
+        }
+
+        .ios-guide-steps {
+            list-style: none;
+            margin: 4px 0 8px;
+            font-size: 14px;
+            color: #3c4043;
+            line-height: 1.8;
+        }
+
+        .ios-guide-steps li {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            padding: 10px 0;
+            border-bottom: 1px solid #f1f3f4;
+        }
+
+        .ios-guide-steps li:last-child {
+            border-bottom: 0;
+        }
+
+        .ios-guide-num {
+            flex: none;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: #e8f0fe;
+            color: #1a73e8;
+            font-size: 13px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin-top: 2px;
+        }
+
+        .ios-share-icon {
+            display: inline-block;
+            vertical-align: -3px;
+            width: 16px;
+            height: 16px;
+        }
+
+        /* ===== iOS向けインストール案内バナー ===== */
+        #iosInstallBanner {
+            position: fixed;
+            /* 【重要】left:50% + translateX(-50%) で中央に置いてはいけない。
+               position:fixed で幅が auto のとき、使える幅は「包む枠 − left」で決まる。
+               left:50% だと画面の半分しか使えず、そこへ収めようとして文字が
+               1文字ずつ改行される（iPhone で実際にそうなっていた。案内が
+               縦一列の帯になり、何が書いてあるか読めない）。
+               transform は見た目をずらすだけで、この計算には効かない。
+               left と right の両方を決め、margin:auto で中央に寄せる。 */
+            left: 12px;
+            right: 12px;
+            margin: 0 auto;
+            bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+            display: none;
+            align-items: center;
+            gap: 12px;
+            max-width: min(560px, calc(100% - 24px));
+            background: #fff;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, .2);
+            padding: 12px 14px;
+            z-index: 40;
+        }
+
+        #iosInstallBanner img {
+            width: 36px;
+            height: 36px;
+            border-radius: 8px;
+            flex: none;
+        }
+
+        #iosInstallBanner .banner-text {
+            /* 縮むときは、この文章から縮ませる。min-width:0 が無いと
+               flex の既定（min-width:auto）で縮めず、はみ出す。 */
+            flex: 1 1 auto;
+            min-width: 0;
+            font-size: 12px;
+            color: #3c4043;
+            line-height: 1.5;
+        }
+
+        #iosInstallBanner .banner-actions {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            flex: none;
+        }
+
+        #iosInstallBanner .banner-actions button {
+            font-size: 12px;
+            padding: 6px 10px;
+            border-radius: 6px;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        #iosBannerGuideBtn {
+            color: #fff;
+            background: #1a73e8;
+            border: 0;
+            font-weight: 700;
+        }
+
+        #iosBannerCloseBtn {
+            color: #5f6368;
+            background: none;
+            border: 0;
+        }
+
+        /* ===== 更新のお知らせ =====
+           新しい版が待機したときだけ出る。押されるまで切り替えない。 */
+        #updateToast {
+            position: fixed;
+            /* 中央寄せの作法は #iosInstallBanner と同じ理由（left:50% だと
+               使える幅が画面の半分になり、文字が1文字ずつ改行される）。 */
+            left: 12px;
+            right: 12px;
+            margin: 0 auto;
+            width: fit-content;
+            /* ホームバーのぶんを足す（iPhone で下端に隠れないように） */
+            bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+            z-index: 60;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            max-width: calc(100% - 24px);
+            padding: 10px 14px;
+            border-radius: 12px;
+            background: #202124;
+            color: #fff;
+            font-size: 14px;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, .3);
+        }
+
+        #updateToast button {
+            min-height: 44px;
+            padding: 0 14px;
+            border-radius: 22px;
+            border: 0;
+            font-size: 14px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        #updateApplyBtn {
+            background: #8ab4f8;
+            color: #202124;
+        }
+
+        #updateLaterBtn {
+            background: transparent;
+            color: #e3e3e6;
+            text-decoration: underline;
+        }
+
+        /* 画面の隅に置くボタンは、ノッチ・ホームバーのぶんを足し、
+           指で押せる大きさ（44px）にする。 */
+        #menuBtn {
+            width: 44px;
+            height: 44px;
+            left: calc(12px + env(safe-area-inset-left, 0px));
+            bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+        }
+
+        /* アプリ本体のいちばん下の帯が見えているあいだは、その帯の中におさめる
+           （帯の高さ --menu-room は、アプリ本体が便りで知らせてくる。app-url.js の readMenuRoomMessage）。
+           下に重なる文字が無いので、薄くしない。 */
+        #menuBtn.in-footer {
+            --menu-size: clamp(32px, var(--menu-room) - 2px, 44px);
+            width: var(--menu-size);
+            height: var(--menu-size);
+            bottom: max((var(--menu-room) - var(--menu-size)) / 2, env(safe-area-inset-bottom, 0px));
+            opacity: 1;
+        }
+
+        #iosInstallBanner {
+            padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+        }
+
+        @media (forced-colors: active) {
+
+            #updateToast button,
+            #menuBtn {
+                border: 2px solid ButtonText;
+            }
+        }
+
+        @media print {
+
+            /* あとから足した固定要素にも印刷除外を付ける */
+            #updateToast,
+            #menuBtn,
+            #iosInstallBanner,
+            .no-print {
+                display: none !important;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <!-- ローディング -->
+    <div id="loading">
+        <div class="spinner"></div>
+        <p>週案エディタを読み込んでいます…</p>
+    </div>
+
+    <!-- 初回セットアップ -->
+    <div id="setup">
+        <div class="setup-card">
+            <img src="https://schoolplan-editor.giga-school.com/icons/icon-192.png" alt="週案エディタ" width="64" height="64" decoding="async">
+            <h1>週案エディタ - School Plan Note</h1>
+            <p class="lead">はじめに、Google Apps Script でデプロイした<br>WebアプリのURLを設定してください。</p>
+            <label for="urlInput">WebアプリのURL（/exec で終わるもの）</label>
+            <input type="url" id="urlInput" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+            <p class="setup-error" id="setupError"></p>
+            <div class="setup-hint">
+                URLは GAS エディタの「デプロイ」&gt;「デプロイを管理」で確認できます。<br>
+                入力したURLはこのブラウザにのみ保存されます。
+            </div>
+            <button class="btn-primary" id="saveBtn">アプリを起動する</button>
+        </div>
+    </div>
+
+    <!-- 表示できなかったときの案内（組織アカウント等でiframe内に表示できない場合） -->
+    <div id="recovery">
+        <div class="setup-card">
+            <img src="https://schoolplan-editor.giga-school.com/icons/icon-192.png" alt="週案エディタ" width="64" height="64" decoding="async">
+            <h1>アプリを表示できませんでした</h1>
+            <p class="lead">
+                組織（学校）アカウントでは、セキュリティ設定により<br>
+                この画面の中にアプリを表示できないことがあります。<br>
+                下のボタンから開き直してください。
+            </p>
+            <button class="btn-primary" id="recoveryOpenBtn">アプリを開く</button>
+            <a class="btn-secondary" id="recoveryNewTabBtn" href="#" target="_blank" rel="noopener">新しいタブで開く</a>
+            <p class="setup-hint">
+                それでも開けないときは、いちどブラウザのタブで直接ログインしてから、もう一度お試しください。
+                複数のGoogleアカウントでログインしている場合は、学校のアカウントに切り替えてください。
+            </p>
+            <p class="setup-hint ios-only-hint">
+                <b>ホーム画面に追加するのは、この入口ページです。</b>
+                「アプリを開く」で移動した先（script.google.com）を追加しても、アイコンが付かず、
+                アドレスバーが出たままでアプリになりません。
+            </p>
+            <button class="btn-text" id="recoveryShowBtn">この画面のまま表示する</button>
+            <button class="btn-text" id="recoveryReloadBtn">再読み込み</button>
+        </div>
+    </div>
+
+    <!-- 初回起動時のログイン案内（まだ一度も表示できていない端末向け） -->
+    <div id="welcome">
+        <div class="setup-card">
+            <img src="https://schoolplan-editor.giga-school.com/icons/icon-192.png" alt="週案エディタ" width="64" height="64" decoding="async">
+            <h1>ようこそ！はじめる前に</h1>
+            <p class="lead">
+                このアプリはGoogleアカウントでログインして使います。<br>
+                はじめての方は、まず下のボタンからログイン・許可を行ってください。
+            </p>
+            <ol class="welcome-steps">
+                <li>「Googleでログインして始める」を押すと別のタブが開きます。</li>
+                <li>そのタブでGoogleにログインし、アクセスを許可します。</li>
+                <li>このタブに戻ると、自動で週案が表示されます。</li>
+            </ol>
+            <button class="btn-primary" id="welcomeLoginBtn">Googleでログインして始める</button>
+            <button class="btn-secondary" id="welcomeContinueBtn">ログインが済んだので開く</button>
+            <p class="setup-hint">
+                複数のGoogleアカウントでログインしている場合は、学校で使うアカウントに切り替えてください。
+                うまくいかないときは、いちど新しいタブでログインしてからお試しください。
+            </p>
+            <!-- iOS のときだけ出す。ログイン用のタブ（script.google.com）は
+                 ホーム画面に追加してもアプリにならず、アイコンも付かない。
+                 そこで追加してしまうのが実際に起きた失敗なので、先に言っておく。 -->
+            <p class="setup-hint ios-only-hint">
+                <b>ホーム画面に追加するのは、この入口ページです。</b>
+                ログイン用に開いたタブ（script.google.com）を追加しても、アイコンが付かず、
+                アドレスバーが出たままでアプリになりません。
+            </p>
+            <button class="btn-text" id="welcomeShowBtn">それでも表示されないとき</button>
+        </div>
+    </div>
+
+    <!-- アプリ本体 -->
+    <iframe id="appFrame" title="週案エディタ" allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+
+    <!-- フローティングメニュー
+
+         アイコンは絵文字（⚙）ではなく SVG で描く。絵文字は端末ごとに
+         形も色も違い（Windows は線画、iOS は立体的な色付き）、アプリ本体の
+         アイコンと揃わない。ここの図形はアプリ本体が使っている
+         Material Symbols Outlined の settings（設定タブと同じ字形）を
+         そのまま写したもので、字形を変えずに 24 の枠に収めてある。
+         フォントを読み込まないのは、CSP の font-src が 'self' で、
+         この入口ページに Web フォントを置いていないため。 -->
+    <button id="menuBtn" title="メニュー" aria-label="メニュー">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+            <path d="M9.7 22 9.2 18.85Q8.72 18.68 8.2 18.38Q7.68 18.07 7.28 17.75L4.33 19.1L2 15L4.7 13.02Q4.65 12.8 4.64 12.51Q4.62 12.22 4.62 12Q4.62 11.77 4.64 11.49Q4.65 11.2 4.7 10.97L2 9L4.33 4.9L7.28 6.25Q7.68 5.93 8.2 5.62Q8.72 5.32 9.2 5.18L9.7 2H14.3L14.8 5.15Q15.28 5.32 15.81 5.61Q16.35 5.9 16.73 6.25L19.68 4.9L22 9L19.3 10.92Q19.35 11.17 19.36 11.46Q19.38 11.75 19.38 12Q19.38 12.25 19.36 12.52Q19.35 12.8 19.3 13.05L22 15L19.68 19.1L16.73 17.75Q16.32 18.07 15.81 18.39Q15.3 18.7 14.8 18.85L14.3 22ZM10.9 20.5H13.1L13.45 17.7Q14.28 17.5 15.01 17.07Q15.75 16.65 16.35 16.05L19 17.2L20 15.4L17.65 13.67Q17.75 13.25 17.81 12.84Q17.88 12.42 17.88 12Q17.88 11.57 17.83 11.16Q17.78 10.75 17.65 10.32L20 8.6L19 6.8L16.35 7.95Q15.78 7.3 15.05 6.86Q14.33 6.43 13.45 6.3L13.1 3.5H10.9L10.55 6.3Q9.7 6.47 8.96 6.9Q8.22 7.32 7.65 7.95L5 6.8L4 8.6L6.35 10.32Q6.25 10.75 6.19 11.16Q6.12 11.57 6.12 12Q6.12 12.42 6.19 12.84Q6.25 13.25 6.35 13.67L4 15.4L5 17.2L7.65 16.05Q8.25 16.65 8.99 17.07Q9.73 17.5 10.55 17.7ZM12 15.25Q13.35 15.25 14.3 14.3Q15.25 13.35 15.25 12Q15.25 10.65 14.3 9.7Q13.35 8.75 12 8.75Q10.65 8.75 9.7 9.7Q8.75 10.65 8.75 12Q8.75 13.35 9.7 14.3Q10.65 15.25 12 15.25Z" />
+        </svg>
+    </button>
+    <div id="menuPanel">
+        <button id="reloadBtn">再読み込み</button>
+        <a id="newTabLink" href="#" target="_blank" rel="noopener">新しいタブで開く（ログイン用）</a>
+        <button id="installBtn" style="display:none;">アプリとしてインストール</button>
+        <button id="changeUrlBtn">アプリのURLを変更</button>
+    </div>
+
+    <!-- iOS/iPadOS Safari 向け「ホーム画面に追加」ガイド -->
+    <div id="iosGuide" role="dialog" aria-modal="true" aria-labelledby="iosGuideTitle">
+        <div class="setup-card">
+            <img src="https://schoolplan-editor.giga-school.com/icons/icon-192.png" alt="週案エディタ" width="64" height="64" decoding="async">
+            <h1 id="iosGuideTitle">ホーム画面に追加する</h1>
+            <p class="lead">
+                Safari では下の手順でホーム画面に追加すると、<br>
+                アプリのように全画面で使えるようになります。
+            </p>
+            <ol class="ios-guide-steps">
+                <li>
+                    <span class="ios-guide-num">1</span>
+                    <span>Safari の<b>共有ボタン</b>
+                        <svg class="ios-share-icon" viewBox="0 0 16 16" fill="none" stroke="#1a73e8"
+                            stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M8 10V1.5" />
+                            <path d="M5 4l3-3 3 3" />
+                            <path d="M4 7H3v7.5h10V7h-1" />
+                        </svg>
+                        をタップします。<br>
+                        <small style="color:#5f6368;">iPad はアドレスバーの右上、iPhone は画面下にあります。</small>
+                    </span>
+                </li>
+                <li>
+                    <span class="ios-guide-num">2</span>
+                    <span>メニューから<b>「ホーム画面に追加」</b>を選びます。<br>
+                        <small style="color:#5f6368;">見つからないときは、メニューを下にスクロールしてください。</small>
+                    </span>
+                </li>
+                <li>
+                    <span class="ios-guide-num">3</span>
+                    <span>右上の<b>「追加」</b>をタップすると、ホーム画面にアイコンが追加されます。</span>
+                </li>
+            </ol>
+            <button class="btn-primary" id="iosGuideCloseBtn">閉じる</button>
+        </div>
+    </div>
+
+    <!-- iOS向けインストール案内バナー（初回のみ表示） -->
+    <div id="iosInstallBanner">
+        <img src="https://schoolplan-editor.giga-school.com/icons/icon-192.png" alt="" width="36" height="36" decoding="async">
+        <div class="banner-text">
+            ホーム画面に追加すると、<br>アプリのように全画面で使えます。
+        </div>
+        <div class="banner-actions">
+            <button id="iosBannerGuideBtn">追加方法を見る</button>
+            <button id="iosBannerCloseBtn">閉じる</button>
+        </div>
+    </div>
+
+    <!-- 立ち上げ処理は app-url.js にある。インラインで書くと CSP の
+         script-src に 'unsafe-inline' が要るようになるため。 -->
+    <script src="shell.js"></script>
+</body>
+
+</html>

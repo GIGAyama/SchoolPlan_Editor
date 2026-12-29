@@ -3,5 +3,5 @@
 // ?f=幅x高さ|after|中の問い合わせ を、~ で区切って並べる
 var q=decodeURIComponent(location.search.slice(1));
 q.split('~').forEach(function(s){var p=s.split('|'),wh=p[0].split('x'),d=document.createElement('div');d.className='f';d.setAttribute('aria-hidden','true');d.style.width=wh[0]+'px';d.style.height=wh[1]+'px';
-d.innerHTML='<iframe inert width="'+wh[0]+'" height="'+wh[1]+'"></iframe><div class="g">⚙</div>';d.firstChild.src=p[1]+'.html?'+(p[2]||'');document.body.append(d);});
+d.innerHTML='<iframe inert width="'+wh[0]+'" height="'+wh[1]+'"></iframe>'+(p[1]=='shell'?'':'<div class="g">⚙</div>');d.firstChild.src=p[1]+'.html?'+(p[2]||'');document.body.append(d);});
 </script></body></html>
