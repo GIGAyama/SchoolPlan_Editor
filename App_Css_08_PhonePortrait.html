@@ -403,7 +403,8 @@
             border-top: 1px solid var(--border);
         }
 
-        /* 下の空きは、画面の左下に重なる丸いボタン（docs/index.html の #menuBtn）に、最後の行がかくれないように */
+        /* 下の空きは、最後の行がかくれないように。入口ページが前の版のまま端末に残っていると、
+           丸いボタン（docs/index.html の #menuBtn）が、まだ左下に重なる */
         .week-grid-wrapper {
             --plan-label-w: 46px;
             padding: 0 4px 60px 0;
@@ -470,6 +471,15 @@
 
         #app:has(#view-plan.active:not(.more-open)) footer.giga-footer {
             display: none;
+        }
+
+        /* 入口ページの歯車（左下のメニュー）が、この帯の左の端に出る（App_Js_01_Core.html の shellMenuRoom_） */
+        .in-shell footer.giga-footer {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            padding-left: 60px;
         }
     }
 </style>
