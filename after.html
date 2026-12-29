@@ -13234,7 +13234,8 @@ var qrcode = function() {
     });
     window.addEventListener('resize', function () { tellShellMenuRoom_(); });
     // 横向きのスマホでは、#app を下まで送ると帯が出てくる
-    document.getElementById('app').addEventListener('scroll', function () { tellShellMenuRoom_(); }, { passive: true });
+    var appScroller = document.getElementById('app');
+    if (appScroller) appScroller.addEventListener('scroll', function () { tellShellMenuRoom_(); }, { passive: true });
     tellShellMenuRoom_(true); // 入口ページの返事のほうが、このファイルより先に届いていたとき
 
     // ===== 週案タスクサイドバーの展開・収納 =====
