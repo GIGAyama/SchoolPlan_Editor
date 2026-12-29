@@ -1,0 +1,7 @@
+<!DOCTYPE html><html lang="ja"><meta charset="utf-8"><title>見本</title><style>body{margin:8px;background:#999;display:flex;flex-wrap:wrap;gap:16px;font:14px sans-serif}
+.f{position:relative;overflow:hidden;background:#fff}iframe{border:0;display:block}.g{position:absolute;left:12px;bottom:12px;width:40px;height:40px;box-sizing:border-box;border:1.5px solid #1a73e8;border-radius:50%;background:#fff;opacity:.55;color:#1461c8;display:flex;align-items:center;justify-content:center;font-size:22px;pointer-events:none}</style><body><script>
+// ?f=幅x高さ|after|中の問い合わせ を、~ で区切って並べる
+var q=decodeURIComponent(location.search.slice(1));
+q.split('~').forEach(function(s){var p=s.split('|'),wh=p[0].split('x'),d=document.createElement('div');d.className='f';d.style.width=wh[0]+'px';d.style.height=wh[1]+'px';
+d.innerHTML='<iframe width="'+wh[0]+'" height="'+wh[1]+'"></iframe><div class="g">⚙</div>';d.firstChild.src=p[1]+'.html?'+(p[2]||'');document.body.append(d);});
+</script></body></html>
