@@ -132,7 +132,7 @@ test('保存済みの学級通信も、続けて消して別の通信を巻き�
   }
   const shown = t.call('getNewsletterSaveList').list;      // 画面に出ている一覧
   const byTitle = Object.fromEntries(shown.map(item => [item.title, item]));
-  const files = t.world.google.files;
+  const contentOf = title => t.call('loadNewsletterData', [byTitle[title].fileId]).data.blocks[0].content;
 
   assert.equal(t.call('trashNewsletterDataFromWeb', [byTitle['第10号'].rowIndex, byTitle['第10号'].fileId]).success, true);
   // 一覧を開き直さずに、次の通信を消す（行番号は古いまま）
@@ -140,10 +140,13 @@ test('保存済みの学級通信も、続けて消して別の通信を巻き�
 
   const left = t.call('getNewsletterSaveList').list;
   assert.deepEqual(left.map(item => item.title), ['第12号'], '一覧に残るのは消していない通信だけ');
-  assert.equal(files.get(byTitle['第10号'].fileId).trashed, true);
-  assert.equal(files.get(byTitle['第11号'].fileId).trashed, true);
-  assert.equal(files.get(byTitle['第12号'].fileId).trashed, false, '消していない通信の本体がごみ箱に入っている');
-  assert.equal(t.call('loadNewsletterData', [byTitle['第12号'].fileId]).success, true, '残った通信を開ける');
+  // 完全に消しても、消えるのは、その通信の中身だけ
+  const trashed = t.call('listTrashFromWeb', [50]).items;
+  assert.equal(t.call('purgeTrashItemFromWeb', [trashed.find(item => item.label === '第10号').id]).success, true);
+  assert.equal(t.call('loadNewsletterData', [byTitle['第10号'].fileId]).success, false);
+  assert.equal(contentOf('第12号'), '第12号', '残った通信を開ける');
+  assert.equal(t.call('restoreTrashItemFromWeb', [trashed.find(item => item.label === '第11号').id]).success, true);
+  assert.equal(contentOf('第11号'), '第11号', '戻した通信を開ける');
 });
 
 test('一覧に無い学級通信を消そうとしても、ほかの通信は消えない', () => {

@@ -27,16 +27,25 @@ function p3AppendTrashItems_(items) {
 
 function p3CleanupExpiredTrash_(ss) {
   const sheet = p3EnsureInternalSheets_(ss).trash;
-  return p3CleanupRows_(sheet, reuse => {
+  const findExpired = reuse => {
     const now = Date.now();
     const expired = [];
     sheet.getValuesToEnd(2, 1, P3_TRASH_META_WIDTH_, { dateColumns: P3_TRASH_DATE_COLUMNS_, reuse: reuse })
       .forEach((row, index) => {
         const expires = new Date(row[2]).getTime();
-        if (expires && expires < now) expired.push(index + 2);
+        if (expires && expires < now) expired.push({ rowNumber: index + 2, type: String(row[4]), id: String(row[5]) });
       });
     return expired;
-  });
+  };
+  // 学級通信は、中身を先に消す。ごみ箱の行を先に消すと、途中で止まったときに、中身だけが残りつづける
+  const newsletters = findExpired(true).filter(item => item.type === 'newsletter');
+  try {
+    nwRemoveBodies_(ss, newsletters.map(item => item.id));
+  } catch (e) {
+    logError('p3CleanupExpiredTrash_', e);
+    return 0; // 急がないので、次のときでよい
+  }
+  return p3CleanupRows_(sheet, reuse => findExpired(reuse).map(item => item.rowNumber));
 }
 
 /**
@@ -212,7 +221,7 @@ function trashUnitMasterRowFromWeb(rowIndex, expected) {
 /**
  * [Webアプリ API] 保存済みの学級通信をごみ箱へ移します。
  * @param {number} rowIndex 一覧が持っている行番号（1始まり）
- * @param {string} fileId 通信の本体（ドライブのファイル）のID
+ * @param {string} fileId 一覧の fileId（中身の番号。前の版で保存したものは、ドライブのファイルのID）
  * @returns {Object} { success, trashId, message, stale? }
  */
 function trashNewsletterDataFromWeb(rowIndex, fileId) {
@@ -254,7 +263,8 @@ function trashNewsletterDataFromWeb(rowIndex, fileId) {
       const label = String(values[1] || values[0] || '学級通信');
       const trashId = p3AppendTrash_('newsletter', String(fileId || index), label, payload);
       sheet.deleteRow(index);
-      try { if (fileId) driveSetTrashed_(String(fileId), true); } catch (e) {}
+      // 中身は、ごみ箱から消えるまで、スプレッドシートに残しておく（24_NewsletterStore.gs）
+      try { if (fileId && !nwIsSheetKey_(fileId)) driveSetTrashed_(String(fileId), true); } catch (e) {}
       p3RecordAudit_('TRASH', 'newsletter', String(fileId || index), '学級通信をごみ箱へ移動', payload, { trashId }, trashId);
       return { success: true, trashId, message: '学級通信をごみ箱へ移動しました。' };
     });
@@ -310,7 +320,12 @@ function p3PutBack_(type, payload) {
     const values = Array.isArray(payload.values) ? payload.values.slice(0, width) : [];
     while (values.length < width) values.push('');
     sheet.getRange(targetRow, 1, 1, width).setValues([values]);
-    try { if (payload.fileId) driveSetTrashed_(payload.fileId, false); } catch (e) {}
+    try {
+      if (payload.fileId && !nwIsSheetKey_(payload.fileId)) {
+        driveSetTrashed_(payload.fileId, false);
+        nwLoadBody_(String(payload.fileId)); // 前の版で保存したものなら、ここで中身を写しておく
+      }
+    } catch (e) {}
   } else {
     throw new Error('この項目の復元方式が定義されていません: ' + type);
   }
@@ -335,7 +350,11 @@ function restoreTrashItemFromWeb(trashId) {
 function purgeTrashItemFromWeb(trashId) {
   try {
     ensureDataProtectionReady_();
-    const { row } = p3TakeFromTrash_(trashId);
+    // 学級通信は、中身も消す（先に消す理由は p3CleanupExpiredTrash_）
+    const { row, left } = p3TakeFromTrash_(trashId, found => {
+      if (String(found.row[4]) === 'newsletter') nwRemoveBodies_(getSs_(), [String(found.payload.fileId || '')]);
+    });
+    if (left) throw new Error('ごみ箱から消せませんでした。もう一度お試しください。');
     p3RecordAudit_(
       'PURGE_TRASH',
       String(row[4] || ''),

@@ -144,7 +144,8 @@ test('前の版が毎日作っていたコピーは、ごみ箱へ入れて、�
 
   assert.equal(openNextDay(w).tidied, 3);
   assert.equal(trashRequests(w).length, 3, '1件につき、通信は1回');
-  assert.ok(w.lastFetches <= 11, `3件の片づけに ${w.lastFetches} 回の通信`);
+  // はじめの1回だけ、前の版の学級通信が残っていないかを調べる1回が加わる（24_NewsletterStore.gs）
+  assert.ok(w.lastFetches <= 12, `3件の片づけに ${w.lastFetches} 回の通信`);
   assert.deepEqual(notTrashed(w, daily), []);
   assert.deepEqual(notTrashed(w, kept), kept);
   assert.deepEqual(listed(w).map(item => [item.id, !!item.pinned, item.expiresOn || '']),

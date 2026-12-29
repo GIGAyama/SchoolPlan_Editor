@@ -756,6 +756,7 @@ function checkDeploymentIntegrity_() {
   if (typeof ocWithUnitMaster_ !== 'function') outdated.push('21_OutsideChanges.gs');
   if (typeof getOutsideChangesFromWeb !== 'function') outdated.push('22_OutsideReview.gs');
   if (typeof writeGuideSheet_ !== 'function') outdated.push('23_GuideSheet.gs');
+  if (typeof nwMoveOldBodies_ !== 'function') outdated.push('24_NewsletterStore.gs');
   if (typeof describeApiDisabledError_ !== 'function') outdated.push('99_Utils.gs');
   // 正本コピー（GIGAyama.github.io/standards/gas/Gemini.gs）。
   // 貼り忘れると AI 機能が丸ごと動かないので、ここでも見る。
