@@ -1,7 +1,11 @@
+/** 長い文を、1マスに入る長さに分けます。絵文字など、2つで1字の文字の途中では分けません（半分だけでは書けない）。 */
 function p3SplitChunks_(text) {
   const chunks = [];
-  for (let i = 0; i < text.length; i += P3_CHUNK_SIZE_) {
-    chunks.push(text.substring(i, i + P3_CHUNK_SIZE_));
+  for (let i = 0; i < text.length;) {
+    let end = Math.min(i + P3_CHUNK_SIZE_, text.length);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+    chunks.push(text.substring(i, end));
+    i = end;
   }
   return chunks.length ? chunks : [''];
 }

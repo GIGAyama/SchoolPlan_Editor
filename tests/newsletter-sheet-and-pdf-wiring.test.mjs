@@ -157,7 +157,8 @@ function loadNewsletterApi({ sheets = [] } = {}) {
       getSheetByName: (n) => existing.get(n) || null,
       insertSheet: (n) => { inserted.push(n); const s = makeSheet(n); existing.set(n, s); return s; }
     }),
-    driveCreateFile_: (name) => ({ id: 'file-' + name }),
+    nwWriteBody_: () => {},
+    Utilities: { getUuid: () => 'uuid' },
     validateParams_: () => {},
     logInfo: () => {},
     logError: () => {},

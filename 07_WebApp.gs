@@ -776,8 +776,8 @@ function initNewsletterSheet_(ss) {
 }
 
 /**
- * [Web API] 学級通信のブロックデータをDrive+シートに保存します。
- * シート列構成: ID | Title | Date | FileId | TargetWeek (5列)
+ * [Web API] 学級通信のブロックデータを、週案のスプレッドシートに保存します。
+ * シート列構成: ID | Title | Date | FileId | TargetWeek (5列)。中身は 24_NewsletterStore.gs
  * @param {string} title タイトル
  * @param {string} mondayStr 対象週
  * @param {string} jsonString ブロックデータJSON
@@ -793,18 +793,16 @@ function saveNewsletterData(title, mondayStr, jsonString) {
     // 無ければ作る。テンプレートを使わずに作ったデータベースには最初から無いため。
     const sheet = initNewsletterSheet_(ss);
 
-    // drive.file 運用: DriveApp はフル drive スコープを要求するため使わない（17_DriveApi.gs 参照）。
-    // フォルダも作らず、マイドライブ直下にアプリ所有ファイルとして作る
-    // （場所はシートに記録したファイルIDで引くので問題ない）。
-    const fileName = 'nw_' + new Date().getTime() + '.json';
-    const file = driveCreateFile_(fileName, jsonString, 'application/json');
+    // 中身を先に書く。一覧に出ているのに開けないものを、残さない
+    const key = 'nw_' + Utilities.getUuid();
+    nwWriteBody_(ss, key, jsonString);
 
     // 5列構成: ID(タイムスタンプ), Title, Date, FileId, TargetWeek
     sheet.appendRow([
       new Date().getTime(),
       title || '無題',
       new Date(),
-      file.id,
+      key,
       mondayStr || ''
     ]);
 
@@ -930,7 +928,7 @@ function getNewsletterSaveList() {
 
 /**
  * [Web API] 保存済み学級通信のデータを読み込みます。
- * @param {string} fileId Google DriveのファイルID
+ * @param {string} fileId 一覧の fileId（nw_…。前の版で保存したものは、ドライブのファイルのID）
  * @returns {Object} { success, data: {blocks, nextId, mondayStr} }
  */
 function loadNewsletterData(fileId) {
@@ -938,7 +936,7 @@ function loadNewsletterData(fileId) {
     if (!fileId || String(fileId).length < 5) {
       return { success: false, error: 'ファイルIDが無効です' };
     }
-    const json = driveGetBlob_(String(fileId)).getDataAsString();
+    const json = nwLoadBody_(String(fileId));
     const parsed = JSON.parse(json);
     // GASの google.script.run 転送サイズ上限対策:
     // 画像データ(base64)が含まれると巨大になるため、サイズチェック
@@ -957,7 +955,7 @@ function loadNewsletterData(fileId) {
 /**
  * [Web API] 保存済み学級通信を削除します。
  * @param {number} rowIndex シートの行番号
- * @param {string} fileId Google DriveのファイルID
+ * @param {string} fileId 一覧の fileId
  * @returns {Object} { success }
  */
 function deleteNewsletterData(rowIndex, fileId) {

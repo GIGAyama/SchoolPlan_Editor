@@ -145,6 +145,8 @@ function isDbSheetName_(sheetName) {
  * @returns {boolean}
  */
 function sheetsIsLiteralInputSheet_(sheetName) {
+  // 学級通信の中身は、長い文を途中で分けて置く。「=」や「'」で始まる切れはしも、そのまま残す
+  if (sheetName === NW_BODY_SHEET_) return true;
   try {
     return isDbSheetName_(sheetName);
   } catch (e) {

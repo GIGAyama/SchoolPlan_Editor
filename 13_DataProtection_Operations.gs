@@ -242,6 +242,7 @@ function restoreDatabaseFromTrashFromWeb() {
  * - 週案のスプレッドシートが、ドライブのごみ箱に入っていないかを調べる
  * - 保全用のシートを点検して、期限の切れたものを片づける
  * - 要らなくなったコピーを、ドライブのごみ箱へ入れる（13_DataProtection_Backups.gs）
+ * - 前の版がドライブに置いた学級通信の中身を、スプレッドシートへ写す（24_NewsletterStore.gs）
  *
  * 前の版の画面も、この名前で呼んでくる（そのころは、ここで毎日のコピーを作っていた）。
  * @returns {Object} { success, inTrash, canRestore, tidied }。ごみ箱に入っているか分からなければ、inTrash は無い
@@ -254,6 +255,11 @@ function runDailyMaintenanceFromWeb() {
     Object.assign(answer, p3FindInTrash_(ss, files));
     ensureDataProtectionReady_();
     answer.tidied = p3TidyBackups_(ss, files);
+    try {
+      nwMoveOldBodies_(ss);
+    } catch (e) {
+      logError('nwMoveOldBodies_', e); // 写せなくても、保存した側のアカウントでは、これまでどおり開ける
+    }
   } catch (e) {
     logError('runDailyMaintenanceFromWeb', e);
     answer.success = false;
