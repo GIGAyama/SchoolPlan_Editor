@@ -302,6 +302,7 @@ npm run quality        # 静的検査 + テスト（CI と同じ）
 ├── 23_GuideSheet.gs      # スプレッドシートを直接なおす人・AIのための案内シート
 ├── 24_NewsletterStore.gs # 保存した学級通信の中身の置き場所（週案のスプレッドシートの中）
 ├── 99_Utils.gs           # 日付計算等の共通ユーティリティ関数
+├── Gemini.gs             # [配布物] Gemini を呼ぶ共通の部品（正本はポータルの standards/gas/）
 ├── appsscript.json       # GASマニフェスト（OAuthスコープ・Classroom拡張サービス）
 ├── App.html              # フロントエンドSPAのメインHTML
 ├── App_Css.html          # UIスタイルシート (CSS)
