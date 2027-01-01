@@ -41,6 +41,7 @@
     function takeReflectionStatus_(res) {
         var isSame = JSON.stringify(res.pending) === JSON.stringify(STATE.pendingReflections);
         STATE.pendingReflections = res.pending;
+        STATE.hasApiKey = res.hasApiKey;
         updateReflectionBadge(res.pendingCount);
         var list = document.getElementById('reflHubPending');
         if (list && !isSame) list.innerHTML = pendingReflectionsHtml_(res.pending);
@@ -450,7 +451,7 @@
     }
 
     /**
-     * 振り返りを保存し、週の全授業日が完了した場合は自動生成された週まとめを表示します。
+     * 振り返りを保存し、その週の授業日がすべて完了したら、週まとめをどうするかをたずねます。
      * @param {string} sheetName どの学級の振り返りか（書きはじめたときの expectedClassSheetName()）
      * @param {string[]} knownTexts 先生が見て知っている文（開いたときの文）。シートにほかの文があれば、上書きせずに知らせる
      */
@@ -472,18 +473,9 @@
                 refreshReflectionBadge();
 
                 if (!res.weekComplete) return;
-                if (res.summaryGenerated) {
-                    applyWeekSummaryLocally_(res.mondayStr, res.summary, sheetName);
-                    showNewWeekSummary_(res.mondayStr, res.summary, sheetName);
-                } else if (res.summaryError) {
-                    whenNoDialog_(function () {
-                        Swal.fire({
-                            icon: 'warning',
-                            title: '週の振り返りがすべて完了しました',
-                            html: '週まとめ（報告）の自動生成に失敗しました。<br><span style="font-size:0.8rem;color:var(--text-sub);">'
-                                + escHtml(res.summaryError) + '</span><br>「振り返り」ボタンからいつでも再生成できます。'
-                        });
-                    });
+                if (res.summaryMissing) {
+                    STATE.hasApiKey = res.hasApiKey;
+                    offerWeekSummary_(res.mondayStr, sheetName, res.lessonDays);
                 } else if (res.summary) {
                     showToast('info', 'この週の振り返りがすべて完了しました（作成済みの週まとめを保持しています）');
                 }
@@ -518,11 +510,12 @@
         if (!STATE.editMode) renderWeekGrid(STATE.weekData.days);
     }
 
-    /** 表示中の週の振り返り進捗（授業日数と完了数）をローカルデータから算出します。 */
-    function computeLocalWeekProgress() {
+    /** その週の振り返り進捗（授業日数と完了数）をローカルデータから算出します。手元に無い週なら、どちらも0。 */
+    function computeLocalWeekProgress(mondayStr) {
         var total = 0, done = 0;
-        if (STATE.weekData && STATE.weekData.days) {
-            STATE.weekData.days.forEach(function (d) {
+        var week = displayedWeekMondayStr() === mondayStr ? STATE.weekData : p2GetCachedWeek(mondayStr);
+        if (week && week.days) {
+            week.days.forEach(function (d) {
                 if (!dayHasLessons(d)) return;
                 total++;
                 if (d.reflectionStatus === '完了') done++;
@@ -575,13 +568,13 @@
             + '<div id="reflHubPending">' + pendingReflectionsHtml_(pendingList) + '</div>';
 
         var ws = (STATE.weekData && STATE.weekData.weekSummary) ? STATE.weekData.weekSummary : '';
-        var progress = computeLocalWeekProgress();
+        var progress = computeLocalWeekProgress(displayedWeekMondayStr());
         html += '<hr style="margin:12px 0;">';
         html += '<div style="font-weight:600;font-size:0.85rem;margin-bottom:6px;">表示中の週の報告（週まとめ）</div>';
         html += '<div style="font-size:0.78rem;color:var(--text-sub);margin-bottom:8px;">振り返り ' + progress.done + '/' + progress.total + ' 日完了 ／ 週まとめ: '
             + (ws ? '<span style="color:var(--secondary-text);font-weight:600;">作成済み</span>' : '未作成') + '</div>';
         html += '<button type="button" class="btn btn-outline btn-sm" id="reflHubSummaryBtn" style="width:100%;">'
-            + (ws ? '週まとめを表示・編集する' : 'AIで週まとめを作成する') + '</button>';
+            + (ws ? '週まとめを表示・編集する' : '週まとめを作成する') + '</button>';
         html += '</div>';
 
         Swal.fire({
@@ -608,7 +601,7 @@
                     var mondayStr = displayedWeekMondayStr();
                     var wsNow = (STATE.weekData && STATE.weekData.weekSummary) ? STATE.weekData.weekSummary : '';
                     if (wsNow) showWeeklySummaryModal(mondayStr, wsNow, false);
-                    else regenerateWeeklySummary(mondayStr, false, expectedClassSheetName());
+                    else askWeekSummary_(mondayStr, expectedClassSheetName(), computeLocalWeekProgress(mondayStr));
                 });
             }
         });
@@ -629,6 +622,66 @@
         if (STATE.weekData && displayedWeekMondayStr() === mondayStr) STATE.weekData.weekSummary = summary;
     }
 
+    /** 週まとめをどうするか、こちらからはもうたずねない週（p2WeekCacheKey ごと）。アプリを閉じれば忘れる。 */
+    var settledSummaries_ = {};
+    function settleSummary_(mondayStr, sheetName) { settledSummaries_[p2WeekCacheKey(mondayStr, sheetName)] = true; }
+
+    /** その週の振り返りがそろったとき、週まとめをどうするかを一度だけたずねます。 */
+    function offerWeekSummary_(mondayStr, sheetName, lessonDays) {
+        whenNoDialog_(function () {
+            // 待つあいだに、先生が「振り返り」の画面から作りはじめたかもしれない
+            if (!isShownClass_(sheetName) || settledSummaries_[p2WeekCacheKey(mondayStr, sheetName)]) return;
+            askWeekSummary_(mondayStr, sheetName, { total: lessonDays, done: lessonDays });
+        });
+    }
+
+    /**
+     * 週まとめをどう作るかをたずねます。振り返りには子どものことが書いてあるので、AIへ送るのは、
+     * ここで先生が「AIで下書きする」を押したときだけ。ここを通らずに regenerateWeeklySummary を呼ばないこと。
+     * @param {{total: number, done: number}} progress その週の振り返りの進みぐあい（total が0なら、分からない）
+     * @param {string} [typed] 週まとめの画面から来たときに、そこに書いてあった文。やめたら、その文のまま画面へ戻す
+     */
+    async function askWeekSummary_(mondayStr, sheetName, progress, typed) {
+        var isEditing = typed !== undefined;
+        var isDone = progress.total > 0 && progress.done === progress.total;
+        var canDraft = STATE.hasApiKey !== false;
+        if (isDone) settleSummary_(mondayStr, sheetName);
+
+        var lines = [];
+        if (progress.total) {
+            lines.push(escHtml(mondayStr.slice(5)) + ' の週' + (isDone
+                ? 'は、' + progress.total + '日分の振り返りがそろっています。'
+                : 'で振り返りが終わっているのは、' + progress.total + '日のうち' + progress.done + '日です。'));
+        }
+        if (canDraft) {
+            lines.push('「AIで下書きする」を押すと、この週の行事・授業の内容・'
+                + (isDone ? progress.total + '日分の振り返り' : 'いままでに書いた振り返り') + 'を、Google の AI（Gemini）へ送ります。'
+                + (typed ? 'いまの文は、AIの下書きに置きかわります。' : ''));
+            lines.push('<strong>子どもの名前や、だれのことか分かる書き方があれば、先に消してください。</strong>');
+        } else {
+            lines.push('AIの下書きは、「設定」で Gemini APIキーを入れると使えます。');
+        }
+        if (!isEditing) lines.push('「あとで」を押しても、「振り返り」のボタンから、いつでも作れます。');
+
+        var res = await Swal.fire({
+            title: isEditing ? 'AIで下書きしますか？' : '週のまとめを作りますか？',
+            html: '<div class="oc-body"><p>' + lines.join('</p><p>') + '</p></div>',
+            customClass: { title: 'oc-title' },
+            showConfirmButton: canDraft,
+            confirmButtonText: 'AIで下書きする',
+            confirmButtonColor: '#1a73e8',
+            showDenyButton: !isEditing,
+            denyButtonText: '自分で書く',
+            denyButtonColor: '#5f6368',
+            showCancelButton: true,
+            cancelButtonText: isEditing ? '戻る' : 'あとで',
+            focusCancel: true // うっかり Enter を押しても、送らない
+        });
+        if (res.isConfirmed) regenerateWeeklySummary(mondayStr, !isDone, sheetName, typed);
+        else if (res.isDenied) showWeeklySummaryModal(mondayStr, '', false, sheetName);
+        else if (isEditing) whenNoDialog_(function () { showWeeklySummaryModal(mondayStr, typed, false, sheetName); });
+    }
+
     /** AIが作った週まとめを開きます（保存はもう済んでいる。学級を切り替えていたら、いまの学級へ保存しないよう開かない）。 */
     function showNewWeekSummary_(mondayStr, summary, sheetName) {
         whenNoDialog_(function () {
@@ -642,6 +695,7 @@
             offerUnsavedText_(mondayStr.slice(5) + ' の週のまとめ', message, text,
                 function (again) { saveWeekSummaryText_(mondayStr, again, sheetName); });
         };
+        settleSummary_(mondayStr, sheetName);
         runAfterSave_()
             .withSuccessHandler(function (r) {
                 if (!r.success) { failed(r.error); return; }
@@ -652,38 +706,51 @@
             .saveWeeklySummary(mondayStr, text, sheetName);
     }
 
-    /** 週まとめの表示・編集モーダル。 */
-    async function showWeeklySummaryModal(mondayStr, summary, generatedNow) {
-        var sheetName = expectedClassSheetName();
+    /**
+     * 週まとめの表示・編集モーダル。
+     * @param {string} [sheetName] どの学級の週か。省けば、いま出ている学級
+     */
+    async function showWeeklySummaryModal(mondayStr, summary, generatedNow, sheetName) {
+        sheetName = sheetName || expectedClassSheetName();
         var res = await Swal.fire({
             icon: generatedNow ? 'success' : undefined,
             title: generatedNow ? '週の報告が完成しました' : '週のまとめ（報告）',
             html: '<div style="text-align:left;font-size:0.78rem;color:var(--text-sub);margin-bottom:4px;">'
                 + escHtml(mondayStr) + ' の週 — 編集して保存できます。週案の印刷時は標準ではフリースペース（時数表と検印欄の間）、コンパクトでは週案表の下に掲載されます。</div>'
-                + '<textarea id="weekSummaryEdit" class="swal2-textarea" style="width:100%;margin:0;min-height:220px;font-size:0.85rem;line-height:1.6;">'
+                + '<textarea id="weekSummaryEdit" aria-label="週のまとめ" class="swal2-textarea" style="width:100%;margin:0;min-height:220px;font-size:0.85rem;line-height:1.6;">'
                 + escHtml(summary) + '</textarea>',
             width: 600,
             confirmButtonText: '保存する',
             confirmButtonColor: '#1a73e8',
-            showDenyButton: true,
-            denyButtonText: 'AIで再生成',
-            denyButtonColor: '#1aa260',
+            showDenyButton: STATE.hasApiKey !== false,
+            denyButtonText: summary ? 'AIで再生成' : 'AIで下書きする',
+            denyButtonColor: '#137746',
             showCancelButton: true,
             cancelButtonText: '閉じる',
-            preConfirm: function () { return document.getElementById('weekSummaryEdit').value; }
+            didOpen: function () { if (!summary) document.getElementById('weekSummaryEdit').focus(); }, // すぐ書きはじめられるように
+            preConfirm: function () { return document.getElementById('weekSummaryEdit').value; },
+            preDeny: function () { return document.getElementById('weekSummaryEdit').value; }
         });
         if (res.isConfirmed) {
             saveWeekSummaryText_(mondayStr, res.value, sheetName);
         } else if (res.isDenied) {
-            regenerateWeeklySummary(mondayStr, true, sheetName);
+            askWeekSummary_(mondayStr, sheetName, computeLocalWeekProgress(mondayStr), res.value);
         }
     }
 
     /**
-     * 週まとめのAI生成（再生成）。振り返りが未完了の場合は確認のうえ force で生成します。
+     * 週まとめのAI生成（再生成）。送ってよいかは、先に askWeekSummary_ で確かめておきます。
+     * @param {boolean} force 振り返りがそろっていなくても作るか（そろっていないことを、先生に知らせてあるとき）
      * @param {string} sheetName どの学級の週か（週まとめを開いたときの expectedClassSheetName()）
+     * @param {string} [typed] 週まとめの画面に書いてあった文。作れなかったら、その文のまま画面へ戻す
      */
-    function regenerateWeeklySummary(mondayStr, force, sheetName) {
+    function regenerateWeeklySummary(mondayStr, force, sheetName, typed) {
+        var failed = function (message) {
+            delete settledSummaries_[p2WeekCacheKey(mondayStr, sheetName)]; // まだ無いので、そろったときに、またたずねる
+            showToast('error', message);
+            if (typed) whenNoDialog_(function () { showWeeklySummaryModal(mondayStr, typed, false, sheetName); });
+        };
+        settleSummary_(mondayStr, sheetName);
         showToast('info', 'AIが週まとめを作成しています...');
         runAfterSave_()
             .withSuccessHandler(function (res) {
@@ -696,23 +763,15 @@
                     applyWeekSummaryLocally_(mondayStr, res.summary, sheetName);
                     showNewWeekSummary_(mondayStr, res.summary, sheetName);
                 } else if (res.incomplete) {
+                    // そろったと知らせたあとで、ほかの端末が直していた。いまの進みぐあいで、たずね直す
                     whenNoDialog_(function () {
-                        Swal.fire({
-                            icon: 'question',
-                            title: '振り返りが未完了です',
-                            html: escHtml(res.error) + '<br>現時点の内容で週まとめを作成しますか？',
-                            showCancelButton: true,
-                            confirmButtonText: 'この内容で作成',
-                            cancelButtonText: 'やめる'
-                        }).then(function (r) {
-                            if (r.isConfirmed) regenerateWeeklySummary(mondayStr, true, sheetName);
-                        });
+                        askWeekSummary_(mondayStr, sheetName, { total: res.progress.totalLessonDays, done: res.progress.doneDays }, typed);
                     });
                 } else {
-                    showToast('error', '週まとめの生成に失敗: ' + res.error);
+                    failed('週まとめの生成に失敗: ' + res.error);
                 }
             })
-            .withFailureHandler(function (e) { showToast('error', '通信エラー: ' + e.message); })
+            .withFailureHandler(function (e) { failed('通信エラー: ' + e.message); })
             .generateWeeklySummary(mondayStr, !!force, sheetName);
     }
 

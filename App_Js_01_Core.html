@@ -72,6 +72,7 @@
         umAllRows: [],                 // 単元マスタ 全行データ
         umEditingRowIndex: null,       // 単元マスタ 編集中の行（シート行番号）
         pendingReflections: null,      // 振り返りがまだの日の一覧（null = まだ読んでいない）
+        hasApiKey: null,               // Gemini APIキーが設定してあるか（null = まだ分からない）
         // 行事予定（年間行事予定PDF）ビュー
         eventLibraryLoaded: false,     // 行事予定PDF一覧 読込済み
         eventLibraryLoading: false,    // 行事予定PDF一覧 読込中（二重呼び出し防止）

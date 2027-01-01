@@ -6,8 +6,9 @@
  *      ※週まとめは、同一週番号の「日曜日」の行のこのセルに、見出し（WEEK_SUMMARY_MARKER）を付けて保存します。
  *  - 「振り返り状態」: ""(未記入) / "保留"(あとで書く) / "完了"。無ければ末尾に自動追加します。
  *
- * その週の授業がある全ての日の振り返りが「完了」になったタイミングで、
- * Gemini により週の報告文を自動生成し、その週の日曜日の振り返りセルへ保存します。
+ * 週まとめは、先生が頼んだときだけ、Gemini で下書きします（generateWeeklySummary）。振り返りには子どもの
+ * ことが書いてあるので、保存しただけで外部のAIへ送ってはいけません。その週の振り返りがそろったことは
+ * 画面へ知らせ、AIで下書きするか、自分で書くか、あとにするかは、画面で先生が決めます。
  */
 
 // --- 振り返り状態の定数 ---
@@ -161,7 +162,8 @@ function writeWeekSummaryToSunday_(dbSheet, dbData, cols, sundayIdx, summary) {
 /**
  * [Webアプリ API] 今日の振り返りの状況と、まだ「完了」になっていない日（授業がある、今日以前の日）を返します。
  * 自動起動の判定・ボタンの数・「振り返り」の画面の一覧に使います。
- * @returns {Object} { success, today, hasLessons, status, reflection, pendingCount, pending } pending は新しい順に60日まで
+ * @returns {Object} { success, today, hasApiKey, hasLessons, status, reflection, pendingCount, pending } pending は新しい順に60日まで。
+ *   hasApiKey が false なら、画面は週まとめのAIの下書きを勧めない
  */
 function getTodayReflectionStatus() {
   try {
@@ -190,7 +192,7 @@ function getTodayReflectionStatus() {
     }
 
     pending.sort((a, b) => b.date.localeCompare(a.date)); // 直近の書き忘れから対応できるように
-    return Object.assign({ success: true, today: todayStr }, today,
+    return Object.assign({ success: true, today: todayStr, hasApiKey: !!getSetting(SP_KEY_GEMINI_API_KEY) }, today,
       { pendingCount: pending.length, pending: pending.slice(0, 60) });
   } catch (e) {
     logError('getTodayReflectionStatus', e);
@@ -268,16 +270,16 @@ function computeWeekReflectionProgress_(dbData, cols, mondayStr) {
 
 /**
  * [Webアプリ API] 日次振り返りを保存します。
- * status に「完了」を指定した保存で週の全授業日の振り返りが揃った場合、
- * 週まとめ（AI週報）を自動生成して同一週番号の日曜日の振り返りセルに保存します
- * （既に週まとめがある場合は上書きしません）。
+ * status に「完了」を指定した保存で週の全授業日の振り返りが揃ったら、週まとめがもうあるかといっしょに知らせます。
+ * ここから週まとめを作ってはいけません（振り返りを、先生に聞かずにAIへ送ることになる）。
  * @param {string} dateStr "yyyy/MM/dd"
  * @param {string} reflectionText 振り返り本文
  * @param {string} status "完了" または "保留"
  * @param {string} [shownSheetName] 画面に出ている学級のシート名（requireShownClass_）
  * @param {string[]} [knownTexts] 先生が見て知っている文。シートにほかの文が入っていたら（ほかの画面で書いた）、
  *   上書きせずに { success: false, error, current: その文 } を返す
- * @returns {Object} { success, weekComplete, mondayStr, summaryGenerated, summary, summaryError }
+ * @returns {Object} { success, weekComplete, mondayStr, summary }。まだ週まとめが無ければ、
+ *   { summaryMissing: true, lessonDays: 授業のある日の数, hasApiKey } も入る
  */
 function saveDailyReflection(dateStr, reflectionText, status, shownSheetName, knownTexts) {
   try {
@@ -311,10 +313,9 @@ function saveDailyReflection(dateStr, reflectionText, status, shownSheetName, kn
         error: 'ほかの画面で、この日の振り返りが書きかえられています。もう一度保存すると、いま保存されている文は、打った文に置きかわります。' };
     }
 
-    const result = { success: true, status: status, weekComplete: false, summaryGenerated: false, summary: '' };
+    const result = { success: true, status: status, weekComplete: false, summary: '' };
     if (status !== REFLECTION_STATUS_DONE) return result;
 
-    // 週完了チェック → 週まとめの自動生成
     const mondayStr = formatDate(getMondayOfWeek(parseDate_(dateStr)));
     result.mondayStr = mondayStr;
     const progress = computeWeekReflectionProgress_(dbData, cols, mondayStr);
@@ -322,19 +323,11 @@ function saveDailyReflection(dateStr, reflectionText, status, shownSheetName, kn
     if (!progress.complete) return result;
 
     const sundayIdx = findSundayRowIndexByWeek_(dbData, cols, mondayStr);
-    const existingSummary = sundayIdx !== -1 ? readWeekSummaryFromRow_(dbData[sundayIdx], cols) : '';
-    if (existingSummary) {
-      // 既に週まとめがある場合は自動生成で上書きしない（手動編集の保護）
-      result.summary = existingSummary;
-      return result;
-    }
-
-    try {
-      result.summary = generateWeeklySummaryCore_(dbData, cols, mondayStr);
-      result.summaryGenerated = true;
-    } catch (genErr) {
-      logError('週まとめ自動生成', genErr);
-      result.summaryError = genErr.message;
+    if (sundayIdx === -1) return result; // 週まとめを入れる行が無い
+    result.summary = readWeekSummaryFromRow_(dbData[sundayIdx], cols);
+    if (!result.summary) {
+      Object.assign(result, { summaryMissing: true, lessonDays: progress.totalLessonDays,
+        hasApiKey: !!getSetting(SP_KEY_GEMINI_API_KEY) });
     }
     return result;
   } catch (e) {

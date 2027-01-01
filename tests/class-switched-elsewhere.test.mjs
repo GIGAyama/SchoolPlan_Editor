@@ -101,7 +101,7 @@ test('この画面で切り替えている途中なら、決まってから調�
   assert.equal(asked(), 3);
 });
 
-/** まとめて書きかえる操作。start で確かめの画面まで開く。sheetOf は、頼みに添えた学級。 */
+/** まとめて書きかえる操作。start で確かめの画面まで開く（first は、その前の画面での答え）。sheetOf は、頼みに添えた学級。 */
 const OPERATIONS = {
   clearDatabaseDataProtectedFromWeb: { start: 'clearDatabaseWeb();', sheetOf: args => args[0] },
   batchAutoFillFromWeek: { start: 'runBatchAutoFill();', sheetOf: args => args[1] },
@@ -111,7 +111,7 @@ const OPERATIONS = {
   },
   applyTimetableToWeek: { start: 'applyTimetableToCurrentWeek();', sheetOf: args => args[1] },
   processBulkTransferWithExclusion: { start: 'runBulkTransfer();', sheetOf: args => args[1] },
-  generateWeeklySummary: { start: `showWeeklySummaryModal('${MONDAY}', 'まとめ', false);`, sheetOf: args => args[2], answer: { isDenied: true } },
+  generateWeeklySummary: { start: `showWeeklySummaryModal('${MONDAY}', 'まとめ', false);`, sheetOf: args => args[2], first: { isDenied: true } },
   applyExtractedEventsFromWeb: {
     start: `updatePdfPreviewCount_ = renderPdfPreviewToolbar_ = renderPdfPreviewBody_ = function () {};
       buildEventPreviewGroups_ = function () { PDF_PREVIEW.groups = [{ items: [{ checked: true, date: '2026-08-18', content: '始業式', type: 'event' }] }]; };
@@ -121,7 +121,7 @@ const OPERATIONS = {
 };
 
 test('まとめて書きかえる操作は、確かめを開いたときの学級で頼む（開いているあいだに切り替わっても）', async () => {
-  for (const [name, { start, sheetOf, value, answer, confirm }] of Object.entries(OPERATIONS)) {
+  for (const [name, { start, sheetOf, value, first, confirm }] of Object.entries(OPERATIONS)) {
     const app = boot({
       document: undefined,
       extraFiles: ['App_Js_04_Reflection.html', 'App_Js_07_PdfImport.html', 'App_Js_10_Settings.html', 'App_Js_15_DataProtection_Core.html'],
@@ -136,8 +136,9 @@ test('まとめて書きかえる操作は、確かめを開いたときの学�
     if (timetable) timetable.handlers.ok({ success: true, data: [] });
     await settle();
     app.run(`applyMultiClassState(${JSON.stringify(now('2組'))});`);
+    if (first) { decide(first); await settle(); }
     if (confirm) app.run(confirm);
-    else decide(answer || { isConfirmed: true, value });
+    else decide({ isConfirmed: true, value });
     await settle();
     assert.equal(calls(app, name).length, 1, name);
     assert.equal(sheetOf(last(app, name).args), 'データベース', `${name}：確かめのあとで切り替わった学級に書きます`);

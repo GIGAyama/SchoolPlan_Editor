@@ -258,8 +258,8 @@ export function createSwal(doc, setTimer) {
   swal.close = () => finish({ isConfirmed: false, isDismissed: true });
   /** 決定のボタンを押す。value は、選んだもの・打ったもの */
   swal.confirm = value => finish({ isConfirmed: true, isDismissed: false, value });
-  /** もう1つのボタン（denyButtonText）を押す */
-  swal.deny = () => finish({ isConfirmed: false, isDenied: true, isDismissed: false, value: false });
+  /** もう1つのボタン（denyButtonText）を押す。value は、preDeny の答え */
+  swal.deny = (value = false) => finish({ isConfirmed: false, isDenied: true, isDismissed: false, value });
   swal.fire = options => {
     const replaced = swal.answer; // 置きかえられる箱の答えは、次の箱が出てから届く
     if (swal.popup) swal.popup.remove();
