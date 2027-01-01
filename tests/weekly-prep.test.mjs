@@ -6,6 +6,7 @@
 //   ・書く前の週に、いつでも戻せる
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { fireTrigger } from './helpers/gas-runtime.mjs';
 import { copyOf, outsideWorld, EMAIL, PLAN, UNITS } from './helpers/outside-changes.mjs';
 
@@ -183,6 +184,99 @@ test('文字の入っているマスは、どの列でも、空白だけでも�
   }
 });
 
+/**
+ * 下準備の n 回目の通信のすぐ前に、edit をする。先生が、ちょうどその時に、シートへ直接書いたことにする。
+ * @returns {Object} requests は通信の数。writeAt は、そのうち週案に書いた通信が何回目か
+ */
+function editDuring(from, n, edit) {
+  const w = january(from);
+  let requests = 0;
+  let writeAt = -1;
+  w.world.google.failNext = (url, options) => {
+    if (/values:batchUpdate/.test(url) && options.payload.includes(PLAN)) writeAt = requests;
+    if (requests++ === n) edit(w);
+    w.world.now += 1000;
+    return null;
+  };
+  const result = w.run();
+  w.world.google.failNext = null;
+  return { w, result, requests, writeAt };
+}
+
+test('下準備の途中でシートに直接書いた文字は、どの時に書いても消えない。復元ポイントにも入る', () => {
+  const from = january();
+  from.save({ mail: false });
+  const typed = [['2027/01/18', '行事', '保護者会'], ['2027/01/18', '学習内容3', '社会のめあて'], ['2027/01/19', '宿題', '先生の宿題'], ['2027/01/20', '1校時', '図書']];
+  const blank = w => `${w.rowOf('2027/01/21') + 1},${w.column(PLAN, '宿題') + 1}`; // ここには、何も見えていない数式を書く
+  const type = w => {
+    typed.forEach(cell => w.put(...cell));
+    w.sheet(PLAN).formulas = { ...w.sheet(PLAN).formulas, [blank(w)]: '=IF(Z1="","",Z1)' };
+  };
+  const typedOnly = january(from);
+  type(typedOnly);
+  const { requests } = editDuring(from, -1);
+  assert.ok(requests > 10);
+  for (let n = 0; n < requests; n++) {
+    const { w, result, writeAt } = editDuring(from, n, type);
+    assert.equal(result.ok, true, result.message);
+    // 書く通信と重なったときだけは、下準備が入れるマスに書いた文字は、残らない（シートには「空なら書く」という命令が無い）
+    (n === writeAt ? typed.slice(0, 2) : typed).forEach(([date, header, text]) => (
+      assert.equal(w.get(date, header), text, `${n}回目の通信の前に書いた「${text}」が消えました`)));
+    if (n !== writeAt) assert.ok(w.sheet(PLAN).formulas[blank(w)], `${n}回目の通信の前に書いた数式が消えました`);
+    if (n >= writeAt) continue;
+    assert.deepEqual([w.subjects('2027/01/18'), w.subjects('2027/01/20')], [['', '', '', '', '', ''], ['図書', '', '', '', '', '']],
+      `${n}回目: 書いてある日に、時間割を入れています`);
+    assert.equal(result.filled.find(line => line.startsWith('1/20')), '1/20(水) 宿題');
+    w.ok('restoreWeekSnapshotFromWeb', w.ok('listRestorePointsFromWeb', 10).items.find(item => item.label === '次の週の下準備の前').id);
+    assert.deepEqual(w.texts(PLAN), typedOnly.texts(PLAN), `${n}回目: 復元ポイントに、書いた文字が入っていません`);
+  }
+});
+
+test('下準備の途中でシートの行が増えても、ちがう日には書かない', () => {
+  const from = january();
+  [['2027/01/17', '行事', '地域の清掃'], ['2027/01/19', '行事', '保護者会'], ['2027/01/20', '放課後', '職員会議']].forEach(cell => from.put(...cell));
+  from.save({ mail: false });
+  const plan = w => ['15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25'].map(day => w.day('2027/01/' + day));
+  const usual = editDuring(from, -1);
+  for (let n = 0; n < usual.requests; n++) {
+    const { w, writeAt } = editDuring(from, n, one => one.sheet(PLAN).grid.splice(one.rowOf('2027/01/10'), 0, []));
+    if (n !== writeAt) assert.deepEqual(plan(w), plan(usual.w), `${n}回目の通信の前に行を足すと、週案がこわれます`);
+  }
+});
+
+test('下準備の途中で何度も書きかえられたら、何も入れずに、できなかったと知らせる', () => {
+  const w = january();
+  w.save();
+  let count = 0;
+  w.world.google.failNext = () => { w.put('2027/01/20', '放課後', `打ちかけ${++count}`); return null; };
+  const result = w.run();
+  w.world.google.failNext = null;
+  assert.equal(result.ok, false);
+  assert.match(result.message, /準備しているあいだに、週案が書きかえられたので、何も入れていません/);
+  assert.deepEqual([w.day('2027/01/18'), Object.keys(w.day('2027/01/20'))], [{}, ['放課後']]);
+  assert.deepEqual(w.mails().map(mail => mail.subject), ['【週案】来週の下準備ができませんでした']);
+});
+
+test('何も見えていない数式のマスにも、入れない（消すと、復元ポイントでは戻せないため）', () => {
+  const w = january();
+  const formulas = w.sheet(PLAN).formulas = w.sheet(PLAN).formulas || {};
+  const formula = (date, header, text) => { formulas[`${w.rowOf(date) + 1},${w.column(PLAN, header) + 1}`] = text; };
+  formula('2027/01/18', '宿題', '=IF(Z1="","",Z1)');
+  formula('2027/01/18', '学習内容1', '=IF(Z1="","",Z1)');
+  formula('2027/01/19', '6校時', '=IF(Z1="","",Z1)');
+  formula('2027/01/20', '宿題', '=ARRAYFORMULA(IF(Z2:Z="","",Z2:Z))'); // 下の日まで、1つの数式で出している
+  w.saveWeek(days => { days[0].periods[0].subject = '国語'; }, '2027/01/18');
+  w.save({ mail: false });
+  const before = { ...formulas };
+  const result = w.run();
+  assert.deepEqual(w.sheet(PLAN).formulas, before, '数式が消えています');
+  assert.deepEqual([w.get('2027/01/18', '宿題'), w.get('2027/01/18', '持ち物')], ['', 'なふだ'], '同じ日の、ほかの欄には入る');
+  assert.deepEqual([w.get('2027/01/18', '単元1'), w.get('2027/01/18', '学習内容1')], ['', ''], '単元だけが入ることもない');
+  assert.deepEqual(w.subjects('2027/01/19'), ['', '', '', '', '', ''], '1コマでも数式がある日には、時間割を入れない');
+  assert.deepEqual([w.get('2027/01/20', '宿題'), w.get('2027/01/21', '宿題')], ['', '']);
+  assert.match(result.gaps[0], /^1\/18\(月\) 単元（1校時）、宿題$/);
+});
+
 test('1コマでも書いてある日には、時間割を入れない（5時間の日は5時間のまま）', () => {
   const w = january();
   ['国語', '算数', '理科', '理科', '図工'].forEach((subject, i) => w.put('2027/01/19', `${i + 1}校時`, subject));
@@ -243,22 +337,73 @@ test('冬休みの週には入れない。全部が休みの週は、メール�
   assert.equal(all.world.mails.length, 0);
 });
 
-test('行事のことばから、休みの日かどうかを読む', () => {
+test('行事のことばから、休みの日かどうかを読む。迷うときは、休みと見る', () => {
   const w = january();
   w.save({ mail: false });
   const off = ['振替休業日', '振替休日', '代休', '運動会の代休', '臨時休校', '開校記念日', '創立記念日', '学校閉庁日', '学級閉鎖（1組）',
     '開港記念日', '県民の日', '冬季休業', '休み', 'お休み', '朝会\n学校休み', '全校はお休み', '冬休み（〜1/20）', '休日', '入試のため休み',
-    '運動会の振りかえ休み', '大雪で休み！'];
+    '運動会の振りかえ休み', '大雪で休み！', '休', '（休）', '臨休', '三連休', '臨時休み（大雪）', '学校はお休みです', 'おやすみ', '休みの日', '午後休み',
+    '午前中休み', '大会中休み', '３日間休み', '朝会\n休み', '秋休み前半', '休業日（休み明けは22日）', '給食なし・休み', '卒業式 1〜4年休み', '運動会の振替', '振替（運動会）',
+    '振り替え', 'ふりかえ休日', '運動会のふりかえ', 'ふりかえ（運動会）', '振りかえ日', '土曜授業の振替', '運動会の繰り替え', '学校閉庁', '学校閉校日', '１年閉鎖',
+    '児童登校なし（職員研修）', '授業無し', '授業はありません', '児童は登校しません', '登校しない日', '学校のない日', '授業休止', '開校記念', '開校記念日 研修会',
+    '創立１５０周年記念日', '市民の日', '祝日', '（祝）', '自宅学習', '自宅学習 休み', '在宅学習', '家庭学習日', '家庭学習期間', '家庭学習（全学年）', '年末年始', 'ＧＷ',
+    'ゴールデンウィーク'];
   const school = ['', '昼休み なわとび大会', '中休み 読み聞かせ', '20分休み 図書室開放', '休み時間の使い方', 'クラブ休み', 'ことばの教室休み',
-    '夏休み作品展', '冬休み明けテスト', '休業前の集会', '休日参観', '土曜授業の振替授業', '休けい所づくり', '都道府県の学習'];
+    '夏休み作品展', '冬休み明けテスト', '休業前の集会', '休日参観', '土曜授業の振替授業', '休けい所づくり', '都道府県の学習',
+    'ひるやすみ たてわり遊び', '業間休み 長なわ', '中間休み', '長休み', '部活動休み', '委員会 休み', '給食休み', '水泳休み', '朝学習休み', '朝の会 休み',
+    '朝休み・大休み・行間休みの遊び', 'なかやすみ、やすみじかんのやくそく', '３校時後の中休み', '朝読書休み・朝会休み・集会休み・練習休み',
+    'SC休み・支援員休み・図書室休み・通級休み・学童休み', '担任休み・教頭 休み・補充学習 休み・放課後学習休み', 'ＡＬＴ休み', 'スクールカウンセラーお休み', '図書ボランティア休み', '教育実習休み', '専科休み', '担任の先生はお休み', '校長 休み', '夏休み前集会',
+    '夏休み直前個人面談', '学級閉鎖解除', '長期休業中の課題配付', '冬休みのしおり配付', '夏休みの宿題と、夏休み自由研究の提出',
+    '冬休み図書の貸出、冬休み読書の記録、夏休みの計画', '冬休みのくらし、冬休み生活表、夏休み事前指導', 'ゴールデンウイークの思い出', 'ＧＷ明け集会', '年末年始の過ごし方', '図書館休館', 'プール休止',
+    '休暇村で宿泊学習', '産休の先生の離任式', '開校記念集会', '開校記念日の集会', '創立１５０周年記念運動会',
+    '開校記念児童集会・開校記念全校朝会・創立記念音楽会・創立記念祝賀会・創立記念式典・開校記念行事・県民の日献立', '県民の日給食', '振り替え授業・繰り替え授業',
+    '休日授業参観・休日学校公開・休憩スペースづくり', '時の記念日', '１学期のふりかえり',
+    '２学期をふりかえって', 'くりかえし練習', '家庭学習週間', '学級GWT', '祝 卒業', '自然教室 閉校式'];
+  const days = ['2027/01/18', '2027/01/19', '2027/01/20', '2027/01/21', '2027/01/22'];
   for (const [events, isOff] of [[off, true], [school, false]]) {
-    for (const event of events) {
+    for (let i = 0; i < events.length; i += days.length) {
       const one = copyOf(w);
-      one.put('2027/01/20', '行事', event);
+      const five = events.slice(i, i + days.length);
+      five.forEach((event, day) => one.put(days[day], '行事', event));
       one.ok('prepareNextWeekFromWeb', PLAN);
-      assert.equal(one.get('2027/01/20', '1校時'), isOff ? '' : '算数', event || '（空）');
+      five.forEach((event, day) => assert.equal(one.get(days[day], '1校時') === '', isOff, event || '（空）'));
     }
   }
+});
+
+test('カードとマニュアルに書いてある「休みのことば」は、どれも休みと読む', () => {
+  for (const file of ['App.html', 'MANUAL.md', 'docs/manual/manual.md', 'README.md']) {
+    const words = /休みのことば（([^）]+) など）/.exec(fs.readFileSync(file, 'utf8'))[1].split('・');
+    assert.ok(words.length >= 10, file);
+    for (let i = 0; i < words.length; i += 5) {
+      const w = january();
+      const five = words.slice(i, i + 5);
+      five.forEach((word, day) => w.put(`2027/01/${18 + day}`, '行事', word));
+      assert.equal(w.press(PLAN).result.off.length, five.length, `${file}: ${five.join('・')}`);
+    }
+  }
+});
+
+test('休みと見たわけには、休みのことばだけを出す（行事の文は、メールに写さない）', () => {
+  const w = january();
+  ['面談（児童A）のあと、運動会の振替休業日', '児童Aの転出、学校はお休みです', '児童A 授業なし'].forEach((event, i) => w.put(`2027/01/${18 + i}`, '行事', event));
+  w.save();
+  assert.deepEqual(w.run().off, ['1/18(月) 行事に「振替休業日」', '1/19(火) 行事に「休み」', '1/20(水) 行事に「授業なし」']);
+  assert.ok(!w.mails()[0].body.includes('児童A'));
+});
+
+test('行事に休みのようなことばがあるのに、学校のある日と読んで時間割を入れた日は、知らせる', () => {
+  const w = january(); // どの日にも、授業はまだ書いていない
+  w.put('2027/01/19', '行事', '避難訓練');
+  w.put('2027/01/20', '行事', '委員会休み');
+  w.save();
+  const notes = w.run().notes.filter(note => note.includes('休みの日なら'));
+  assert.deepEqual(notes, ['1/20(水) は、授業が1つも書いていなかったので、固定時間割を入れました。休みの日なら、消して、行事に「代休」などと書いてください。']);
+
+  const written = january(); // 1日だけ書いてあれば、ほかの日を、1日ずつ名前で知らせる
+  written.put('2027/01/18', '1校時', '国語');
+  written.save();
+  assert.match(written.run().notes[0], /^1\/19\(火\)、1\/20\(水\)、1\/21\(木\)、1\/22\(金\) は、授業が1つも書いていなかった/);
 });
 
 test('続けて動いても、2回目は何も書かない。復元ポイントもメールも増えない', () => {
@@ -390,6 +535,32 @@ test('ほかの書きこみが動いていたら、少し待って、もう一�
   assert.deepEqual(busy.texts(PLAN), before);
   assert.equal(busy.world.locks.user.get(EMAIL), 'ほかの画面', 'ほかの画面のロックを外しています');
   assert.equal(busy.mails()[0].subject, '【週案】来週の下準備ができませんでした');
+});
+
+test('待つあいだに学級を切り替えたら、新しい学級に入れる。オフにしたら、何もしない', () => {
+  const whileWaiting = (w, act) => {
+    w.world.locks.user.set(EMAIL, 'ほかの画面');
+    w.world.onSleep = () => { w.world.locks.user.delete(EMAIL); act(); };
+    return w.run();
+  };
+  const w = january();
+  w.ok('setMultiClassEnabledFromWeb', true);
+  const second = w.ok('addClassFromWeb', '2組', 4).classes[1].sheetName;
+  w.ok('switchActiveClassFromWeb', PLAN);
+  w.save();
+  const first = w.texts(PLAN);
+  assert.match(whileWaiting(w, () => w.ok('switchActiveClassFromWeb', second)).message, /「2組」の1\/18\(月\) からの週に、5日分を入れました/);
+  assert.deepEqual(w.texts(PLAN), first, '待つ前に開いていた学級に入れています');
+
+  for (const owner of [undefined, 'ほかの画面']) { // ほかの書きこみが終わらなくても、オフにしてあれば「できませんでした」とは知らせない
+    const off = january();
+    off.save();
+    const before = off.texts(PLAN);
+    const turnOff = () => { off.save({ enabled: false }); if (owner) off.world.locks.user.set(EMAIL, owner); };
+    assert.equal(whileWaiting(off, turnOff), null, 'オフにしたのに、結果が残っています');
+    assert.deepEqual(off.texts(PLAN), before);
+    assert.deepEqual([off.world.mails.length, off.world.locks.user.get(EMAIL)], [0, owner]);
+  }
 });
 
 test('複数学級：いま開いている学級の週案だけに入れる', () => {

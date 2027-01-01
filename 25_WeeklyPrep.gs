@@ -9,9 +9,10 @@
  *
  * ■ 先生の見ていない所で動くので、守ること
  * - はじめはオフ。先生が設定で「保存」を押すまで、トリガーは作りません。
- * - 文字の入っているマスには書きません（マスに入れる所は weeklyPrepPut_ だけです）。
+ * - 文字や数式の入っているマスには書きません（マスに入れる所は weeklyPrepPut_ だけです）。
  * - 休みの日には入れません。迷うときは休みと見て、入れなかったことを知らせます。
  * - 書くものがあるときだけ、復元ポイント「次の週の下準備の前」を作ってから書きます。
+ *   書く直前に週案を読み直し、途中で先生がシートに書いていたら、新しい中身でやり直します。
  *   続けて2回動いても、2回目は何もしません。
  * - AI は呼びません。送るのは、先生本人へのメールだけです。
  */
@@ -27,13 +28,28 @@ const WEEKLY_PREP_USUAL_MAX_ = 150;
 /** トリガーの曜日（ScriptApp.WeekDay）。並びは日曜が 0。 */
 const WEEKLY_PREP_WEEKDAYS_ = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
 
+/** 行事の文のうち、「この日は休み」と読むことば。「休」の字があれば、どれも休みと読みます。 */
+const WEEKLY_PREP_OFF_WORDS_ = new RegExp([
+  '(?:[振繰]り?|ふり)(?:替え?|かえ(?=休|日|$|[ 、。・()\\n]))(?:休[業み]?)?日?', // 振替休業日・運動会の振替
+  '[代振臨連全]?休(?:業日?|[校日み園講])?',
+  '閉庁日?|閉校日|閉鎖|(?:登校|授業|学校)[はもがの]?(?:[な無][しい]|しない|しません|ありません)',
+  '(?:開校|開港|創立)(?:[0-9]+周年)?の?記念日?|[都道府県市区町村]民の日|祝日|^\\(?祝\\)?$',
+  '(?:自宅|在宅)学習|家庭学習(?:日|期間|(?=$|[ 、。・()\\n]))|年末年始|GW(?![A-Z])|ゴールデンウ[ィイ]ーク'
+].join('|'));
+
 /**
- * 行事の文のうち、「この日は休み」と読むことば。「〜のため休み」「全校休み」のような「休み」も、休みと読みます。
- * 「昼休み」「クラブ休み」「休み時間」「夏休み明けのテスト」「休業前の集会」は、休みと読みません。
+ * 「休み」などとあっても、学校はある日のことば。休みのことばは、これを消した残りからさがします。
+ * ここに無いことばは、迷うときなので、休みと読みます（学校のある日なら、先生は「休みと見た日」の知らせで気づける）。
  */
-const WEEKLY_PREP_OFF_WORDS_ = new RegExp('休業(?!前|明け)|休校|代休|振休|振替休[業日み]?|(?:学級|学年|学校)閉鎖|閉庁日'
-  + '|(?:開校|開港|創立)記念日|[都道府県]民の日'
-  + '|(?:^|[\\s、。・（(はおでめのえ校年員日春夏秋冬])(休[み日])(?=$|[\\s、。・！!／/※（()）〜～])');
+const WEEKLY_PREP_SCHOOL_WORDS_ = new RegExp([
+  '休み(?:時間|じかん)|(?:昼|ひる|朝|長|大|[0-9十]分|業間|行間|中間|なか)の?休み|(?:^|[ 、。・()\\nのは後])中休み', // 「午前中休み」は休み
+  '(?:クラブ|部活動?|委員会|給食|水泳|プール|(?:朝|補充|放課後)学習|読書|朝の会|朝会|集会|練習|ALT|SC|カウンセラー|支援員|ボランティア'
+    + '|実習生?|専科|教室|図書[室館]|通級|学童|先生|担任|[校会]長|教頭)[ はもがの]{0,2}(?:お?休み|休止)',
+  '(?:休[み業校日]?|閉鎖|年末年始|GW|ゴールデンウ[ィイ]ーク)(?:直?前(?!半)|明け|解除'
+    + '|(?:中?の)?(?:作品|課題|宿題|自由研究|図書|読書|しおり|計画|過ごし方|くらし|生活|思い出|事前))',
+  '休日の?(?:授業|学校)?(?:参観|公開)|休(?:憩|けい|館|暇村)|[産育病]休|[振繰]り?替え?の?授業',
+  '(?:記念日?|民の日)の?(?:児童|全校|運動|音楽|祝賀)?(?:集会|朝会|会|式典?|行事|給食|献立)'
+].join('|'), 'g');
 
 /** 結果に残す「気をつけること」の数と、1つの長さ。結果は、プロパティ1つ（9KBまで）に入れます。 */
 const WEEKLY_PREP_NOTES_MAX_ = 8;
@@ -161,7 +177,7 @@ function weeklyPrepTurnOff_() {
 
 /** [トリガー実行] 毎週の下準備。設定がオフなら、何もしません。 */
 function prepareNextWeek() {
-  if (weeklyPrepSettings_().enabled) weeklyPrepRun_(false);
+  weeklyPrepRun_(false);
 }
 
 /**
@@ -183,8 +199,9 @@ function weeklyPrepMonday_() {
  * ロックを取って下準備をし、メールで知らせて、結果を覚えます。例外は投げません。
  * @param {boolean} manual ボタンから動かしたか
  * @param {string} [shownSheetName] 画面に出ている学級のシート名
- * @returns {Object} 結果。ok, message, monday, filled（入れた所）, gaps（まだ空いている所）,
- *   off（休みと見て入れなかった日）, notes（気をつけること）, mail（'sent' ／ 'failed' ／ 送らなければ ''）
+ * @returns {?Object} 結果。ok, message, monday, filled（入れた所）, gaps（まだ空いている所）,
+ *   off（休みと見て入れなかった日）, notes（気をつけること）, mail（'sent' ／ 'failed' ／ 送らなければ ''）。
+ *   設定がオフなのにトリガーが動いたとき（ロックを待つあいだにオフにしたときも）は null
  */
 function weeklyPrepRun_(manual, shownSheetName) {
   const monday = weeklyPrepMonday_();
@@ -197,9 +214,14 @@ function weeklyPrepRun_(manual, shownSheetName) {
       Utilities.sleep(manual ? 3000 : 60000);
       locked = lock.tryLock(manual ? 10000 : 60000);
     }
-    if (!locked) throw new Error('ほかの保存や書きこみが終わらなかったので、できませんでした。少し待ってから、もう一度お試しください。');
     tRereadUserProps_(); // 待つあいだに、ほかの画面で学級や設定が変わったかもしれない
-    result = weeklyPrepFill_(monday, weeklyPrepSettings_(), manual, shownSheetName);
+    const settings = weeklyPrepSettings_();
+    if (!manual && !settings.enabled) return null;
+    if (!locked) throw new Error('ほかの保存や書きこみが終わらなかったので、できませんでした。少し待ってから、もう一度お試しください。');
+    const fill = () => weeklyPrepFill_(monday, settings, manual, shownSheetName);
+    const filled = fill() || fill(); // 途中で週案が変わっていたら、新しい中身で、もう一度だけ
+    if (!filled) throw new Error('準備しているあいだに、週案が書きかえられたので、何も入れていません。少し待ってから、もう一度お試しください。');
+    result = filled;
   } catch (e) {
     logError('weeklyPrepRun_', e);
     result.message = describeAuthError_(e, '次の週の下準備').substring(0, 400);
@@ -216,7 +238,10 @@ function weeklyPrepRun_(manual, shownSheetName) {
   return result;
 }
 
-/** その週（monday から7日間）の空いている所に入れます。ロックを取ってから呼ぶこと。できないときは例外を投げます。 */
+/**
+ * その週（monday から7日間）の空いている所に入れます。ロックを取ってから呼ぶこと。できないときは例外を投げます。
+ * @returns {?Object} 結果。書く直前に、その週の中身が変わっていたら、何も書かずに null
+ */
 function weeklyPrepFill_(monday, settings, manual, shownSheetName) {
   const dates = p2WeekDateStrings_(monday);
   const ss = getSs_();
@@ -227,13 +252,11 @@ function weeklyPrepFill_(monday, settings, manual, shownSheetName) {
   const sheet = getDbSheet_(ss);
   if (!sheet) throw new Error(dbSheetMissingMessage_());
 
-  p2PrefetchWeek_(sheet, dates);
-  const cols = scanDbHeaderForSheet_(sheet);
-  p2AssertWritableSchema_(cols, sheet.getName());
-  const rowState = p2LoadWeekRows_(sheet, cols, dates);
+  const week = weeklyPrepRead_(ss, sheet, dates);
+  const { cols, rowState } = week;
 
   const result = { ok: true, message: '', filled: [], gaps: [], off: [], notes: [] };
-  const days = weeklyPrepDays_(settings, sheet, cols, rowState.rowByDate, dates, result);
+  const days = weeklyPrepDays_(settings, sheet, week, dates, result);
   const open = days.filter(day => day.open);
   if (settings.timetable) result.notes.push(...weeklyPrepPutTimetable_(open, cols));
   if (settings.units) result.notes.push(...weeklyPrepPutUnits_(ss, days, cols));
@@ -263,8 +286,9 @@ function weeklyPrepFill_(monday, settings, manual, shownSheetName) {
   } catch (e) {
     throw new Error(`元に戻すための復元ポイントを作れなかったので、何も入れていません（${e.message}）。`);
   }
-  changed.forEach(day => keys.forEach(key => p2SetRowValue_(before(day), cols, key, p2Cell_(day.row, cols, key))));
-  p2WriteChangedWeekRows_(sheet, cols, rowState, changed.map(day => rowState.rowNumberByDate.get(day.date)), keys);
+  if (weeklyPrepRead_(ss, sheet, dates).mark !== week.mark) return null;
+  ocWritePlanCells_(sheet, cols, [].concat(...changed.map(day => keys.filter(key => isNew(day, key)).map(key => (
+    { dateStr: day.date, rowNumber: rowState.rowNumberByDate.get(day.date), key: key, value: p2Cell_(day.row, cols, key) })))));
   invalidateUnitProgressCache_();
   p3RecordAudit_('WEEK_PREPARE', 'week', monday, `次の週の下準備 (${changed.length}日)`,
     { snapshotId: snapshotId, changedDates: changed.map(day => day.date).join(' ') }, null, 'prepare_' + Utilities.getUuid());
@@ -273,16 +297,38 @@ function weeklyPrepFill_(monday, settings, manual, shownSheetName) {
   return result;
 }
 
+/**
+ * その週の行を読みます。週案のシートは、ここでまるごと読み、進み具合や先の週の計算にも、同じ読みこみを使います。
+ * 書く直前にもう一度読み、mark がちがえば、そのあいだに先生がシートに書いています（ロックは、シートへ直接書く人を止めない）。
+ * @returns {{cols: Object, rowState: Object, isTyped: function(string, string): boolean, mark: string}}
+ *   isTyped(日付, 列) は、数式の結果が出るマスなら false（ocTypedCells_）。mark は、その週の行と中身の印
+ */
+function weeklyPrepRead_(ss, sheet, dates) {
+  const title = sheet.getName();
+  const typed = ocTypedCells_(ss.readSheets_([title], { render: 'FORMULA' })[0]);
+  ss.readSheets_([title]); // 文字は、あとに読む。数式を読むあいだに書かれた文字も、ここで分かる
+  const cols = scanDbHeaderForSheet_(sheet);
+  p2AssertWritableSchema_(cols, title);
+  const rowState = p2LoadWeekRows_(sheet, cols, dates);
+  const isTyped = (date, key) => typed(rowState.rowNumberByDate.get(date), cols[key]);
+  const cell = (date, key) => [p2Text_(p2Cell_(rowState.rowByDate.get(date), cols, key)), isTyped(date, key)];
+  const mark = ocSignature_([cols, dates.map(date => [rowState.rowNumberByDate.get(date), ocKeys_().map(key => cell(date, key))])]);
+  return { cols: cols, rowState: rowState, isTyped: isTyped, mark: mark };
+}
+
 // ===================================================
 // ===== 入れてよい日 =====
 // ===================================================
 
 /**
  * 次の週の1日ずつについて、入れてよい日かどうかを決めます。入れない日は、わけを result の off か gaps に足します。
- * @returns {Array<{date: string, index: number, label: string, row: ?Array, open: boolean}>}
+ * @param {Object} week weeklyPrepRead_ の結果
+ * @returns {Array<{date: string, index: number, label: string, row: ?Array, isTyped: function(string): boolean, open: boolean}>}
  *   row はその日の行の写し（ここに入れてから、変わったマスだけを書く）。index は月曜が 0
  */
-function weeklyPrepDays_(settings, sheet, cols, rowByDate, dates, result) {
+function weeklyPrepDays_(settings, sheet, week, dates, result) {
+  const cols = week.cols;
+  const rowByDate = week.rowState.rowByDate;
   const holidays = weeklyPrepHolidays_(dates);
   const vacations = vacationPeriods_(fiscalYearOf_(dates[0]));
   const lost = weeklyPrepLostDays_(sheet, cols, rowByDate, dates);
@@ -290,7 +336,8 @@ function weeklyPrepDays_(settings, sheet, cols, rowByDate, dates, result) {
 
   const days = dates.map((date, index) => {
     const row = rowByDate.get(date);
-    const day = { date: date, index: index, label: p2DateLabels_([date]), row: row ? row.slice() : null, open: false };
+    const day = { date: date, index: index, label: p2DateLabels_([date]), row: row ? row.slice() : null,
+      isTyped: key => week.isTyped(date, key), open: false };
     if (index > 4 && !weeklyPrepPeriods_(day, cols).some(p => p.subject)) return day; // 土日は、授業を入れてある日だけ
     const off = weeklyPrepOffReason_(date, p2Text_(p2Cell_(row, cols, 'EVENT')), holidays, vacations);
     if (fiscalYearOf_(date) !== settings.fiscalYear) left.newYear.push(date);
@@ -337,8 +384,15 @@ function weeklyPrepOffReason_(date, event, holidays, vacations) {
   if (holidays[date]) return holidays[date];
   const vacation = vacations.find(period => period.start <= date && date <= period.end);
   if (vacation) return vacation.name;
-  const word = event.match(WEEKLY_PREP_OFF_WORDS_);
-  return word ? `行事に「${word[1] || word[0]}」` : '';
+  const word = weeklyPrepOffWord_(event, WEEKLY_PREP_SCHOOL_WORDS_);
+  return word ? `行事に「${word}」` : '';
+}
+
+/** 行事の文にある、休みのことば（無ければ空）。except を渡すと、それにあたることばは、先に消しておきます。 */
+function weeklyPrepOffWord_(event, except) {
+  const text = event.normalize('NFKC').replace(/やすみ/g, '休み');
+  const rest = except ? text.replace(except, ' ') : text;
+  return (rest.trim().match(WEEKLY_PREP_OFF_WORDS_) || [''])[0];
 }
 
 /**
@@ -368,9 +422,17 @@ function weeklyPrepPeriods_(day, cols) {
   return [1, 2, 3, 4, 5, 6].map(n => ({ subject: text('PERIOD' + n), unit: text('UNIT' + n), content: text('CONTENT' + n) }));
 }
 
-/** マスが空いているときだけ入れます。空白や改行だけでも、文字があれば触りません。 */
+/**
+ * マスが空いているか。空白や改行だけでも、文字があれば空いていません。
+ * 何も見えていない数式も、空きではありません（消すと、復元ポイントからは戻せない）。
+ */
+function weeklyPrepIsEmpty_(day, cols, key) {
+  return p2Text_(p2Cell_(day.row, cols, key)) === '' && day.isTyped(key);
+}
+
+/** マスが空いているときだけ入れます。 */
 function weeklyPrepPut_(day, cols, key, text) {
-  if (text && p2Text_(p2Cell_(day.row, cols, key)) === '') p2SetRowValue_(day.row, cols, key, text);
+  if (text && weeklyPrepIsEmpty_(day, cols, key)) p2SetRowValue_(day.row, cols, key, text);
 }
 
 /**
@@ -381,16 +443,18 @@ function weeklyPrepPutTimetable_(open, cols) {
   const table = getTimetableData_();
   const free = getTimetableFreeData_();
   const empty = open.filter(day => table[day.index] && table[day.index].slice(2).some(Boolean)
-    && !weeklyPrepPeriods_(day, cols).some(p => p.subject || p.unit || p.content));
+    && [1, 2, 3, 4, 5, 6].every(n => ['PERIOD', 'UNIT', 'CONTENT'].every(key => weeklyPrepIsEmpty_(day, cols, key + n))));
   empty.forEach(day => {
     DB_TIMETABLE_WRITE_KEYS_.forEach((key, i) => weeklyPrepPut_(day, cols, key, table[day.index][i]));
     DB_TIMETABLE_FREE_KEYS_.forEach((key, i) => {
       if (free[day.index][i]) weeklyPrepPut_(day, cols, key, markFreeContent_(''));
     });
   });
-  // ほかの日は先生が書いてあるのに空いていた日は、わざと空けてある休みの日かもしれない
-  if (empty.length === 0 || empty.length === open.length) return [];
-  return [`${p2DateLabels_(empty.map(day => day.date))} は、授業が1つも書いていなかったので、固定時間割を入れました。`
+  // ほかの日は先生が書いてあるのに空いていた日は、わざと空けてある休みの日かもしれない。
+  // 行事に「休み」などとあるのに、学校のある日と読んだ日（「クラブ休み」など）も、読みちがいかもしれない
+  const doubtful = empty.length < open.length ? empty : empty.filter(day => weeklyPrepOffWord_(p2Text_(p2Cell_(day.row, cols, 'EVENT'))));
+  if (doubtful.length === 0) return [];
+  return [`${doubtful.map(day => day.label).join('、')} は、授業が1つも書いていなかったので、固定時間割を入れました。`
     + '休みの日なら、消して、行事に「代休」などと書いてください。'];
 }
 
@@ -401,8 +465,8 @@ function weeklyPrepPutTimetable_(open, cols) {
 function weeklyPrepPutUnits_(ss, days, cols) {
   const week = days.map(day => ({
     date: day.date, found: !!day.row,
-    periods: weeklyPrepPeriods_(day, cols).map(p => {
-      const fillable = day.open && !p.unit && !p.content;
+    periods: weeklyPrepPeriods_(day, cols).map((p, i) => {
+      const fillable = day.open && weeklyPrepIsEmpty_(day, cols, 'UNIT' + (i + 1)) && weeklyPrepIsEmpty_(day, cols, 'CONTENT' + (i + 1));
       // 入れないコマのうち、単元の書いてあるコマは進み具合に数える。ほかのコマは、教科を消して計算から外す
       return { subject: fillable || parseUnitProgress_(p.unit) ? p.subject : '', unit: p.unit, content: p.content, fillable: fillable };
     })

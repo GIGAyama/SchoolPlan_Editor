@@ -108,6 +108,30 @@ test('はじめはオフ。直して「保存」を押すと、そのとおり�
   assert.equal(app.$('wpEnabled').checked, false);
 });
 
+test('直してまだ保存していないあいだは、「保存」のとなりに、そう出す', async () => {
+  const app = boot();
+  await app.answer();
+  const form = app.$('wpForm');
+  assert.match(app.$('wpUnsaved').parentElement.querySelectorAll('button').at(-1).textContent, /保存$/, '「保存」のとなりにありません');
+  const change = (id, checked) => { // 先生がチェックをさわる（input と change が出る）
+    app.$(id).checked = checked;
+    app.run(form.getAttribute('oninput'));
+    app.run(form.getAttribute('onchange'));
+    return app.$('wpUnsaved').textContent;
+  };
+  assert.equal(app.$('wpUnsaved').textContent, '');
+  assert.equal(change('wpEnabled', true), 'まだ保存していません');
+  assert.equal(change('wpEnabled', false), '', '元に戻したら、消える');
+  change('wpEnabled', true);
+  await app.press(' 保存');
+  assert.equal(app.$('wpUnsaved').textContent, 'まだ保存していません', '保存が終わるまでは、まだ保存していない');
+  await app.answer();
+  assert.equal(app.$('wpUnsaved').textContent, '');
+  // チェックを外しただけでは、毎週の下準備は止まらない。そのことが分かるように出す
+  assert.equal(change('wpEnabled', false), 'まだ保存していません');
+  assert.equal(app.w.world.triggers.filter(item => item.handler === 'prepareNextWeek').length, 1);
+});
+
 test('「今すぐ…」は、出ている学級を添えて頼み、結果をカードに出す', async () => {
   const app = boot();
   await app.answer();

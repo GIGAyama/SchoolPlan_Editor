@@ -1062,11 +1062,12 @@
                     <div class="integration-body">
                         <p style="font-size:0.85rem; color:var(--text-sub); margin:0;">
                             毎週きまった曜日に、次の週の<strong>空いている所だけ</strong>を、ひとりでに入れます。書いてある文字は変えません。AI は使いません。<br>
-                            祝日と長期休業の日、行事に「代休」「休業」などと書いてある日には入れません。<strong>授業のない日は、行事にそう書いておいてください。</strong>
+                            祝日と長期休業の日、行事に休みのことば（休み・休業・休校・代休・振替・閉鎖・閉庁・開校記念日・県民の日・登校なし など）がある日には入れません。<strong>授業のない日は、行事にこのどれかを書いておいてください。</strong>「昼休み」「クラブ休み」「振替授業」などの日は、学校のある日と見ます。
                             <span id="wpClassNote" hidden><br>複数学級モードのときは、動いたときに開いている学級の週案だけに入れます。</span>
                             <br>Classroom への自動投稿を使っているときは、ここで入れた予定・宿題・持ち物も、そのまま投稿されます。
                         </p>
-                        <fieldset id="wpForm" disabled style="display:flex; flex-direction:column; gap:12px;">
+                        <fieldset id="wpForm" disabled oninput="showWeeklyPrepUnsaved()" onchange="showWeeklyPrepUnsaved()"
+                            style="display:flex; flex-direction:column; gap:12px;">
                             <label style="gap:8px; margin:0; font-size:0.9rem; font-weight:600; cursor:pointer;">
                                 <input type="checkbox" id="wpEnabled" style="flex-shrink:0;"> 毎週、ひとりでに準備する
                             </label>
@@ -1113,9 +1114,12 @@
                                 <button type="button" class="btn btn-outline" onclick="runWeeklyPrepNow(this)"><span
                                         class="material-symbols-outlined fs-6" aria-hidden="true"
                                         style="vertical-align:text-bottom;">fast_forward</span> 今すぐ次の週を準備する</button>
-                                <button type="button" class="btn btn-primary" onclick="saveWeeklyPrep(this)"><span
-                                        class="material-symbols-outlined fs-6" aria-hidden="true"
-                                        style="vertical-align:text-bottom;">save</span> 保存</button>
+                                <span style="display:flex; gap:10px; align-items:center;">
+                                    <span id="wpUnsaved" role="status" style="color:var(--warning-text); font-size:0.85rem; font-weight:600;"></span>
+                                    <button type="button" class="btn btn-primary" onclick="saveWeeklyPrep(this)"><span
+                                            class="material-symbols-outlined fs-6" aria-hidden="true"
+                                            style="vertical-align:text-bottom;">save</span> 保存</button>
+                                </span>
                             </div>
                         </fieldset>
                         <div id="wpResult"

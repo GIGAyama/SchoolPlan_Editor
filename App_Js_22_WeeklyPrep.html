@@ -31,6 +31,13 @@
         return weeklyPrepSaved_ !== null && JSON.stringify(readWeeklyPrep_()) !== weeklyPrepSaved_;
     }
 
+    /** 直してまだ保存していないことを、「保存」のとなりに出します（チェックを外しただけでは、毎週の下準備は止まらない）。 */
+    function showWeeklyPrepUnsaved() {
+        var box = document.getElementById('wpUnsaved');
+        var text = hasUnsavedWeeklyPrep() ? 'まだ保存していません' : '';
+        if (box.textContent !== text) box.textContent = text; // 1文字打つたびに読み上げない
+    }
+
     /** 曜日・時刻の選択肢と、曜日ごとの欄をつくります。 */
     function buildWeeklyPrepForm_(textMax) {
         var option = function (value, label) { return '<option value="' + value + '">' + label + '</option>'; };
@@ -127,6 +134,7 @@
                     showToast('error', 'エラー: ' + res.error);
                 } else {
                     weeklyPrepSaved_ = JSON.stringify(settings);
+                    showWeeklyPrepUnsaved();
                     showToast('success', res.message);
                 }
                 loadMyTriggers();
