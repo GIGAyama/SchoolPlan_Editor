@@ -80,6 +80,7 @@ class TinyElement {
     return node;
   }
   remove() { detach(this); }
+  removeChild(child) { detach(child); return child; }
   contains(other) {
     for (let node = other; node; node = node.parentNode) if (node === this) return true;
     return false;
@@ -242,7 +243,7 @@ const CLOSING_MS = 150;
  * @param {function(Function, number)} setTimer setTimeout（didOpen は、本物と同じく少しあとに呼ばれる）
  */
 export function createSwal(doc, setTimer) {
-  const swal = { asked: [], popup: null, answer: null };
+  const swal = { asked: [], popup: null, answer: null, confirmButton: doc.createElement('button') };
   /** 答えはすぐに届き、箱は閉じる動きが終わってから消える（それまでは開いていることになっている）。 */
   const finish = result => {
     const { popup, answer } = swal;
@@ -255,9 +256,16 @@ export function createSwal(doc, setTimer) {
   };
   swal.isVisible = () => !!swal.popup;
   swal.getPopup = swal.getHtmlContainer = () => swal.popup;
+  swal.getConfirmButton = () => swal.confirmButton;
   swal.close = () => finish({ isConfirmed: false, isDismissed: true });
-  /** 決定のボタンを押す。value は、選んだもの・打ったもの */
-  swal.confirm = value => finish({ isConfirmed: true, isDismissed: false, value });
+  /** 外側を触る（'backdrop'）か、Esc を押す（'esc'）。閉じてよいかは、ダイアログが決める */
+  swal.leave = how => {
+    const { allowEscapeKey = true, allowOutsideClick = true } = swal.asked.at(-1);
+    const canLeave = how === 'esc' ? allowEscapeKey : allowOutsideClick;
+    if (typeof canLeave === 'function' ? canLeave() : canLeave) finish({ isConfirmed: false, isDismissed: true, dismiss: how });
+  };
+  /** 決定のボタンを押す（押せなくしてあれば、何も起きない）。value は、選んだもの・打ったもの */
+  swal.confirm = value => { if (!swal.confirmButton.disabled) finish({ isConfirmed: true, isDismissed: false, value }); };
   /** もう1つのボタン（denyButtonText）を押す。value は、preDeny の答え */
   swal.deny = (value = false) => finish({ isConfirmed: false, isDenied: true, isDismissed: false, value });
   swal.fire = options => {
@@ -270,6 +278,8 @@ export function createSwal(doc, setTimer) {
     popup.innerHTML = options.html || '';
     doc.body.appendChild(popup);
     swal.popup = popup;
+    swal.confirmButton = doc.createElement('button'); // ダイアログごとに、新しいボタンになる
+    if (options.willOpen) options.willOpen(popup);
     popup.focus();
     if (options.didOpen) setTimer(() => options.didOpen(popup), 0);
     // すぐ続きへ進む約束（本物は次の機会に進む。検査を読みやすくするため）

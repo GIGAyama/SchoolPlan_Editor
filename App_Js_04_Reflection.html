@@ -409,6 +409,10 @@
             .deferReflection(dateStr, sheetName);
     }
 
+    // まだシートに入っていない文の数。どちらかが残っているうちは、シートにあるのは、先生が直す前の文
+    var savingReflections_ = 0; // 送って、答えを待っている振り返り
+    var unsavedTexts_ = 0;      // 保存できず、もう一度出すことになっている文（offerUnsavedText_）
+
     /**
      * 保存できなかった文をもう一度出して、保存し直せるようにします。
      * 書いた画面はもう閉じているので、知らせるだけでは、打った文が消えてしまう。
@@ -418,6 +422,7 @@
      */
     function offerUnsavedText_(title, message, text, save, current) {
         showToast('error', title + 'を保存できませんでした');
+        unsavedTexts_++;
         var offer = function () {
             Swal.fire({
                 icon: 'error',
@@ -442,9 +447,10 @@
                 },
                 preConfirm: function () { return document.getElementById('unsavedText').value; }
             }).then(function (res) {
-                if (res.isConfirmed) save(res.value);
                 // 先生が閉じたのでなければ、ほかのダイアログに置きかわった。文が消えないよう、そのあとでもう一度出す
-                else if (res.isDismissed && !res.dismiss) whenNoDialog_(offer);
+                if (res.isDismissed && !res.dismiss) { whenNoDialog_(offer); return; }
+                unsavedTexts_--;
+                if (res.isConfirmed) save(res.value);
             });
         };
         whenNoDialog_(offer);
@@ -463,24 +469,29 @@
                 function (again) { saveReflectionAndFollowUp(dateStr, again, status, sheetName, known); }, current);
         };
         showToast('info', '振り返りを保存しています...');
-        runAfterSave_()
-            .withSuccessHandler(function (res) {
-                if (!res.success) { failed(res.error, res.current); return; }
-                showToast('success', '振り返りを保存しました');
-                // 待つあいだに学級を切り替えたなら、いまの学級の週には写さない
-                if (!isShownClass_(sheetName)) return;
-                applyReflectionLocal(dateStr, text, status);
-                refreshReflectionBadge();
+        savingReflections_++;
+        // 答えが来ないままなら、保存できなかったものとして、打った文をもう一度出す
+        var answered = p2Within_(SAVE_ANSWER_MS, function (res) {
+            savingReflections_--;
+            if (!res) res = { error: 'サーバーから返事がありませんでした。' };
+            if (!res.success) { failed(res.error, res.current); return; }
+            showToast('success', '振り返りを保存しました');
+            // 待つあいだに学級を切り替えたなら、いまの学級の週には写さない
+            if (!isShownClass_(sheetName)) return;
+            applyReflectionLocal(dateStr, text, status);
+            refreshReflectionBadge();
 
-                if (!res.weekComplete) return;
-                if (res.summaryMissing) {
-                    STATE.hasApiKey = res.hasApiKey;
-                    offerWeekSummary_(res.mondayStr, sheetName, res.lessonDays);
-                } else if (res.summary) {
-                    showToast('info', 'この週の振り返りがすべて完了しました（作成済みの週まとめを保持しています）');
-                }
-            })
-            .withFailureHandler(function (e) { failed('通信エラー: ' + e.message); })
+            if (!res.weekComplete) return;
+            if (res.summaryMissing) {
+                STATE.hasApiKey = res.hasApiKey;
+                offerWeekSummary_(res.mondayStr, sheetName, res.lessonDays);
+            } else if (res.summary) {
+                showToast('info', 'この週の振り返りがすべて完了しました（作成済みの週まとめを保持しています）');
+            }
+        });
+        runAfterSave_()
+            .withSuccessHandler(answered)
+            .withFailureHandler(function (e) { answered({ error: '通信エラー: ' + e.message }); })
             .saveDailyReflection(dateStr, text, status, sheetName, knownTexts);
     }
 
@@ -628,17 +639,35 @@
 
     /** その週の振り返りがそろったとき、週まとめをどうするかを一度だけたずねます。 */
     function offerWeekSummary_(mondayStr, sheetName, lessonDays) {
+        var isJustSaved = !isDialogOpen_();
         whenNoDialog_(function () {
             // 待つあいだに、先生が「振り返り」の画面から作りはじめたかもしれない
             if (!isShownClass_(sheetName) || settledSummaries_[p2WeekCacheKey(mondayStr, sheetName)]) return;
-            askWeekSummary_(mondayStr, sheetName, { total: lessonDays, done: lessonDays });
+            // 小さい画面では、上に出る知らせが、たずねる文にかぶる。保存してすぐなら、そのことも、たずねる画面で知らせる
+            if (isJustSaved) _toasts.filter(function (toast) { return /^振り返りを保存/.test(toast.message); }).forEach(dismissToast_);
+            askWeekSummary_(mondayStr, sheetName, { total: lessonDays, done: lessonDays, isJustSaved: isJustSaved });
         });
+    }
+
+    /**
+     * 先生が書いたものが、すべてシートに入るのを待ちます。AIへ送るのはシートの文なので、待たずに頼むと、
+     * 消したはずの名前が送られてしまう。
+     * @returns {Promise<boolean>} 入ったら true。入れられなければ、わけを知らせて false
+     */
+    async function waitAllWritten_() {
+        if (!(await saveAllFirst_('weekly-summary'))) return false;
+        if (savingReflections_) showToast('info', '書いた内容を、先に保存しています...');
+        while (savingReflections_) await new Promise(function (resolve) { setTimeout(resolve, 500); });
+        if (!unsavedTexts_) return true;
+        showToast('error', 'まだ保存できていない文があるため、AIへ送りませんでした。保存できてから、もう一度お試しください。');
+        return false;
     }
 
     /**
      * 週まとめをどう作るかをたずねます。振り返りには子どものことが書いてあるので、AIへ送るのは、
      * ここで先生が「AIで下書きする」を押したときだけ。ここを通らずに regenerateWeeklySummary を呼ばないこと。
-     * @param {{total: number, done: number}} progress その週の振り返りの進みぐあい（total が0なら、分からない）
+     * @param {{total: number, done: number, isJustSaved: ?boolean}} progress その週の振り返りの進みぐあい（total が0なら、分からない）。
+     *     いま保存したばかりなら isJustSaved
      * @param {string} [typed] 週まとめの画面から来たときに、そこに書いてあった文。やめたら、その文のまま画面へ戻す
      */
     async function askWeekSummary_(mondayStr, sheetName, progress, typed) {
@@ -649,19 +678,19 @@
 
         var lines = [];
         if (progress.total) {
-            lines.push(escHtml(mondayStr.slice(5)) + ' の週' + (isDone
+            lines.push((progress.isJustSaved ? '保存しました。' : '') + escHtml(mondayStr.slice(5)) + ' の週' + (isDone
                 ? 'は、' + progress.total + '日分の振り返りがそろっています。'
                 : 'で振り返りが終わっているのは、' + progress.total + '日のうち' + progress.done + '日です。'));
         }
         if (canDraft) {
-            lines.push('「AIで下書きする」を押すと、この週の行事・授業の内容・'
+            lines.push('「AIで下書きする」を押すと、' + (hasUnsavedChanges() ? '編集中の週案を保存してから、' : '') + 'この週の行事・授業の内容・'
                 + (isDone ? progress.total + '日分の振り返り' : 'いままでに書いた振り返り') + 'を、Google の AI（Gemini）へ送ります。'
                 + (typed ? 'いまの文は、AIの下書きに置きかわります。' : ''));
             lines.push('<strong>子どもの名前や、だれのことか分かる書き方があれば、先に消してください。</strong>');
         } else {
             lines.push('AIの下書きは、「設定」で Gemini APIキーを入れると使えます。');
         }
-        if (!isEditing) lines.push('「あとで」を押しても、「振り返り」のボタンから、いつでも作れます。');
+        if (!isEditing) lines.push('「あとで」を押しても、この週を表示して「振り返り」のボタンを押せば、いつでも作れます。');
 
         var res = await Swal.fire({
             title: isEditing ? 'AIで下書きしますか？' : '週のまとめを作りますか？',
@@ -675,11 +704,28 @@
             denyButtonColor: '#5f6368',
             showCancelButton: true,
             cancelButtonText: isEditing ? '戻る' : 'あとで',
-            focusCancel: true // うっかり Enter を押しても、送らない
+            focusCancel: true, // うっかり Enter を押しても、送らない
+            willOpen: function () {
+                // 開いた直後は押せない。週案を押しているところへ、ひとりでに開くことも、ボタンを2回続けて押すこともある
+                var send = Swal.getConfirmButton();
+                send.disabled = true;
+                setTimeout(function () { send.disabled = false; }, 700);
+            }
         });
-        if (res.isConfirmed) regenerateWeeklySummary(mondayStr, !isDone, sheetName, typed);
-        else if (res.isDenied) showWeeklySummaryModal(mondayStr, '', false, sheetName);
-        else if (isEditing) whenNoDialog_(function () { showWeeklySummaryModal(mondayStr, typed, false, sheetName); });
+        if (res.isConfirmed) {
+            if (await waitAllWritten_()) regenerateWeeklySummary(mondayStr, !isDone, sheetName, typed);
+            else leaveDraft_(mondayStr, sheetName, typed);
+        } else if (res.isDenied) {
+            showWeeklySummaryModal(mondayStr, '', false, sheetName);
+        } else if (isEditing) {
+            whenNoDialog_(function () { showWeeklySummaryModal(mondayStr, typed, false, sheetName, true); });
+        }
+    }
+
+    /** AIの下書きができなかったとき。まだ無いので、そろったときに、またたずねる。打ってあった文は、もとの画面に戻す。 */
+    function leaveDraft_(mondayStr, sheetName, typed) {
+        delete settledSummaries_[p2WeekCacheKey(mondayStr, sheetName)];
+        if (typed) whenNoDialog_(function () { showWeeklySummaryModal(mondayStr, typed, false, sheetName, true); });
     }
 
     /** AIが作った週まとめを開きます（保存はもう済んでいる。学級を切り替えていたら、いまの学級へ保存しないよう開かない）。 */
@@ -709,9 +755,15 @@
     /**
      * 週まとめの表示・編集モーダル。
      * @param {string} [sheetName] どの学級の週か。省けば、いま出ている学級
+     * @param {boolean} [isUnsaved] summary は、打ったままで、まだ保存していない文か
      */
-    async function showWeeklySummaryModal(mondayStr, summary, generatedNow, sheetName) {
+    async function showWeeklySummaryModal(mondayStr, summary, generatedNow, sheetName, isUnsaved) {
         sheetName = sheetName || expectedClassSheetName();
+        // 打った文があれば、外側を触っても、Esc を押しても閉じない（だまって消えてしまう）
+        var canLeave = function () {
+            var box = document.getElementById('weekSummaryEdit');
+            return box.value === (isUnsaved ? '' : box.defaultValue);
+        };
         var res = await Swal.fire({
             icon: generatedNow ? 'success' : undefined,
             title: generatedNow ? '週の報告が完成しました' : '週のまとめ（報告）',
@@ -727,6 +779,8 @@
             denyButtonColor: '#137746',
             showCancelButton: true,
             cancelButtonText: '閉じる',
+            allowOutsideClick: canLeave,
+            allowEscapeKey: canLeave,
             didOpen: function () { if (!summary) document.getElementById('weekSummaryEdit').focus(); }, // すぐ書きはじめられるように
             preConfirm: function () { return document.getElementById('weekSummaryEdit').value; },
             preDeny: function () { return document.getElementById('weekSummaryEdit').value; }
@@ -746,29 +800,27 @@
      */
     function regenerateWeeklySummary(mondayStr, force, sheetName, typed) {
         var failed = function (message) {
-            delete settledSummaries_[p2WeekCacheKey(mondayStr, sheetName)]; // まだ無いので、そろったときに、またたずねる
             showToast('error', message);
-            if (typed) whenNoDialog_(function () { showWeeklySummaryModal(mondayStr, typed, false, sheetName); });
+            leaveDraft_(mondayStr, sheetName, typed);
         };
         settleSummary_(mondayStr, sheetName);
         showToast('info', 'AIが週まとめを作成しています...');
         runAfterSave_()
             .withSuccessHandler(function (res) {
-                if (!isShownClass_(sheetName)) {
-                    // ここで開くと、前の学級のまとめを、いまの学級へ保存してしまう
-                    showToast('info', '学級を切り替えたため、作成した週まとめは開きませんでした。元の学級で、もう一度作成してください。');
-                    return;
-                }
-                if (res.success) {
-                    applyWeekSummaryLocally_(mondayStr, res.summary, sheetName);
-                    showNewWeekSummary_(mondayStr, res.summary, sheetName);
-                } else if (res.incomplete) {
+                var isShown = isShownClass_(sheetName);
+                if (res.incomplete && isShown) {
                     // そろったと知らせたあとで、ほかの端末が直していた。いまの進みぐあいで、たずね直す
                     whenNoDialog_(function () {
                         askWeekSummary_(mondayStr, sheetName, { total: res.progress.totalLessonDays, done: res.progress.doneDays }, typed);
                     });
-                } else {
+                } else if (!res.success) {
                     failed('週まとめの生成に失敗: ' + res.error);
+                } else if (!isShown) {
+                    // ここで開くと、前の学級のまとめを、いまの学級へ保存してしまう
+                    showToast('info', '学級を切り替えたため、作成した週まとめは開きませんでした。元の学級で、もう一度作成してください。');
+                } else {
+                    applyWeekSummaryLocally_(mondayStr, res.summary, sheetName);
+                    showNewWeekSummary_(mondayStr, res.summary, sheetName);
                 }
             })
             .withFailureHandler(function (e) { failed('通信エラー: ' + e.message); })
