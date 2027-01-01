@@ -312,6 +312,8 @@ npm run quality        # 静的検査 + テスト（CI と同じ）
 ├── App_Css_06_OutsideChanges.html # UIスタイルシート: アプリの外で変わった所の帯と確認画面
 ├── App_Css_07_LowScreen.html # UIスタイルシート: 低い画面（横向きのスマホなど）で、週案の表に高さをゆずる
 ├── App_Css_08_PhonePortrait.html # UIスタイルシート: スマホの縦画面で、上のボタンを1行にまとめ、週案の表に高さをゆずる
+├── App_Fonts.html       # [生成物] 本文の書体（Zen Maru Gothic）
+├── App_GigaLinks.html   # [生成物] 画面から「つかいかた」「利用規約」などへつなぐリンク
 ├── Vendor_Bootstrap.html # [生成物] Bootstrap 5 の CSS
 ├── Vendor_Icons.html     # [生成物] Material Symbols / Bootstrap Icons のサブセット
 ├── Vendor_Sweetalert.html # [生成物] SweetAlert2
