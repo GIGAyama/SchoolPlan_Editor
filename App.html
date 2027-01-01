@@ -1049,6 +1049,83 @@
                 </div>
             </div>
 
+            <!-- 次の週の下準備（画面は App_Js_22_WeeklyPrep.html、サーバーは 25_WeeklyPrep.gs）。
+                 先生の見ていない所で動くので、何を入れて何を入れないかと、前回どうなったかを、ここで見えるようにする。
+                 読みこむまでは押せないようにしておく（はじめの値のまま保存して、書いてあるものを消さないため）。 -->
+            <div style="padding: 0 20px 20px;">
+                <div class="integration-section">
+                    <div class="integration-header">
+                        <span class="integration-icon"><span
+                                class="material-symbols-outlined fs-6" aria-hidden="true">auto_fix_high</span></span>
+                        <span class="integration-title">次の週の下準備（毎週ひとりでに）</span>
+                    </div>
+                    <div class="integration-body">
+                        <p style="font-size:0.85rem; color:var(--text-sub); margin:0;">
+                            毎週きまった曜日に、次の週の<strong>空いている所だけ</strong>を、ひとりでに入れます。書いてある文字は変えません。AI は使いません。<br>
+                            祝日と長期休業の日、行事に「代休」「休業」などと書いてある日には入れません。<strong>授業のない日は、行事にそう書いておいてください。</strong>
+                            <span id="wpClassNote" hidden><br>複数学級モードのときは、動いたときに開いている学級の週案だけに入れます。</span>
+                            <br>Classroom への自動投稿を使っているときは、ここで入れた予定・宿題・持ち物も、そのまま投稿されます。
+                        </p>
+                        <fieldset id="wpForm" disabled style="display:flex; flex-direction:column; gap:12px;">
+                            <label style="gap:8px; margin:0; font-size:0.9rem; font-weight:600; cursor:pointer;">
+                                <input type="checkbox" id="wpEnabled" style="flex-shrink:0;"> 毎週、ひとりでに準備する
+                            </label>
+                            <div style="display:flex; gap:16px; flex-wrap:wrap;">
+                                <label style="font-size:0.8rem; color:var(--text-sub);">曜日
+                                    <select id="wpWeekday"
+                                        style="display:block; margin-top:4px; padding:6px 8px; border:1px solid var(--border); border-radius:4px; font-size:0.85rem;"></select>
+                                </label>
+                                <label style="font-size:0.8rem; color:var(--text-sub);">時刻
+                                    <select id="wpHour"
+                                        style="display:block; margin-top:4px; padding:6px 8px; border:1px solid var(--border); border-radius:4px; font-size:0.85rem;"></select>
+                                </label>
+                            </div>
+                            <fieldset style="display:flex; flex-direction:column;">
+                                <legend style="font-size:0.85rem; font-weight:600; margin:0;">入れるもの</legend>
+                                <label style="gap:8px; margin:0; font-size:0.85rem; cursor:pointer;">
+                                    <input type="checkbox" id="wpTimetable" style="flex-shrink:0;">
+                                    <span>固定時間割（1校時から6校時まで、何も書いていない日だけ）</span>
+                                </label>
+                                <label style="gap:8px; margin:0; font-size:0.85rem; cursor:pointer;">
+                                    <input type="checkbox" id="wpUnits" style="flex-shrink:0;">
+                                    <span>単元・学習内容（「単元自動入力」と同じ計算で、空いているコマだけ）</span>
+                                </label>
+                                <label style="gap:8px; margin:0; font-size:0.85rem; cursor:pointer;">
+                                    <input type="checkbox" id="wpUsual" style="flex-shrink:0;">
+                                    <span>いつもの朝学習・宿題・持ち物（1校時に予定がある日の、空いている欄だけ）</span>
+                                </label>
+                            </fieldset>
+                            <details>
+                                <summary style="padding:12px 0; cursor:pointer; font-size:0.85rem; font-weight:600; color:var(--primary-text);">いつもの朝学習・宿題・持ち物を書く</summary>
+                                <p style="font-size:0.8rem; color:var(--text-sub); margin:0;">
+                                    曜日ごとに、いつも同じものを書いておきます。何も書かない欄には、何も入れません。
+                                </p>
+                                <div id="wpUsualTexts">
+                                    <!-- JSで動的に生成 -->
+                                </div>
+                            </details>
+                            <label style="gap:8px; margin:0; font-size:0.85rem; cursor:pointer;">
+                                <input type="checkbox" id="wpMail" style="flex-shrink:0;">
+                                <span>入れた所と、まだ空いている所を、自分あてのメールで知らせる</span>
+                            </label>
+                            <p id="wpVacations" style="font-size:0.8rem; color:var(--text-sub); margin:0;"></p>
+                            <div style="display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap;">
+                                <button type="button" class="btn btn-outline" onclick="runWeeklyPrepNow(this)"><span
+                                        class="material-symbols-outlined fs-6" aria-hidden="true"
+                                        style="vertical-align:text-bottom;">fast_forward</span> 今すぐ次の週を準備する</button>
+                                <button type="button" class="btn btn-primary" onclick="saveWeeklyPrep(this)"><span
+                                        class="material-symbols-outlined fs-6" aria-hidden="true"
+                                        style="vertical-align:text-bottom;">save</span> 保存</button>
+                            </div>
+                        </fieldset>
+                        <div id="wpResult"
+                            style="padding:12px; border:1px solid var(--border); border-radius:8px; background:var(--surface-2); font-size:0.85rem; line-height:1.7;">
+                            読み込み中...
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <!-- 自動実行（トリガー）の状況。
                  script.scriptapp で作られたトリガーが「いま自分のアカウントに何個あるか」を
                  見えるようにし、その場で解除もできるようにする。 -->
@@ -1181,7 +1258,8 @@
                     </div>
                     <div class="integration-body">
                         <p style="font-size:0.8rem;color:var(--text-sub);margin-bottom:12px">
-                            長期休業期間を設定し、それを除外した全週に固定時間割を一括転記します。
+                            長期休業期間を設定し、それを除外した全週に固定時間割を一括転記します。<br>
+                            「期間を保存」を押すと、日付だけを保存します。「次の週の下準備」も、この期間には何も入れません。
                         </p>
                         <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:12px;">
                             <div class="vacation-card">
@@ -1204,9 +1282,12 @@
                             </div>
                         </div>
                         <div
-                            style="display:flex; gap:10px; justify-content:flex-end; margin-top:16px; align-items:center;">
+                            style="display:flex; gap:10px; justify-content:flex-end; margin-top:16px; align-items:center; flex-wrap:wrap;">
                             <span id="bulkTransferStatus"
                                 style="flex:1; font-size:0.8rem; color:var(--text-sub);"></span>
+                            <button class="btn btn-outline" onclick="saveVacationDates(this)"><span
+                                    class="material-symbols-outlined fs-6" aria-hidden="true"
+                                    style="vertical-align:text-bottom;">save</span> 期間を保存</button>
                             <button class="btn btn-primary d-flex align-items-center gap-1"
                                 onclick="runBulkTransfer()"><span class="material-symbols-outlined">rocket_launch</span>
                                 年間一括転記を実行</button>
@@ -1782,6 +1863,8 @@
     <?!= include('App_Js_20_Background'); ?>
     <!-- 週案の保存（保存待ちに入れて、裏で送る） -->
     <?!= include('App_Js_21_Saving'); ?>
+    <!-- 次の週の下準備（設定のカード） -->
+    <?!= include('App_Js_22_WeeklyPrep'); ?>
 
 </body>
 

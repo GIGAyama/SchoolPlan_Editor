@@ -492,7 +492,7 @@ export const SCENES = [
       {
         kind: 'caption',
         ms: 13000,
-        text: 'Here is the message in the signed-in teacher’s own Gmail inbox. The To field is that same teacher. This reminder is the only email the app can send: there is no recipient list and no other template, and the app cannot read any mail.',
+        text: 'Here is the message in the signed-in teacher’s own Gmail inbox. The To field is that same teacher. The only other email the app can send is an optional weekly note that tells this same teacher what was filled in on next week’s plan. There is no recipient list, and the app cannot read any mail.',
       },
     ],
   },

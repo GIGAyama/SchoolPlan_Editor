@@ -68,7 +68,7 @@
 | **シーン5：Google ピッカー** | `drive.file` の per-file モデルを、Google が推奨する導線そのもの（ピッカー）で見せるため。「アプリが作ったファイルしか触れない」だけでなく「利用者が選んだファイルだけが見える」ことまで示す |
 | **シーン6：Drive のファイルとごみ箱** | 「書き込み・削除がアカウント側に反映される」ことの証明を、スプレッドシート内部だけでなく**Drive のファイル一覧とごみ箱**でも示すため |
 | **シーン9の投稿2種類** | `classroom.announcements` の全体像は「本文だけの投稿」と「Drive のファイルを添付した投稿」の2つ。片方だけだと追加質問が来る |
-| **シーン10の一覧の中身** | トリガーは5種類（リマインダー／Classroom 自動投稿／指導計画 PDF／行事予定 PDF／不要トリガーの整理）。一覧に何が並ぶのかを字幕で説明する |
+| **シーン10の一覧の中身** | トリガーは6種類（リマインダー／Classroom 自動投稿／次の週の下準備／指導計画 PDF／行事予定 PDF／不要トリガーの整理）。一覧に何が並ぶのかを字幕で説明する |
 
 ---
 
@@ -368,7 +368,7 @@
 > Teachers can enable a daily reminder for their unfinished tasks.
 > Setting the delivery time creates a time-based trigger, which requires the script.scriptapp scope.
 > The script.send_mail scope sends that reminder, and userinfo.email identifies the signed-in teacher so the message goes to that same teacher and no one else.
-> Here is the message in the signed-in teacher's own Gmail inbox. The To field is that same teacher. This reminder is the only email the app can send: there is no recipient list and no other template, and the app cannot read any mail.
+> Here is the message in the signed-in teacher's own Gmail inbox. The To field is that same teacher. The only other email the app can send is an optional weekly note that tells this same teacher what was filled in on next week's plan. There is no recipient list, and the app cannot read any mail.
 
 > ⚠️ 宛先欄が読める状態で映してください。「本人宛にしか送らない」ことの証明になります。
 > Gmail では **受信トレイに届いた状態 → メールを開く → 宛先（To）→ 本文** の順に、それぞれ3秒以上静止します。
@@ -415,12 +415,13 @@
 > 書き込み系スコープに求められる **source account impact**（アカウント側への反映）を、
 > この一覧の増減で示します。シーン8・9 で2つ登録したので、ここに並んでいるはずです。
 
-**アプリが作るトリガーは次の5種類**（一覧に出る名前）：
+**アプリが作るトリガーは次の6種類**（一覧に出る名前）：
 
 | 名前 | いつ作られるか |
 |---|---|
 | タスクのリマインダーメール | 利用者がリマインダーを有効にしたとき（シーン8） |
 | Classroom への予定の自動投稿 | 利用者が投稿時刻を設定したとき（シーン9） |
+| 次の週の下準備 | 利用者が「毎週、ひとりでに準備する」を有効にしたとき |
 | 指導計画 PDF の読み取り（バックグラウンド） | PDF 取り込み中だけ。終わると自動で消える |
 | 行事予定 PDF の読み取り（バックグラウンド） | 同上 |
 | 不要な自動実行の自動整理 | 毎晩1回。役目を終えたトリガーを片づける |

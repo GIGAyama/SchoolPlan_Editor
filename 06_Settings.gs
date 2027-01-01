@@ -15,6 +15,12 @@ const SP_KEY_GEMINI_MODEL_NAME  = 'sp_geminiModelName';
 // 通常は OAuth トークンから自動で求めて覚える（03_PdfProcessing.gs の getPickerAppId_）。
 // 自動で求められない環境では、この値を手で設定すると使われる。
 const SP_KEY_PICKER_APP_ID      = 'sp_pickerAppId';
+// 次の週の下準備（25_WeeklyPrep.gs）。どれも JSON で、1つの値が 9KB まで入る
+const SP_KEY_WEEKLY_PREP        = 'sp_weeklyPrep';
+const SP_KEY_WEEKLY_PREP_USUAL  = 'sp_weeklyPrepUsual';   // 曜日ごとの、いつもの朝学習・宿題・持ち物
+const SP_KEY_WEEKLY_PREP_RESULT = 'sp_weeklyPrepResult';  // さいごの結果
+// 長期休業の期間（「年間一括転記」の欄。02_Database.gs）
+const SP_KEY_VACATION_DATES     = 'sp_vacationDates';
 
 
 
