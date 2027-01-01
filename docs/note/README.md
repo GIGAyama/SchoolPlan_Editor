@@ -127,7 +127,7 @@ curl -sI https://schoolplan-editor.giga-school.com/note/images/01-week-plan.png 
 | ごみ箱は30日 | `13_DataProtection.gs` の `P3_TRASH_RETENTION_DAYS_` |
 | ドライブへのアクセスは `drive.file` | `appsscript.json` の `oauthScopes` |
 | 祝日データの更新間隔は25日 | `07_WebApp.gs` の `HOLIDAY_REFRESH_INTERVAL_DAYS` |
-| 許可が必要なアドレス | `docs/index.html`（script.google.com）、`docs/CNAME`（schoolplan-editor.giga-school.com）、`App.html`（apis.google.com）、`08_Gemini.gs`（generativelanguage.googleapis.com） |
+| 許可が必要なアドレス | `docs/index.html` の frame-src（script.google.com と googleusercontent.com）、`docs/CNAME`（schoolplan-editor.giga-school.com）、`App.html`（apis.google.com）、`App_Js_08_Events.html`（drive.google.com）。`08_Gemini.gs` が呼ぶ generativelanguage.googleapis.com は Google のサーバーから出るもので、教室の端末からは出ない |
 | 3年生の標準時数 | `07_WebApp.gs` の `getStandardHoursMaster` |
 
 画面に映っている学級名、単元名、時数、タスクはすべてサンプルです。実在の学校のデータではありません。
