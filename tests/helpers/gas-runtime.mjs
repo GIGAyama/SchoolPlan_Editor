@@ -98,7 +98,9 @@ export function createWorld(options = {}) {
     execSeq: 0,
     executions: [],            // { fn, email, fetches, ok, error }
     beforeReadProps: null,     // 利用者の設定をまとめて読む直前に呼ぶ（例外を投げると、読めなかったことになる）
-    now: null,                 // 固定したいときの「いま」(ms)
+    // 固定したいときの「いま」(ms)。createWorld({ now }) で渡しても、あとから world.now に入れてもよい。
+    // 渡しても黙って捨てていたので、その検査は本物のきょうで動き、年度が変わる4月1日から落ちるところだった。
+    now: options.now == null ? null : new Date(options.now).getTime(),
   });
 }
 

@@ -166,7 +166,9 @@ export class FakeGoogle {
     }
     m = /^(\d{1,2})[/-](\d{1,2})$/.exec(t);
     if (m && +m[1] >= 1 && +m[1] <= 12 && +m[2] >= 1 && +m[2] <= 31) {
-      return { value: serialFromYmd(new Date(Date.now() + JST).getUTCFullYear(), +m[1], +m[2]), format: { type: 'DATE', shown: 'md' } };
+      // 年の無い日付は、本物のシートと同じく「ことし」の日付になる。「ことし」は世界の時計で決める。
+      // パソコンの時計で決めていたので、2026年の時計で動かす検査が、年が明けたとたんに落ちた（2027-01-01）。
+      return { value: serialFromYmd(new Date(this.now() + JST).getUTCFullYear(), +m[1], +m[2]), format: { type: 'DATE', shown: 'md' } };
     }
     m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(t);
     if (m && +m[1] < 24 && +m[2] < 60) return { value: (+m[1] * 3600 + +m[2] * 60 + (+m[3] || 0)) / 86400, format: { type: 'TIME' } };

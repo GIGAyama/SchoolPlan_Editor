@@ -6,7 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorld, callFunction, createTeacher, withRuntime } from './helpers/gas-runtime.mjs';
+import { createWorld, callFunction, createTeacher, serialFromYmd, withRuntime } from './helpers/gas-runtime.mjs';
 
 const TEACHER = 'teacher-a@example.com';
 
@@ -46,6 +46,23 @@ test('足場は日本時間で動く（GAS のスクリプトのタイムゾー�
   const teacher = createTeacher(world, TEACHER);
   const firstDate = teacher.sheet('データベース').grid[1][1];
   assert.equal(firstDate, Math.round(firstDate), '日付の列に時刻の端数が入っている');
+});
+
+test('世界の時計を決めたら、足場ぜんぶがその時計で動く（きょうの日付で結果が変わらない）', () => {
+  // 本物の時計を読む所が足場に残っていると、何も直していないのに、年や年度が変わった日に検査が落ちる。
+  // 2027年の元日に「11/20」の年を本物の「ことし」で決めていて落ち、Apps Script への反映まで止まった。
+  // きょうとは必ず違う年（2024年度）で確かめるので、どの日に走らせても見張れる。
+  const world = createWorld({ now: new Date('2024-08-25T09:00:00+09:00') });
+  const teacher = createTeacher(world, TEACHER);
+
+  // 年間カレンダーは、渡した時計の年度（4月1日をふくむ週の月曜）から始まる
+  const { grid } = teacher.sheet('データベース');
+  assert.equal(grid[1][grid[0].indexOf('日付')], serialFromYmd(2024, 4, 1));
+  // 年の無い日付は、渡した時計の年になる
+  assert.equal(world.google.interpretUserEntered('11/20').value, serialFromYmd(2024, 11, 20));
+  // あとから進めた時計にも、ついてくる
+  world.now = Date.parse('2025-01-01T00:00:00+09:00');
+  assert.equal(world.google.interpretUserEntered('11/20').value, serialFromYmd(2025, 11, 20));
 });
 
 test('末尾が _ の関数は google.script.run から呼べない（本物と同じ）', () => {
