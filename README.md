@@ -267,8 +267,8 @@ npm run quality        # 静的検査 + テスト（CI と同じ）
 
 `npm run build:vendor` には Python の fonttools が要る（`pip install fonttools brotli`）。
 
-本文用の Web フォント（Zen Maru Gothic ほか）だけは Google Fonts のまま。
-これは届かなくても字の形が変わるだけで、端末側フォントを `--font-ui` の後ろに並べてある。
+本文用の Web フォント（Zen Maru Gothic）も `App_Fonts.html` に同梱している（作り直すのは `npm run build:fonts`）。
+入っていない字は、`--font-ui` の後ろに並べてある端末側フォントで出る。
 
 
 ## 📁 ディレクトリ・ファイル構成 (File Structure)
