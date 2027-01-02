@@ -216,6 +216,7 @@ export function bootClient(options = {}) {
     loadAnnualHoursView = function () {};
     loadStandardHours = function () {};
     loadSystemSettings = function () {};
+    loadWeeklyPrep = hasUnsavedWeeklyPrep = function () {};
     goToToday = function () {};
   `, context);
 

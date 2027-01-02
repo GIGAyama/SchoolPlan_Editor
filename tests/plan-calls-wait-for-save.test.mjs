@@ -37,7 +37,7 @@ const NEEDS_ALL_SAVED = ['calculateAutoFillForWebApp', 'batchAutoFillFromWeek', 
   'generateAnnualCalendar', 'applyExtractedEventsFromWeb', 'restoreWeekSnapshotFromWeb', 'clearDatabaseDataProtectedFromWeb',
   'deleteClassProtectedFromWeb', 'setMultiClassEnabledFromWeb', 'linkMyDatabase', 'createMyDatabase', 'unlinkMyDatabase',
   'postScheduleToClassroomFromWeb', 'postHeldScheduleFromWeb', 'closeUnitsAtTaughtHours', 'reopenClosedUnits',
-  'applyUnitRecomposition', 'applyUnitTotalHours', 'repairUnitMasterConsistency'];
+  'applyUnitRecomposition', 'applyUnitTotalHours', 'repairUnitMasterConsistency', 'prepareNextWeekFromWeb'];
 
 /** 週案のシートを名前で開かないので、たどっては見つからないもの（シートごと替える・写しをとる）。 */
 const ON_ALL_SHEETS = ['createFullBackupFromWeb', 'runDailyMaintenanceFromWeb', 'restoreTrashItemFromWeb', 'getMultiClassSettings',

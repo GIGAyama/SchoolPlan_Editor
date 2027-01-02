@@ -1,0 +1,166 @@
+<script>
+    'use strict';
+    // ===================================================
+    // ===== 次の週の下準備（設定のカード。サーバーは 25_WeeklyPrep.gs） =====
+    // ===================================================
+
+    /** 設定の名前と、チェックの欄。 */
+    var WEEKLY_PREP_CHECKS_ = { enabled: 'wpEnabled', timetable: 'wpTimetable', units: 'wpUnits', usual: 'wpUsual', mail: 'wpMail' };
+
+    /** 読みこんだとき・保存したときの、欄の中身。これとちがえば、まだ保存していない。 */
+    var weeklyPrepSaved_ = null;
+
+    function weeklyPrepText_(day, item) { return document.getElementById('wpUsual_' + day + '_' + item); }
+
+    /** 欄の中身を、サーバーへ渡す形にします。 */
+    function readWeeklyPrep_() {
+        var settings = {
+            weekday: Number(document.getElementById('wpWeekday').value),
+            hour: Number(document.getElementById('wpHour').value),
+            usualTexts: [0, 1, 2, 3, 4].map(function (day) {
+                return [0, 1, 2].map(function (item) { return weeklyPrepText_(day, item).value; });
+            })
+        };
+        Object.keys(WEEKLY_PREP_CHECKS_).forEach(function (name) {
+            settings[name] = document.getElementById(WEEKLY_PREP_CHECKS_[name]).checked;
+        });
+        return settings;
+    }
+
+    function hasUnsavedWeeklyPrep() {
+        return weeklyPrepSaved_ !== null && JSON.stringify(readWeeklyPrep_()) !== weeklyPrepSaved_;
+    }
+
+    /** 直してまだ保存していないことを、「保存」のとなりに出します（チェックを外しただけでは、毎週の下準備は止まらない）。 */
+    function showWeeklyPrepUnsaved() {
+        var box = document.getElementById('wpUnsaved');
+        var text = hasUnsavedWeeklyPrep() ? 'まだ保存していません' : '';
+        if (box.textContent !== text) box.textContent = text; // 1文字打つたびに読み上げない
+    }
+
+    /** 曜日・時刻の選択肢と、曜日ごとの欄をつくります。 */
+    function buildWeeklyPrepForm_(textMax) {
+        var option = function (value, label) { return '<option value="' + value + '">' + label + '</option>'; };
+        document.getElementById('wpWeekday').innerHTML = [1, 2, 3, 4, 5, 6, 0].map(function (day) {
+            return option(day, '日月火水木金土'.charAt(day) + '曜日');
+        }).join('');
+        document.getElementById('wpHour').innerHTML = Array.from({ length: 24 }, function (_, hour) { return option(hour, hour + '時ごろ'); }).join('');
+        document.getElementById('wpUsualTexts').innerHTML = [0, 1, 2, 3, 4].map(function (day) {
+            return '<fieldset style="margin-top:12px;"><legend style="font-size:0.85rem; font-weight:600; margin-bottom:4px;">'
+                + '月火水木金'.charAt(day) + '曜日</legend>'
+                + '<div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px;">'
+                + ['朝学習', '宿題', '持ち物'].map(function (label, item) {
+                    return '<label style="font-size:0.8rem; color:var(--text-sub);">' + label
+                        + '<textarea id="wpUsual_' + day + '_' + item + '" rows="2" maxlength="' + textMax + '"'
+                        + ' style="display:block; width:100%; margin-top:4px; padding:6px 8px; border:1px solid var(--border);'
+                        + ' border-radius:4px; font-size:0.85rem; resize:vertical;"></textarea></label>';
+                }).join('') + '</div></fieldset>';
+        }).join('');
+    }
+
+    /** 設定と、さいごの結果を読みこみます。打ちかけの内容があれば、残します。 */
+    function loadWeeklyPrep() {
+        document.getElementById('wpClassNote').hidden = !STATE.multiClass.enabled;
+        var fail = function (message) {
+            if (weeklyPrepSaved_ === null) document.getElementById('wpResult').textContent = '読み込めませんでした。設定の画面を開き直してください。（' + message + '）';
+            else showToast('error', '「次の週の下準備」を読み込めませんでした: ' + message);
+        };
+        google.script.run
+            .withSuccessHandler(function (res) {
+                if (!res || !res.success) { fail((res && res.error) || ''); return; }
+                renderWeeklyPrepResult_(res.result);
+                renderWeeklyPrepVacations_(res.vacations);
+                if (hasUnsavedWeeklyPrep()) return;
+                buildWeeklyPrepForm_(res.usualMax);
+                document.getElementById('wpWeekday').value = String(res.weekday);
+                document.getElementById('wpHour').value = String(res.hour);
+                Object.keys(WEEKLY_PREP_CHECKS_).forEach(function (name) {
+                    document.getElementById(WEEKLY_PREP_CHECKS_[name]).checked = res[name];
+                });
+                res.usualTexts.forEach(function (texts, day) {
+                    texts.forEach(function (text, item) { weeklyPrepText_(day, item).value = text; });
+                });
+                document.getElementById('wpForm').disabled = false;
+                weeklyPrepSaved_ = JSON.stringify(readWeeklyPrep_());
+            })
+            .withFailureHandler(function (e) { fail(e.message); })
+            .getWeeklyPrepSettings();
+    }
+
+    /** これからの長期休業（この日には入れない）を出します。 */
+    function renderWeeklyPrepVacations_(vacations) {
+        var day = function (date) { return date.slice(5).split('/').map(Number).join('/'); };
+        document.getElementById('wpVacations').textContent = '入れない長期休業: ' + (vacations.map(function (period) {
+            return period.name + ' ' + day(period.start) + '〜' + day(period.end);
+        }).join('、') || 'なし') + '。ちがうときは、下の「年間一括転記」の日付を直して「期間を保存」を押してください。';
+    }
+
+    /** さいごの結果を出します。 */
+    function renderWeeklyPrepResult_(result) {
+        var box = document.getElementById('wpResult');
+        box.textContent = '';
+        var add = function (tag, text, parent) {
+            var el = document.createElement(tag);
+            el.textContent = text;
+            (parent || box).appendChild(el);
+            return el;
+        };
+        if (!result) { add('div', 'まだ一度も動いていません。'); return; }
+
+        var head = add('div', 'さいごの結果: ' + formatAutoPostTime(result.at) + (result.manual ? '（ボタン）' : '（ひとりでに）') + '　' + result.message);
+        head.style.fontWeight = '600';
+        if (!result.ok) head.style.color = 'var(--danger-text)';
+        if (result.mail) add('div', result.mail === 'sent' ? '自分あてのメールで知らせました。' : 'メールは送れませんでした。');
+        [['入れた所', result.filled], ['まだ空いている所', result.gaps], ['休みと見て入れなかった日', result.off],
+            ['気をつけること', result.notes]].forEach(function (part) {
+            if (part[1].length === 0) return;
+            add('div', part[0]).style.cssText = 'margin-top:8px; font-weight:600;';
+            var list = add('ul', '');
+            list.style.cssText = 'margin:0; padding-left:1.4em;';
+            part[1].forEach(function (line) { add('li', line, list); });
+        });
+        if (result.filled.length > 0) {
+            add('div', '元に戻すときは、「データ保全・復元」の「復元ポイント一覧」で「次の週の下準備の前」を選びます。').style.marginTop = '8px';
+        }
+    }
+
+    function saveWeeklyPrep(btn) {
+        var settings = readWeeklyPrep_();
+        btn.disabled = true;
+        google.script.run
+            .withSuccessHandler(function (res) {
+                btn.disabled = false;
+                if (!res.success) {
+                    showToast('error', 'エラー: ' + res.error);
+                } else {
+                    weeklyPrepSaved_ = JSON.stringify(settings);
+                    showWeeklyPrepUnsaved();
+                    showToast('success', res.message);
+                }
+                loadMyTriggers();
+            })
+            .withFailureHandler(function (e) { btn.disabled = false; _onCommError(e); })
+            .saveWeeklyPrepSettings(settings);
+    }
+
+    function runWeeklyPrepNow(btn) {
+        if (hasUnsavedWeeklyPrep()) {
+            showToast('warning', 'まだ保存していない変更があります。先に「保存」を押してください。');
+            return;
+        }
+        _runToolAction(btn, {
+            method: 'prepareNextWeekFromWeb', saveFirst: 'weekly-prep', args: [expectedClassSheetName()], busyLabel: '準備中...',
+            confirmTitle: '次の週を準備しますか？',
+            confirmText: '次の週の、空いている所だけに入れます。書いてある文字は変えません。入れる前の内容は、復元ポイントに残します。',
+            confirmButton: '準備する',
+            onDone: function (res) {
+                renderWeeklyPrepResult_(res.result);
+                if (res.result.filled.length > 0) p2InvalidateWeekCache(true);
+            },
+            onFailed: function (msg, mayBeDone) {
+                loadWeeklyPrep(); // できなかったわけを、カードにも出す
+                if (mayBeDone) p2InvalidateWeekCache(true); // 答えだけが届かなかったのかもしれない
+            }
+        });
+    }
+</script>

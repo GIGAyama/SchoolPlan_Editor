@@ -41,6 +41,12 @@ const OPERATIONS = {
     week.days[3].items = '画用紙、のり';
     return w.ok('saveWeeklyPlanData', MONDAY, week.days, week.revision);
   },
+  '次の週の下準備をする': w => {
+    // 次の週（12/28〜）は、はじめから入れてある冬休みの中。授業のある週にしてから動かす
+    w.ok('saveVacationDatesFromWeb', { winterStart: '2027-01-02', winterEnd: '2027-01-03' });
+    w.ok('saveWeeklyPrepSettings', { weekday: 5, hour: 6, timetable: true, units: true, usual: true, usualTexts: [['', '音読', 'なふだ'], ['計算', '', '4-2']] });
+    return w.ok('prepareNextWeekFromWeb', PLAN);
+  },
   '固定時間割を1週に反映する': w => w.ok('applyTimetableToWeek', '2027/01/11'),
   '時間割の年間一括転記': w => w.ok('processBulkTransferWithExclusion', []),
   '単元の一括自動入力': w => w.ok('batchAutoFillFromWeek', MONDAY),

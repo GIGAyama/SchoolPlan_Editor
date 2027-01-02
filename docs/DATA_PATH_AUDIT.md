@@ -20,6 +20,7 @@
 | 画面切替時の自動保存 | `saveWeeklyPlanDataProtected('auto-save')` | 同上 |
 | 固定時間割の週転記 | `applyTimetableToWeek` | 時程・朝学習・1〜6校時 |
 | 固定時間割の年間一括転記 | `processBulkTransferWithExclusion` | 同上（長期休業を除く） |
+| 次の週の下準備 | `prepareNextWeek`（毎週のトリガー） / `prepareNextWeekFromWeb` | 対象週の、空いているマスだけ（時程・朝学習・1〜6校時・単元・学習内容・宿題・持ち物） |
 | 行事予定PDFの反映 | `applyExtractedEventsFromWeb` / `processEventPdf` | 行事・放課後 |
 | 一括自動入力 | `batchAutoFillFromWeek` | 単元・学習内容 |
 | 単元のずらし | `runShiftLessons` | 同上 |

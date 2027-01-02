@@ -92,6 +92,18 @@ test('外部送信先の一覧が、実装で実際に通信している先と�
     'ポリシーに書かれていない外部サービスを呼んでいます');
 });
 
+test('送るメールは、ポリシーに書いた2つだけ（リマインダーと、次の週の下準備の結果）', () => {
+  const senders = fs.readdirSync('.').filter(file => file.endsWith('.gs'))
+    .flatMap(file => (fs.readFileSync(file, 'utf8').match(/MailApp\.sendEmail\(|GmailApp\./g) || []).map(() => file));
+  assert.deepEqual(senders, ['07_WebApp.gs', '25_WeeklyPrep.gs'], 'メールを送る所がふえました。ポリシーの記述も見直してください。');
+  for (const page of [policy, about]) {
+    const row = page.slice(page.indexOf('<code>script.send_mail</code>')).split('</tr>')[0];
+    assert.match(row, /リマインダー/);
+    assert.match(row, /次の週の下準備/);
+    assert.match(row, /本人/);
+  }
+});
+
 test('ボタンからの投稿で AI へ送るという断り書きは、いま開いている学級の学年で決まる', () => {
   // 学級を切り替えても画面の学年が前の学級のままで、1年生の学級なのに断り書きが出ず、
   // 3年生の学級なのに「AIへ送ります」と出ていた。

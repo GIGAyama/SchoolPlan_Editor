@@ -732,11 +732,11 @@ function checkDeploymentIntegrity_() {
   // 新しい .gs を足したらここにも足すこと（tests/load-order.test.mjs が漏れを弾く）。
   const outdated = [];
   if (typeof getDbColumns !== 'function') outdated.push('00_config.gs');
-  if (typeof getTaskData !== 'function') outdated.push('02_Database.gs');
+  if (typeof vacationPeriods_ !== 'function') outdated.push('02_Database.gs');
   if (typeof getPickerAppId_ !== 'function') outdated.push('03_PdfProcessing.gs');
   if (typeof buildMasterIndex_ !== 'function') outdated.push('04_AutoFill.gs');
   if (typeof recordAutoPostResult_ !== 'function') outdated.push('05_Classroom.gs');
-  if (typeof SP_KEY_PICKER_APP_ID === 'undefined') outdated.push('06_Settings.gs');
+  if (typeof SP_KEY_WEEKLY_PREP === 'undefined') outdated.push('06_Settings.gs');
   if (typeof umResolveRow_ !== 'function') outdated.push('07_WebApp.gs');
   if (typeof getGeminiApiUrl_ !== 'function') outdated.push('08_Gemini.gs');
   if (typeof saveWeeklySummary !== 'function') outdated.push('09_Reflection.gs');
@@ -757,6 +757,7 @@ function checkDeploymentIntegrity_() {
   if (typeof getOutsideChangesFromWeb !== 'function') outdated.push('22_OutsideReview.gs');
   if (typeof writeGuideSheet_ !== 'function') outdated.push('23_GuideSheet.gs');
   if (typeof nwMoveOldBodies_ !== 'function') outdated.push('24_NewsletterStore.gs');
+  if (typeof prepareNextWeekFromWeb !== 'function') outdated.push('25_WeeklyPrep.gs');
   if (typeof describeApiDisabledError_ !== 'function') outdated.push('99_Utils.gs');
   // 正本コピー（GIGAyama.github.io/standards/gas/Gemini.gs）。
   // 貼り忘れると AI 機能が丸ごと動かないので、ここでも見る。
@@ -803,6 +804,7 @@ function cleanupOrphanedTriggers() {
     TRIGGER_FUNCTION_NAME_EVENT,
     "postScheduleToClassroom",
     "sendTaskReminderMail",
+    "prepareNextWeek",
     "cleanupOrphanedTriggers"
   ];
 

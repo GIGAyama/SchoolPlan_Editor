@@ -1985,6 +1985,11 @@ const TRIGGER_LABELS_ = {
     detail: '毎日1回、次の登校日の時間割・持ち物と、投稿した日の宿題を、連携中のクラスへ投稿します。'
       + 'AI が書いた文章は含みません。アプリの外で予定が変わっていたときは、先生が確かめるまで待ちます。'
   },
+  prepareNextWeek: {
+    label: '次の週の下準備',
+    detail: '毎週1回、次の週の空いている所だけに、固定時間割・単元・いつもの宿題などを入れます。'
+      + '書いてある文字は変えません。AI は使いません。'
+  },
   createUnitMasterFromPdfs: {
     label: '指導計画 PDF の読み取り（バックグラウンド）',
     detail: '取り込み中だけ動き、読み取りが終わると自動で消えます。'
@@ -2016,6 +2021,7 @@ function getMyTriggersForWebApp() {
       let schedule = '';
       if (handler === 'sendTaskReminderMail' && reminderHour) schedule = `毎日 ${reminderHour} 時ごろ`;
       if (handler === 'postScheduleToClassroom' && postHour) schedule = `毎日 ${postHour} 時ごろ`;
+      if (handler === 'prepareNextWeek') schedule = weeklyPrepScheduleText_(weeklyPrepSettings_());
       return {
         id: trigger.getUniqueId(),
         handler: handler,
@@ -2034,7 +2040,7 @@ function getMyTriggersForWebApp() {
 
 /**
  * [Web API] 指定した自動実行（トリガー）を削除します。
- * 設定に紐づくもの（リマインダー・Classroom 投稿）は、設定側のフラグも合わせて落とし、
+ * 設定に紐づくもの（リマインダー・Classroom 投稿・次の週の下準備）は、設定側のフラグも合わせて落とし、
  * 「消したのに翌日また作られる」ことがないようにします。
  * @param {string} triggerId 削除するトリガーの一意 ID
  * @returns {Object} { success: boolean, message?: string, error?: string }
@@ -2055,6 +2061,8 @@ function deleteMyTriggerForWebApp(triggerId) {
       tSetProp_(SP_KEY_TASK_REMINDER_ENABLED, 'false');
     } else if (handler === 'postScheduleToClassroom') {
       tSetProp_(SP_KEY_POST_HOUR, '');
+    } else if (handler === 'prepareNextWeek') {
+      weeklyPrepTurnOff_();
     }
 
     const known = TRIGGER_LABELS_[handler];

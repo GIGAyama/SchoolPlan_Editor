@@ -390,8 +390,9 @@
             .getDefaultExclusionDates();
     }
 
-    async function runBulkTransfer() {
-        var dates = {
+    /** 長期休業の欄の日付を、サーバーへ渡す形にします。 */
+    function readVacationDates_() {
+        return {
             summerStart: document.getElementById('vacSummerStart').value,
             summerEnd: document.getElementById('vacSummerEnd').value,
             winterStart: document.getElementById('vacWinterStart').value,
@@ -399,6 +400,24 @@
             springStart: document.getElementById('vacSpringStart').value,
             springEnd: document.getElementById('vacSpringEnd').value
         };
+    }
+
+    /** 長期休業の期間だけを保存します（週案には書かない）。 */
+    function saveVacationDates(btn) {
+        btn.disabled = true;
+        google.script.run
+            .withSuccessHandler(function (res) {
+                btn.disabled = false;
+                if (res.success) showToast('success', res.message);
+                else showToast('error', 'エラー: ' + res.error);
+                loadWeeklyPrep(); // 下準備で入れない期間が変わった
+            })
+            .withFailureHandler(function (e) { btn.disabled = false; _onCommError(e); })
+            .saveVacationDatesFromWeb(readVacationDates_());
+    }
+
+    async function runBulkTransfer() {
+        var dates = readVacationDates_();
         var sheetName = expectedClassSheetName(); // 確かめているあいだに、学級が変わるかもしれない
 
         var timetable = await confirmTimetableBeforeTransfer(
@@ -868,6 +887,7 @@
                     showToast('error', 'エラー: ' + ((res && res.error) || '解除に失敗しました'));
                 }
                 loadMyTriggers();
+                loadWeeklyPrep(); // 「次の週の下準備」を解除したら、そのカードもオフになる
             })
             .withFailureHandler(function (e) {
                 showToast('error', '解除に失敗しました: ' + e.message);

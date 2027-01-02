@@ -98,6 +98,8 @@ export function createWorld(options = {}) {
     execSeq: 0,
     executions: [],            // { fn, email, fetches, ok, error }
     beforeReadProps: null,     // 利用者の設定をまとめて読む直前に呼ぶ（例外を投げると、読めなかったことになる）
+    onSleep: null,             // Utilities.sleep で待つあいだに呼ぶ（待っているうちに起きたことをつくる）
+    mailError: '',             // 入れておくと、メールの部品を使ったところで、この文の例外になる
     // 固定したいときの「いま」(ms)。createWorld({ now }) で渡しても、あとから world.now に入れてもよい。
     // 渡しても黙って捨てていたので、その検査は本物のきょうで動き、年度が変わる4月1日から落ちるところだった。
     now: options.now == null ? null : new Date(options.now).getTime(),
@@ -200,7 +202,7 @@ export function createRuntime(world, email) {
       timeBased: () => b, everyDays: (n) => { t.spec.everyDays = n; return b; }, atHour: (h) => { t.spec.atHour = h; return b; },
       everyMinutes: (n) => { t.spec.everyMinutes = n; return b; }, everyHours: (n) => { t.spec.everyHours = n; return b; },
       after: (ms) => { t.spec.after = ms; return b; }, at: (d) => { t.spec.at = d; return b; }, nearMinute: () => b, inTimezone: () => b,
-      onWeekDay: () => b, everyWeeks: () => b, onMonthDay: () => b,
+      onWeekDay: (day) => { t.spec.onWeekDay = day; return b; }, everyWeeks: () => b, onMonthDay: () => b,
       create: () => { world.triggers.push(t); return wrapTrigger(t); },
     };
     return b;
@@ -222,7 +224,8 @@ export function createRuntime(world, email) {
       newTrigger: triggerBuilder,
       getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/FAKE/exec' }),
       getScriptId: () => 'FAKE_SCRIPT_ID',
-      AuthMode: {}, EventType: { CLOCK: 'CLOCK' }, WeekDay: {},
+      AuthMode: {}, EventType: { CLOCK: 'CLOCK' },
+      WeekDay: Object.fromEntries(['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'].map((day) => [day, day])),
     },
     PropertiesService: {
       getUserProperties: () => propsApi(world.userProps.get(email), () => world.beforeReadProps && world.beforeReadProps()),
@@ -240,7 +243,7 @@ export function createRuntime(world, email) {
     Utilities: {
       getUuid: () => crypto.randomUUID(),
       formatDate,
-      sleep: () => {},
+      sleep: (ms) => { if (world.onSleep) world.onSleep(ms); },
       base64Encode: (data) => (typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data)).toString('base64'),
       base64Decode: (s) => Array.from(Buffer.from(String(s), 'base64')),
       base64EncodeWebSafe: (data) => (typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data)).toString('base64url'),
@@ -257,7 +260,10 @@ export function createRuntime(world, email) {
       createHtmlOutputFromFile: (name) => ({ getContent: () => fs.readFileSync(path.join(ROOT, name + '.html'), 'utf8') }),
       createTemplateFromFile: (name) => ({ evaluate: () => ({ __template: name, setTitle() { return this; }, setXFrameOptionsMode() { return this; }, addMetaTag() { return this; }, setFaviconUrl() { return this; } }) }),
     },
-    MailApp: { sendEmail: (...a) => { world.mails.push({ from: email, args: a }); }, getRemainingDailyQuota: () => 100 },
+    MailApp: {
+      sendEmail: (...a) => { if (world.mailError) throw new Error(world.mailError); world.mails.push({ from: email, args: a }); },
+      getRemainingDailyQuota: () => { if (world.mailError) throw new Error(world.mailError); return 100; },
+    },
     Classroom: {
       Courses: {
         list: () => ({ courses: world.courses.get(email) || [] }),

@@ -21,6 +21,7 @@ const WRITES = {
   deferReflection: shown => ['2026/12/23', shown],
   saveWeeklySummary: shown => [MONDAY, '算数の復習を入れる。', shown],
   generateWeeklySummary: shown => [MONDAY, true, shown],
+  prepareNextWeekFromWeb: shown => [shown],
   clearDatabaseDataProtectedFromWeb: shown => [shown]
 };
 
@@ -36,6 +37,9 @@ test('画面の学級と、いま開いている学級がちがえば、どの�
   // 週まとめをAIに頼めるようにする
   Object.assign(w.world.userProps.get(EMAIL), { sp_geminiApiKey: 'KEY-FOR-TEST' });
   w.world.google.geminiResponder = () => 'AIのまとめ';
+  // 次の週（12/28〜）の下準備に、入れるものがあるようにする（はじめから入れてある冬休みをずらす）
+  w.ok('saveVacationDatesFromWeb', { winterStart: '2027-01-02', winterEnd: '2027-01-03' });
+  w.ok('saveWeeklyPrepSettings', { weekday: 5, hour: 6, usual: true, usualTexts: [['', '音読', '']] });
 
   const plans = () => [w.texts(PLAN), w.texts(second)];
   const before = plans();

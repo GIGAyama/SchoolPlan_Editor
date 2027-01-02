@@ -57,9 +57,9 @@ GitHub Pages を **`*.github.io` のまま**使うと、サブドメインの所
 | スコープ | 実演する機能の全体 | アカウント側で見せるもの |
 |----------|--------------------|--------------------------|
 | `drive.file`（旧 `spreadsheets` の置き換え） | 週案の入力（書き込み）／時数集計（読み取り）／タスクの追加・削除／**ピッカーでのファイル選択**／学級通信ファイルの作成と削除／完全バックアップの作成 | **スプレッドシート本体**（データベース・タスク・`_週案_ごみ箱` の各シート）と、**Drive のファイル一覧・ごみ箱** |
-| `script.send_mail` | リマインダーの有効化・時刻設定・テスト送信（送るメールはこの1種類だけ） | **Gmail の受信トレイ**で実物を開き、宛先（To）＝ログイン中の本人であることを確認 |
+| `script.send_mail` | リマインダーの有効化・時刻設定・テスト送信（ほかに送るメールは「次の週の下準備」の結果だけで、これも本人宛） | **Gmail の受信トレイ**で実物を開き、宛先（To）＝ログイン中の本人であることを確認 |
 | `script.external_request` | Gemini による生成／モデル一覧の取得／Drive・Sheets REST API／`tokeninfo`／祝日 CSV（送信先の全列挙） | 生成結果の挿入、設定画面の**有料ティア必須の注意書き** |
-| `script.scriptapp` | リマインダーと Classroom 自動投稿の時限トリガー作成／PDF 取り込みの一時トリガー／夜間の自動整理／解除 | 設定タブの**「自動実行（トリガー）の状況」**で、登録された行が増え、解除で消えることを確認 |
+| `script.scriptapp` | リマインダー・Classroom 自動投稿・次の週の下準備の時限トリガー作成／PDF 取り込みの一時トリガー／夜間の自動整理／解除 | 設定タブの**「自動実行（トリガー）の状況」**で、登録された行が増え、解除で消えることを確認 |
 | `classroom.announcements` | **本文だけの投稿**と、**Drive に作った PDF を添付した投稿**の2経路／時刻を設定したときの自動投稿 | **Classroom のストリーム**で2件のお知らせと添付ファイルを確認 |
 
 ### そのために入れたコード変更
@@ -237,9 +237,10 @@ resulting change inside the user's own Google account:
 - script.send_mail ({{TIMESTAMP}}): enabling the daily task reminder,
   choosing the delivery time, and sending a test message. We then open the
   signed-in teacher's Gmail inbox and show the delivered message and its
-  To: field, which is the signed-in account itself. This reminder is the
-  only message the application can send. It has no recipient list and
-  cannot read mail.
+  To: field, which is the signed-in account itself. The only other message
+  the application can send is an optional weekly note that tells the same
+  teacher what was filled in on next week's plan. The application has no
+  recipient list and cannot read mail.
 - script.external_request ({{TIMESTAMP}}): generating a class newsletter
   with the Gemini API, and loading the list of models the teacher's own key
   can use. We enumerate every host the app contacts: the Gemini API, the
@@ -256,8 +257,10 @@ resulting change inside the user's own Google account:
   teacher may also set a posting time, in which case the post is made by a
   trigger in their own account; clearing the field removes it.
 - script.scriptapp ({{TIMESTAMP}}): the app creates time-based triggers for
-  the daily reminder, for the scheduled Classroom post, for background PDF
-  parsing, and for a nightly cleanup of triggers that are no longer needed.
+  the daily reminder, for the scheduled Classroom post, for an optional
+  weekly job that fills in empty cells of next week's plan, for background
+  PDF parsing, and for a nightly cleanup of triggers that are no longer
+  needed.
   We added an in-app panel, "Scheduled automation", that lists every trigger
   the app has created in the signed-in user's account. The video shows the
   triggers appearing in that list after they are enabled, and disappearing

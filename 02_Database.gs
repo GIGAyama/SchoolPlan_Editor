@@ -178,6 +178,7 @@ function processBulkTransferWithExclusion(dates, shownSheetName) {
     validExclusionPeriods.forEach(p => Logger.log(`有効な除外期間: ${p.name} ${formatDate(p.start)} ～ ${formatDate(p.end)}`));
 
     requireShownClass_(shownSheetName);
+    rememberVacationDates_(dates); // 「次の週の下準備」（25_WeeklyPrep.gs）も、この期間には入れない
     const ss = getSs_();
     const shData = getDbSheet_(ss);
     if (!shData) throw new Error(`シート「${SHEET_NAME_DATABASE}」が見つかりません`);
@@ -236,39 +237,110 @@ function processBulkTransferWithExclusion(dates, shownSheetName) {
   }
 }
 
+/** 日付（"yyyy/MM/dd" か "yyyy-MM-dd"）の年度（4月始まり）。 */
+function fiscalYearOf_(dateStr) {
+  const [year, month] = String(dateStr).split(/[/-]/).map(Number);
+  return month >= 4 ? year : year - 1;
+}
+
+/** 長期休業の名前と、画面の欄の名前（summerStart ／ summerEnd …）。 */
+const VACATIONS_ = [['夏休み', 'summer'], ['冬休み', 'winter'], ['春休み', 'spring']];
+
+/** 長期休業の欄に、はじめから入れておく日付（年度ごと）。 */
+function defaultVacationDates_(fiscalYear) {
+  const next = fiscalYear + 1;
+  return {
+    summerStart: `${fiscalYear}-07-21`, summerEnd: `${fiscalYear}-08-31`,
+    winterStart: `${fiscalYear}-12-26`, winterEnd: `${next}-01-07`,
+    springStart: `${next}-03-26`, springEnd: `${next}-03-31`
+  };
+}
+
+/**
+ * 画面の欄の日付を、期間の並びにします。片方しか無い期間や、終わりのほうが早い期間は入れません。
+ * @param {Object} dates summerStart, summerEnd, … （"yyyy-MM-dd" か空）
+ * @returns {{name: string, key: string, start: string, end: string}[]} start と end は "yyyy/MM/dd"
+ */
+function vacationPeriodsOf_(dates) {
+  const day = value => (/^\d{4}-\d{2}-\d{2}$/.test(value || '') ? value.replace(/-/g, '/') : '');
+  return VACATIONS_.map(([name, key]) => ({ name: name, key: key, start: day(dates[key + 'Start']), end: day(dates[key + 'End']) }))
+    .filter(period => period.start && period.end && period.start <= period.end);
+}
+
+/** 先生が決めた長期休業の日付と、その年度。まだ決めていなければ、年度は 0 で、日付は空です。 */
+function savedVacationDates_() {
+  let dates = {};
+  try {
+    dates = JSON.parse(tGetProp_(SP_KEY_VACATION_DATES) || '{}');
+  } catch (e) {
+    logError('savedVacationDates_', e);
+  }
+  const first = vacationPeriodsOf_(dates)[0];
+  return { fiscalYear: first ? fiscalYearOf_(first.start) : 0, dates: dates };
+}
+
+/** 先生が決めた長期休業の日付を覚えます。期間が1つも無ければ、前に覚えたものを残して false を返します。 */
+function rememberVacationDates_(dates) {
+  const kept = {};
+  vacationPeriodsOf_(dates).forEach(period => ['Start', 'End'].forEach(edge => {
+    kept[period.key + edge] = dates[period.key + edge];
+  }));
+  if (Object.keys(kept).length === 0) return false;
+  tSetProp_(SP_KEY_VACATION_DATES, JSON.stringify(kept));
+  return true;
+}
+
+/**
+ * その年度の長期休業。先生が決めた期間を使い、決めていない期間は、はじめから入れてある日付で見ます。
+ * @param {number} fiscalYear
+ * @returns {{name: string, start: string, end: string}[]}
+ */
+function vacationPeriods_(fiscalYear) {
+  const saved = savedVacationDates_();
+  const defaults = defaultVacationDates_(fiscalYear);
+  if (saved.fiscalYear === fiscalYear) return vacationPeriodsOf_(Object.assign(defaults, saved.dates));
+  return vacationPeriodsOf_(saved.dates).concat(vacationPeriodsOf_(defaults)); // 前の年度から4月へ続く春休みも見る
+}
+
+/**
+ * [Web API] 長期休業の期間を保存します。次に画面を開いたときも、同じ日付が入ります。
+ * 「次の週の下準備」（25_WeeklyPrep.gs）は、この期間には何も入れません。
+ * @param {Object} dates processBulkTransferWithExclusion と同じ形
+ * @returns {{success: boolean, message: string, error: ?string}}
+ */
+function saveVacationDatesFromWeb(dates) {
+  try {
+    const given = dates || {};
+    const periods = vacationPeriodsOf_(given);
+    const wrong = VACATIONS_.find(([name, key]) => (
+      (given[key + 'Start'] || given[key + 'End']) && !periods.some(period => period.key === key)));
+    if (wrong) throw new Error(`${wrong[0]}は、始まりの日と終わりの日を、両方とも正しい順で入れてください。`);
+    if (!rememberVacationDates_(given)) throw new Error('長期休業の日付を入れてから、保存してください。');
+    return { success: true, message: '長期休業の期間を保存しました。' };
+  } catch (e) {
+    logError('saveVacationDatesFromWeb', e);
+    return { success: false, error: e.message };
+  }
+}
+
 /** 
- * 長期休業期間のデフォルト日付を取得します (HTML側から呼び出される)。
+ * 長期休業の欄に入れる日付を返します (HTML側から呼び出される)。先生が決めた日付があれば、それを使います。
  */
 function getDefaultExclusionDates() {
   try {
-    const { cols: dbCols, data } = readWholePlan_();
-
     // 年度を現在の日付から算出（4月始まり）。冬休み・春休みも年度基準で算出する
     //（1〜3月にアクセスした場合、暦年基準だと1年未来の日付になってしまうため）
-    const now = new Date();
-    const fiscalYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const fiscalYear = fiscalYearOf_(formatDate(new Date()));
+    const saved = savedVacationDates_();
+    const own = saved.fiscalYear >= fiscalYear ? saved.dates : {}; // 前の年度の日付は使わない
+    const dates = Object.assign(defaultVacationDates_(Math.max(fiscalYear, saved.fiscalYear)), own);
 
-    const summerStart = new Date(fiscalYear, 6, 21);
-    const summerEnd = new Date(fiscalYear, 7, 31);
-    const winterStart = new Date(fiscalYear, 11, 26);
-    const winterEnd = new Date(fiscalYear + 1, 0, 7);
-    const springStart = new Date(fiscalYear + 1, 2, 26);
-    
-    let springEnd = new Date(springStart);
-    
-    const dates = data.slice(1).map(row => row[dbCols.DATE - 1]).filter(value => value instanceof Date);
-    if (dates.length > 0) springEnd = new Date(dates[dates.length - 1]);
-
-    const formatDateForInput = (date) => {
-        if (!(date instanceof Date) || isNaN(date.getTime())) return "";
-        return Utilities.formatDate(date, "JST", "yyyy-MM-dd");
-    };
-
-    return {
-      summerStart: formatDateForInput(summerStart), summerEnd: formatDateForInput(summerEnd),
-      winterStart: formatDateForInput(winterStart), winterEnd: formatDateForInput(winterEnd),
-      springStart: formatDateForInput(springStart), springEnd: formatDateForInput(springEnd)
-    };
+    if (!own.springEnd) { // 春休みの終わりは、週案の最後の日まで
+      const { cols: dbCols, data } = readWholePlan_();
+      const days = data.slice(1).map(row => row[dbCols.DATE - 1]).filter(value => value instanceof Date);
+      if (days.length > 0) dates.springEnd = formatDate(days[days.length - 1]).replace(/\//g, '-');
+    }
+    return dates;
   } catch (e) {
      logError("getDefaultExclusionDates", e);
      return { summerStart: '', summerEnd: '', winterStart: '', winterEnd: '', springStart: '', springEnd: '' };
