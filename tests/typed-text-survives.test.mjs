@@ -564,6 +564,9 @@ test('編集中に印刷すると、打ったばかりの文字も紙に出る',
 const CLASSES = [{ sheetName: 'データベース', name: '1組' }, { sheetName: '2組', name: '2組' }];
 const useClass = (app, activeSheet) => app.run(`STATE.multiClass = ${JSON.stringify({ enabled: true, activeSheet, classes: CLASSES })};`);
 
+/** その週の振り返りがそろい、週まとめがまだ無いときの答え（画面は、どうするかをたずねる）。 */
+const WEEK_DONE = { success: true, weekComplete: true, mondayStr: MONDAY, summary: '', summaryMissing: true, lessonDays: 5, hasApiKey: true };
+
 /** 振り返り（19日）か、週まとめを保存しているところ。 */
 const REFLECTION_SAVES = {
   saveDailyReflection: 'saveReflectionAndFollowUp("2026/08/19", "打った文", "完了", expectedClassSheetName(), [""]);',
@@ -654,7 +657,7 @@ test('ほかのダイアログに書いているあいだは、閉じるまで�
   const summary = openReflectionSave('saveDailyReflection');
   const answers = [
     [failed, { success: false, error: 'だめでした' }, /保存できませんでした/],
-    [summary, { success: true, weekComplete: true, summaryGenerated: true, mondayStr: MONDAY, summary: 'AIのまとめ' }, /週の報告が完成/]
+    [summary, WEEK_DONE, /週のまとめを作りますか/]
   ];
   for (const [app, answer, title] of answers) {
     let writing = true;
@@ -732,13 +735,13 @@ test('振り返りは、書きはじめたときの学級へ保存する。切�
 test('振り返りの保存を待つあいだに学級を切り替えたら、いまの学級の週には写さない', () => {
   const app = openReflectionSave('saveDailyReflection');
   useClass(app, '2組');
-  last(app, 'saveDailyReflection').handlers.ok({ success: true, weekComplete: true, summaryGenerated: true, mondayStr: MONDAY, summary: '1組のまとめ' });
+  last(app, 'saveDailyReflection').handlers.ok(WEEK_DONE);
   assert.equal(app.STATE.weekData.days[2].reflection, undefined);
   assert.equal(app.dialogs.length, 0);
 
   const same = openReflectionSave('saveDailyReflection'); // 切り替えていなければ、いままでどおり
   same.answer = {};
-  last(same, 'saveDailyReflection').handlers.ok({ success: true, weekComplete: true, summaryGenerated: true, mondayStr: MONDAY, summary: '1組のまとめ' });
+  last(same, 'saveDailyReflection').handlers.ok(WEEK_DONE);
   assert.equal(same.STATE.weekData.days[2].reflection, '打った文');
   assert.equal(same.dialogs.length, 1);
 });
